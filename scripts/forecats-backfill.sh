@@ -25,6 +25,16 @@ for day in "$@"; do
     if [ "$status" = "Complete" ]; then echo "   already complete; skipping"; continue; fi
     echo "   rerunning (was $status)"
     K delete job -n forecats "$name" >/dev/null
+    # Wait for the day's render pod to actually leave the card. A pod that is
+    # still terminating holds its VRAM, the scan counts it, and the claim is
+    # pushed into evicting a warm model — whose wake then races the render onto
+    # the same card, because the swapper re-places a model where it was. Measured
+    # 2026-11-28: the re-run's claim released gpu 0 by evicting the model that
+    # was warm there, and the render died in weight preparation beside it.
+    for _ in $(seq 1 30); do
+      [ -z "$(K get pods -n forecats -l app.kubernetes.io/component=gpu-job --no-headers 2>/dev/null)" ] && break
+      sleep 3
+    done
   fi
   # The day override is set on the CLAIMER pod (the run script exports it to the
   # render pod beside the card), which is why the patch lands before creation.
