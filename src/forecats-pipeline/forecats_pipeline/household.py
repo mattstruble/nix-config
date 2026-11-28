@@ -37,7 +37,21 @@ def load_household(path: Path) -> Household:
         relationship=tuple(document.get("relationship") or ()),
         consistency_rules=tuple(document.get("consistency_rules") or ()),
         art_styles=_art_styles(document),
+        compositions=_compositions(document),
     )
+
+
+def _compositions(document: dict) -> tuple[str, ...]:
+    """The camera positions the panel rotates through, same rules as the styles."""
+    listed = document.get("compositions")
+    if listed is None:
+        return ()
+    if not isinstance(listed, list):
+        raise ValueError("compositions: wants a list with one composition per line, not one line")
+    entries = tuple(listed)
+    if any(not isinstance(entry, str) or not entry.strip() for entry in entries):
+        raise ValueError("compositions: an entry that is not a line of text names no composition")
+    return tuple(entry.strip() for entry in entries)
 
 
 def _art_styles(document: dict) -> tuple[str, ...]:

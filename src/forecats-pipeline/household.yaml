@@ -88,6 +88,20 @@ consistency_rules:
 # because fine texture dithers into mud. None of them names where the cats are: a
 # style that says interior overrides the sky and the season, which is how every
 # panel of one year ended up indoors.
+# Where the camera stands, rotated by the day like the styles above. The
+# styles varied how the picture is painted; these vary what the picture shows,
+# because the owner read through six styles to the same composition: two cats
+# flanking a prop, eye level, both fully in frame. A composition line names the
+# camera and the framing, never the activity (the scene brief owns that) and
+# never the setting (the sky and the season own that) — the two rules the style
+# lines already learned.
+compositions:
+  - a square, eye-level view with both animals fully in frame
+  - a wide establishing shot from a little above, the whole scene visible
+  - seen from behind, over the animals' shoulders, looking at what they look at
+  - a close two-portrait, faces filling the upper half
+  - a low angle from the floor, the animals towering into the frame
+  - an over-the-shoulder close-up of one animal in action, the other entering the frame
 art_styles:
   - bright flat cartoon illustration, bold clean outlines, saturated cheerful colours, deep readable depth
   - risograph print, bold poster shapes, limited two-colour palette, deliberate misregistration

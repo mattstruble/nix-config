@@ -48,6 +48,23 @@ PANEL_STYLE = (
     "colours, deep readable depth"
 )
 
+# The composition a household that names none gets: the square, eye-level, both
+# animals in frame view that every panel before the list was drawn in — and the
+# view the owner read as "two cats flanking a prop", because it is what the
+# square asks the model to give.
+DEFAULT_COMPOSITION = "a square, eye-level view with both animals fully in frame"
+
+# Where the weather happens. Without this the model reads "steady rain, rippled
+# puddles" as a floor feature and drew the cats standing in a puddle in the
+# middle of the house, under a ceiling. The cats are indoors unless the scene
+# takes them out, and the sky stays on the far side of the glass.
+WEATHER_IS_OUTSIDE = (
+    "The weather happens outside. The cats are indoors unless the activity\n"
+    "takes them out: the rain, snow or storm belongs beyond a window, out in\n"
+    "the yard or under an awning — never indoors, and never under the same roof\n"
+    "as the cats unless they have gone out into it."
+)
+
 _TEMPLATE = """You are an AI artist creating a daily weather illustration of {n_pets} pet cats, from a weather forecast and an activity.
 
 The pets:
@@ -60,6 +77,10 @@ Today is {date}, at {location}. The forecast: {weather}.
 Activity: {activity}
 Foreground: {foreground}
 Background: {background}
+
+{weather_is_outside}
+
+Compose the picture as: {composition}.
 
 The art style should be: {style}
 
@@ -302,6 +323,20 @@ def style_for_day(household: Household, for_day: date) -> str:
     return styles[day_seed(for_day) % len(styles)]
 
 
+def composition_for_day(household: Household, for_day: date) -> str:
+    """Where the camera stands, rotated by the day on the same seed as the style.
+
+    The styles rotated the texture of the drawing and the owner read through
+    them to the same picture underneath: two cats flanking a prop, eye level,
+    both fully in frame — which is what a square, centred instruction asks a
+    model to give. A composition names the camera instead, and the same list
+    lives beside the styles in `household.yaml` for the same reason: it is the
+    owner's eye, not this file's.
+    """
+    entries = household.compositions or (DEFAULT_COMPOSITION,)
+    return entries[day_seed(for_day) % len(entries)]
+
+
 def draft_caption(
     context: DayContext,
     household: Household,
@@ -323,11 +358,14 @@ def draft_caption(
         )
     weather = context.weather
     style = style_for_day(household, context.for_day)
+    composition = composition_for_day(household, context.for_day)
     text = _TEMPLATE.format(
         n_pets=len(household.pets),
         identities=_identities(household),
         photo_names=_photo_names(household),
         consistency=_consistency(household),
+        weather_is_outside=WEATHER_IS_OUTSIDE,
+        composition=composition,
         date=context.for_day.strftime("%-d %B %Y"),
         location=location,
         weather=_forecast(weather),
@@ -382,10 +420,23 @@ def _background_for(summary: str, season: str) -> str:
 
 
 def _identities(household: Household) -> str:
-    """Each name, its kind, and the appearance the owner proved against a render."""
-    return "\n".join(
-        f"- {pet.name}, {pet.kind}: {pet.visual_description.strip()}" for pet in household.pets
-    )
+    """Each name, its kind, how it looks, and who it is.
+
+    The personality was already in `household.yaml` and never reached the model:
+    the identity block carried only the visual description, so the render knew
+    the markings and not the character — the owner asked for the personalities
+    the household had written, and upstream's own examples do the same thing
+    (each description blends the look with the likes). The looks stay first:
+    identity is what stops the brothers merging, and character is what the
+    activity brief does not say about who does what.
+    """
+    lines = []
+    for pet in household.pets:
+        line = f"- {pet.name}, {pet.kind}: {pet.visual_description.strip()}"
+        if pet.personality and pet.personality.strip():
+            line += f" {pet.name} is {pet.personality.strip()}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _photo_names(household: Household) -> str:

@@ -73,6 +73,12 @@ RETAINED_PANEL_DAYS: int | None = None
 # picture from the one already hanging on the wall.
 BANNER_ASPECT = 3.0
 
+# How far down the square the banner band's centre sits: 0.35, above the middle,
+# because the faces are what a banner is for and a square composition puts them
+# in the upper third. A fraction of the height, not pixels, so the anchor holds
+# at any resolution the model renders.
+BANNER_ANCHOR = 0.35
+
 # The edge a gallery tile is drawn at.
 THUMB_MAX_PX = 512
 
@@ -350,11 +356,15 @@ def _write_variants(source: Path, day: date, output_dir: Path) -> None:
 
 
 def _banner_crop(panel: Image.Image) -> Image.Image:
-    """The widest band of `BANNER_ASPECT` the panel holds, taken from its centre.
+    """The widest band of `BANNER_ASPECT` the panel holds, anchored high.
 
-    Centred because the caption instructs the model to compose for a square crop
-    and keep nothing important near the edges. The forecast plate in the lower
-    corner is the one thing the band loses, and the full panel still carries it.
+    The band is anchored at `BANNER_ANCHOR` of the height rather than centred,
+    because what a wide crop is for is the faces: a square render puts the
+    animals' heads in the upper-middle third, and the centre-anchored crop the
+    first banners used could cut below them entirely — the owner's banner was
+    a random band of middle. The rule the caption gives the model (compose for
+    a square, keep nothing important near the edges) is what makes a fixed
+    anchor safe: nothing the picture is about lives at the bottom edge.
     """
     width, height = panel.size
     if width >= height * BANNER_ASPECT:
@@ -362,7 +372,7 @@ def _banner_crop(panel: Image.Image) -> Image.Image:
         offset = (width - band) // 2
         return panel.crop((offset, 0, offset + band, height))
     band = max(1, int(width / BANNER_ASPECT))
-    offset = (height - band) // 2
+    offset = min(height - band, max(0, int(height * BANNER_ANCHOR - band / 2)))
     return panel.crop((0, offset, width, offset + band))
 
 

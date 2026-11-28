@@ -113,4 +113,9 @@ def two_pets() -> Household:
             "risograph print, two-colour grain, offset edges",
             "ukiyo-e woodblock, flat planes of colour, firm outlines",
         ),
+        compositions=(
+            "a square, eye-level view with both animals fully in frame",
+            "a wide establishing shot from a little above",
+            "a close two-portrait, faces filling the upper half",
+        ),
     )

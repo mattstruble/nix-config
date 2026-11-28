@@ -158,12 +158,19 @@ class Household:
     the household file names none, and the caption stage then draws in the one
     style it was written with — which is every panel this repo ever made, before
     the list existed.
+
+    `compositions` is the same idea aimed at the problem the style list could
+    not touch: the renders were samey in the placement of the animals, not in
+    the texture of the drawing — two cats flanking a prop, every day, whatever
+    the style. A composition names where the camera stands and how much of the
+    scene it takes.
     """
 
     pets: tuple[Pet, ...]
     relationship: tuple[str, ...] = ()
     consistency_rules: tuple[str, ...] = ()
     art_styles: tuple[str, ...] = ()
+    compositions: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.pets:

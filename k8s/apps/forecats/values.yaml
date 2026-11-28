@@ -179,6 +179,10 @@ nightly:
   # the lower-left corner read as a caption the picture did not need. What is
   # given up is the one place the numbers were verified rather than interpreted.
   drawForecastPlate: false
+  # The gateway model the scene brief and the occasion research are asked of.
+  # The fleet runs this model and a thinking variant of it; the comparison the
+  # owner asked for is a value change plus a re-render, not a code change.
+  researchModel: gemma-4-26b-a4b
 
 viewer:
   # The only thing that reads the published directory in this chart. It answers the

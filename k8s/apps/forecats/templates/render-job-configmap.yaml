@@ -134,6 +134,12 @@ data:
                     secretKeyRef:
                       name: {{ $secretName }}
                       key: FORECATS_GATEWAY_KEY
+                # The model the scene brief and the occasion research are asked
+                # of. The fleet runs a thinking variant of the same model; the
+                # owner wants the comparison, so the choice is a value and not a
+                # hardcoded name.
+                - name: FORECATS_RESEARCH_MODEL
+                  value: {{ required "nightly.researchModel: which gateway model writes the scene briefs and the occasion research" .Values.nightly.researchModel | quote }}
               envFrom:
                 # The calendar address and the place, by name. envFrom gives the pod
                 # no way to rename a key, which is why the Secret's keys are the

@@ -18,6 +18,7 @@ from forecats_pipeline.caption_stage import (
     template_hash,
 )
 from conftest import two_pets
+from forecats_pipeline.contracts import Household, Pet
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday, day_seed
 from forecats_pipeline.household import load_household
 from day_context.weather import WeatherCondition
@@ -416,3 +417,45 @@ def test_researched_props_are_named_once_whatever_the_scene():
     text = draft_caption(day, two_pets()).text
 
     assert text.count("oil lamps") == 1
+
+
+def test_the_camera_rotates_the_way_the_style_does():
+    """A composition is chosen per day from the household's list, on one seed."""
+    entries = two_pets().compositions
+
+    for day in (date(2026, 3, 8), date(2026, 11, 27), date(2027, 1, 1)):
+        caption = draft_caption(context(for_day=day), two_pets())
+        expected = entries[day_seed(day) % len(entries)]
+        assert f"Compose the picture as: {expected}." in caption.text
+
+
+def test_a_household_with_no_compositions_gets_the_square_it_always_had():
+    """The default is the view every panel before the list was drawn in."""
+    bare = Household(
+        pets=(
+            Pet(name="Milo", kind="cat", reference_photo=Path("/refs/milo.jpg"),
+                visual_description="a ginger tabby"),
+            Pet(name="Mochi", kind="cat", reference_photo=Path("/refs/mochi.jpg"),
+                visual_description="a ginger tabby"),
+        ),
+    )
+    caption = draft_caption(context(), bare)
+
+    assert "Compose the picture as: a square, eye-level view" in caption.text
+
+
+def test_the_weather_is_told_where_it_happens():
+    """Rain that lands on the living-room floor is the model reading the sky's
+    phrase as interior decor: the caption states the boundary."""
+    caption = draft_caption(context(), two_pets())
+
+    assert "The weather happens outside" in caption.text
+    assert "never indoors" in caption.text
+
+
+def test_the_identities_carry_who_the_cats_are():
+    """The personality was written by the household and never reached the model."""
+    caption = draft_caption(context(), two_pets())
+
+    assert "Milo is" in caption.text
+    assert "curious" in caption.text
