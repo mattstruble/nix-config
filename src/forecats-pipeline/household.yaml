@@ -110,6 +110,10 @@ compositions:
 # passed into the scene brief, so the activity is invented to fit the body.
 # One line names the whole arrangement of both animals; the camera lives in
 # the compositions above, the activity in the scene brief.
+# The fallback when the scene generator wrote no Pose line of its own (the
+# generated pose is preferred: it is co-invented with the activity and covered
+# by the twenty-day no-repeat window, so it does not repeat the way a rotated
+# list does).
 body_poses:
   - standing on their hind legs, front paws raised and working at something at head height, tails up for balance
   - crouched low and prowling in mid-step, heads forward, one a pace ahead of the other
@@ -117,10 +121,16 @@ body_poses:
   - mid-leap, both off the ground, legs gathered under them
   - one sprawled on his back with paws waving, the other crouched over him mid-pounce
   - both lying side by side in a patch of light, one waving a forepaw at something above them
+# Upstream's default list is one- and two-word style NAMES — comic book, anime,
+# pixar, watercolor, ghibli, disney — and the owner's read through six of our
+# descriptive sentences was "the styles aren't apparent": a name is a strong,
+# compact signal a model was trained on, a sentence is a dilution of one. This
+# list keeps two of the descriptive ones the owner's renders showed (a linocut
+# and the woodblock) and takes upstream's names for the rest.
 art_styles:
-  - bright flat cartoon illustration, bold clean outlines, saturated cheerful colours, deep readable depth
-  - risograph print, bold poster shapes, limited two-colour palette, deliberate misregistration
-  - ukiyo-e woodblock print, flat planes of colour, firm outlines, stylised weather
-  - hand-drawn picture book, warm gouache, rounded shapes, soft edges
+  - pixar
+  - ghibli
+  - watercolor
+  - comic book
   - linocut print, thick carved lines, high-contrast flat blocks, limited ink palette
-  - cut-paper collage, layered flat shapes, bold overlapping edges, crisp shadows
+  - ukiyo-e woodblock print, flat planes of colour, firm outlines, stylised weather

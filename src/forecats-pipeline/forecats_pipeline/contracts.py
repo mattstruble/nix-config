@@ -239,6 +239,12 @@ class Scene:
     activity: str
     foreground: str
     background: str
+    # How the bodies are arranged, in the renderer's own language — the field
+    # that made the difference between "hanging lights" drawn and "hanging
+    # lights" held: the renderer follows a named body position and cannot
+    # derive one from an activity verb. Generated with the scene so the pose
+    # fits it; the household's rotated list is the fallback.
+    pose: str = ""
 
 
 @dataclass(frozen=True)

@@ -37,12 +37,14 @@ ACTIVITY_INSTRUCTIONS = (
     "weather card starring the pets named below. Choose one thing they do together.\n"
     "\n"
     "Answer in exactly this form, on one line:\n"
-    "Activity: <three words at most>, Foreground: <what they are doing, and this "
-    "is where each animal's body position is named — standing on hind legs and "
-    "reaching, crouched low, mid-stride, sprawled on his back, perched — plus any "
-    "clothing or accessories they are wearing; a foreground that names no body "
-    "position renders as two cats sitting beside a prop, every time>, "
-    "Background: <where they are, with named objects and places>\n"
+    "Activity: <three words at most>, Foreground: <a scene sentence: what they "
+    "are doing, each animal's body position named — standing on hind legs and "
+    "reaching, crouched low, mid-stride, sprawled on his back, perched — plus "
+    "any clothing or accessories they are wearing, and the named props>, "
+    "Background: <where they are, with named objects and places>, "
+    "Pose: <one sentence naming how the two bodies are arranged relative to "
+    "each other and to the prop, in the language a painter would follow: who "
+    "stands, who crouches, which paw works what>\n"
     "\n"
     "Heuristics:\n"
     "- The pets may do human-like activities, or occasionally pet-like ones.\n"
@@ -57,11 +59,13 @@ ACTIVITY_INSTRUCTIONS = (
     "while the same brief buried under the identities kept them sitting.\n"
     "- A quiet day is allowed: watching the rain from a window ledge is a fine "
     "answer. Most days, though, have something in their paws.\n"
-    "- Weave in at most one of their habits below, and as a detail rather than "
-    "the activity itself: the cat who carries a ball everywhere still carries it "
-    "to a snowball fight. Their personalities are seasoning, not the meal.\n"
+
     "- Half the days are mundane (waiting, shopping, commuting, tidying) and half "
     "are exciting (snowball fights, festivals, games).\n"
+    "- Vary the place the way upstream does: about a third of the days are set "
+    "at named places in the household's own town, another slice in other named "
+    "places with similar weather — a market, a rink, a bookshop, a beach — and "
+    "about half in generic locations.\n"
     "- Match the season: summer leans outdoors, winter splits between indoors and "
     "outdoors.\n"
     "- Do not describe the weather itself, and do not describe what the pets look "
@@ -74,7 +78,8 @@ ACTIVITY_INSTRUCTIONS = (
 )
 
 _ANSWER = re.compile(
-    r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*Background:\s*(?P<background>.*)",
+    r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
+    "Background:\s*(?P<background>.*?)(?:,\s*Pose:\s*(?P<pose>.*))?$",
     re.DOTALL,
 )
 
@@ -184,7 +189,14 @@ class ActivityGenerator:
         return "\n".join(self._history[-self._history_length :]) or "(none yet)"
 
     def _remember(self, for_day: date, scene: Scene) -> None:
-        line = f"{for_day.isoformat()} Activity: {scene.activity}, Foreground: {scene.foreground}, Background: {scene.background}"
+        # The pose rides in the history line so the no-repeat window covers it
+        # too: a week of distinct activities around one repeated pose is still
+        # a week of the same picture.
+        line = (
+            f"{for_day.isoformat()} Activity: {scene.activity}, "
+            f"Foreground: {scene.foreground}, Background: {scene.background}"
+            + (f", Pose: {scene.pose}" if scene.pose else "")
+        )
         self._history.append(line)
         self._history = self._history[-self._history_length :]
         _write_json(self._history_path, self._history)
@@ -193,6 +205,7 @@ class ActivityGenerator:
                 "activity": scene.activity,
                 "foreground": scene.foreground,
                 "background": scene.background,
+                "pose": scene.pose,
             }
             _write_json(self._cache_path, self._cache)
 
@@ -220,24 +233,7 @@ def _brief(
         lines.append(f"Today is: {occasions}.")
     if upcoming:
         lines.append("Coming up:\n" + "\n".join(f"- {item}" for item in upcoming))
-    habits = _habits(household)
-    if habits:
-        lines.append(f"Their habits:\n{habits}")
     return "\n".join(lines)
-
-
-def _habits(household: Household) -> str:
-    """Personality and signature details, one line each, offered as seasoning.
-
-    These used to be the composition, which is why one cat was always on his back
-    and the other always standing beside a ball. Here they are an offer the model
-    may take once, and the instruction says so.
-    """
-    return "\n".join(
-        f"- {pet.name}: {detail.strip().rstrip('.')}"
-        for pet in household.pets
-        for detail in pet.signature_details
-    )
 
 
 def _parse(answer: str) -> Scene | None:
@@ -250,10 +246,22 @@ def _parse(answer: str) -> Scene | None:
     match = _ANSWER.search(" ".join(answer.split()))
     if not match:
         return None
-    parts = {key: value.strip(" .") for key, value in match.groupdict().items()}
-    if not all(parts.values()):
+    # The optional pose group is None when the answer carried no Pose field;
+    # None is not a string to strip, and dropping it here is how the fallback
+    # below distinguishes "named no pose" from "named one".
+    parts = {
+        key: value.strip(" .")
+        for key, value in match.groupdict().items()
+        if value is not None
+    }
+    # The pose is the field a weaker answer may drop; an absent pose falls back
+    # to the caption's rotation rather than failing the whole brief.
+    if not parts.get("pose"):
+        parts.pop("pose", None)
+    required = ("activity", "foreground", "background")
+    if not all(parts.get(field) for field in required):
         return None
-    return Scene(**parts)
+    return Scene(**{k: v for k, v in parts.items() if k in ("activity", "foreground", "background", "pose")})
 
 
 def _read_json(path: Path | None, default):

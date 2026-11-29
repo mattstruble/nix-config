@@ -132,20 +132,25 @@ def test_the_brief_asks_for_hands_and_forbids_sitting():
     assert "A quiet day is allowed" in ACTIVITY_INSTRUCTIONS
 
 
-def test_habits_are_offered_as_seasoning_not_as_the_composition(tmp_path, monkeypatch):
-    """Milo's ball should still be there at a snowball fight, not become one.
+def test_habits_are_not_in_the_scene_brief(tmp_path, monkeypatch):
+    """The activities were keying on the personalities, and the owner asked for
+    upstream's shape: the scene prompt carries the day, the weather and the
+    no-repeat history — the characters live in the identity block of the
+    caption, where "capture their personalities" is a soft instruction to the
+    renderer rather than a constraint on the scene.
 
-    These details used to be the whole pose, which is how one cat ended up on his
-    back and the other beside a ball in every panel for a year.
+    Upstream's own activity prompt names no habits at all, and its history is
+    the proof the variety does not need them: board games by a fireplace,
+    snow-forts in a park, elf costumes on a gingerbread house.
     """
     gateway = Gateway()
 
     generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
 
     brief = gateway.bodies[-1]["messages"][-1]["content"]
-    assert "Their habits:" in brief
-    assert "sparkling ball toy" in brief
-    assert "at most one of their habits" in gateway.bodies[-1]["messages"][0]["content"]
+    assert "Their habits:" not in brief
+    assert "sparkling ball toy" not in brief
+    assert "Weave in at most one of their habits" not in gateway.bodies[-1]["messages"][0]["content"]
 
 
 def test_the_day_and_the_forecast_reach_the_model(tmp_path, monkeypatch):
