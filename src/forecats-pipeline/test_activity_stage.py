@@ -257,3 +257,8 @@ def test_the_instructions_demand_prop_interaction_and_building():
 def test_the_instructions_lean_human():
     """A week of chasing yarn and dust motes was the narrowness the owner read."""
     assert "Most days the pets do human-like activities" in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_instructions_give_neither_cat_a_side():
+    """Milo held the left of the frame for a whole week: first-mentioned goes left."""
+    assert "Neither cat owns a side of the frame" in ACTIVITY_INSTRUCTIONS

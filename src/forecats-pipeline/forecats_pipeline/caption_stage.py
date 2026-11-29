@@ -390,8 +390,8 @@ def draft_caption(
     text = _TEMPLATE.format(
         action_lead=action_lead,
         n_pets=len(household.pets),
-        identities=_identities(household),
-        photo_names=_photo_names(household),
+        identities=_identities(household, context.for_day),
+        photo_names=_photo_names(household, context.for_day),
         consistency=_consistency(household),
         weather_is_outside=WEATHER_IS_OUTSIDE,
         composition=composition,
@@ -448,7 +448,19 @@ def _background_for(summary: str, season: str) -> str:
     return by_season.get(season) or by_season["any"]
 
 
-def _identities(household: Household) -> str:
+def _day_pets(household: Household, for_day: date) -> tuple:
+    """The pets in the order the day's caption names them.
+
+    Milo is first in the household file, and a text-to-image model places the
+    first subject it reads on the left of the frame — a week of that is Milo
+    owning the left half. The order rotates by day like the styles; the
+    name-to-photo binding is explicit per line, so nothing else moves.
+    """
+    pets = household.pets
+    return pets[day_seed(for_day) % len(pets) :] + pets[: day_seed(for_day) % len(pets)]
+
+
+def _identities(household: Household, for_day: date) -> str:
     """Each name, its kind, how it looks, and who it is.
 
     The personality was already in `household.yaml` and never reached the model:
@@ -460,7 +472,7 @@ def _identities(household: Household) -> str:
     activity brief does not say about who does what.
     """
     lines = []
-    for pet in household.pets:
+    for pet in _day_pets(household, for_day):
         line = f"- {pet.name}, {pet.kind}: {pet.visual_description.strip()}"
         if pet.personality and pet.personality.strip():
             line += f" {pet.name} is {pet.personality.strip()}"
@@ -468,10 +480,10 @@ def _identities(household: Household) -> str:
     return "\n".join(lines)
 
 
-def _photo_names(household: Household) -> str:
+def _photo_names(household: Household, for_day: date) -> str:
     """The reference files, named, so a photo can be bound to a name."""
     return ", ".join(
-        f"{pet.reference_photo.name} is {pet.name}" for pet in household.pets
+        f"{pet.reference_photo.name} is {pet.name}" for pet in _day_pets(household, for_day)
     )
 
 

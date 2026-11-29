@@ -488,3 +488,17 @@ def test_the_household_pins_amber_eyes_and_two_cats():
         "Exactly two cats" in rule and "no third" in rule
         for rule in household.consistency_rules
     )
+
+
+def test_the_identity_order_rotates_so_neither_cat_owns_the_left():
+    """First-mentioned goes left: Milo was first in every list and owned the left half of a week."""
+    household = load_household(HOUSEHOLD_FILE)
+    orders = set()
+    for day in (date(2026, 11, 21), date(2026, 11, 22)):
+        caption = _draft_caption(
+            context(for_day=day), household, table_scene(context(for_day=day), household)
+        )
+        first = caption.text.split("- ", 2)[1].split(",")[0]
+        orders.add(first)
+        assert f"{first} is" in caption.text  # photo line follows the same order
+    assert orders == {"Milo", "Mochi"}

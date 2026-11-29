@@ -68,6 +68,8 @@ ACTIVITY_INSTRUCTIONS = (
     "panels show them making something, not posing near it.\n"
     "- Keep every body on the ground: no leaping, jumping or floating. A paw may "
     "reach up, but the body stays grounded.\n"
+    "- Neither cat owns a side of the frame: some days Milo works from the left, "
+    "some days from the right, and the Pose always names who is where.\n"
     "- They are both male brothers. No bonnets, headbands, bows, dresses or any "
     "attire that reads feminine; a plain hat or scarf tied to the occasion is fine.\n"
     "- Write one frozen moment: the brief describes the single frame that shows "
