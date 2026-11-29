@@ -182,7 +182,7 @@ nightly:
   # The gateway model the scene brief and the occasion research are asked of.
   # The fleet runs this model and a thinking variant of it; the comparison the
   # owner asked for is a value change plus a re-render, not a code change.
-  researchModel: gemma-4-26b-a4b-think  # A/B arm B; revert after the comparison
+  researchModel: gemma-4-26b-a4b
 
 viewer:
   # The only thing that reads the published directory in this chart. It answers the
