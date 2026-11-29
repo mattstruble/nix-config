@@ -370,8 +370,8 @@ def draft_caption(
     # so the lead attaches it to a subject rather than to "are": "the pets push
     # a toy mouse" is a sentence, "Milo and Mochi are push a toy mouse" was
     # what the first lead produced, and it read as noise to the encoder.
-    names = " the pets " if len(household.pets) > 1 else "the pet "
-    action_lead = f"In today's picture, the{names}{scene.activity}. {scene.foreground}"
+    subject = "the pets" if len(household.pets) > 1 else "the pet"
+    action_lead = f"In today's picture, {subject} {scene.activity}. {scene.foreground}"
     text = _TEMPLATE.format(
         action_lead=action_lead,
         n_pets=len(household.pets),
