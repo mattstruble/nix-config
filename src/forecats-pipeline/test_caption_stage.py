@@ -477,5 +477,5 @@ def test_the_bodies_rotate_and_ride_in_the_lead():
     for day in (date(2026, 3, 8), date(2026, 11, 27), date(2027, 1, 1)):
         caption = draft_caption(context(for_day=day), two_pets())
         expected = poses[day_seed(day) % len(poses)]
-        assert caption.text.startswith("In today's picture")
+        assert caption.text.startswith("Today's picture:")
         assert f"Their bodies today: {expected}." in caption.text

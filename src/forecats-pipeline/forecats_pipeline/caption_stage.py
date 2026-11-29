@@ -395,14 +395,16 @@ def draft_caption(
     # what the first lead produced, and it read as noise to the encoder. The
     # body pose rides in the same sentence because it is the part the renderer
     # actually obeys — an activity verb alone drew sitting cats.
-    subject = "the pets" if len(household.pets) > 1 else "the pet"
     # A pose the generator wrote fits the activity it also wrote; the rotated
     # list is the fallback for a brief that named none. Either way the lead
-    # carries it, because the lead is what the renderer obeys.
+    # carries it, because the lead is what the renderer obeys. The lead avoids
+    # gluing the activity to a subject: the field has arrived as a verb phrase
+    # ("push a toy mouse under the door") and a gerund ("Catching a feather"),
+    # and only a colon frame reads clean after both.
     body_pose = scene.pose or body_pose_for_day(household, context.for_day)
     action_lead = (
-        f"In today's picture, {subject} {scene.activity}. {scene.foreground} "
-        f"Their bodies today: {body_pose}."
+        f"Today's picture: the {len(household.pets)} cats {scene.activity}. "
+        f"{scene.foreground} Their bodies today: {body_pose}."
     )
     text = _TEMPLATE.format(
         action_lead=action_lead,
