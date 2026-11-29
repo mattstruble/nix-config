@@ -72,7 +72,8 @@ WEATHER_IS_OUTSIDE = (
     "The weather happens outside. The cats are indoors unless the activity\n"
     "takes them out: the rain, snow or storm belongs beyond a window, out in\n"
     "the yard or under an awning — never indoors, and never under the same roof\n"
-    "as the cats unless they have gone out into it."
+    "as the cats unless they have gone out into it. A wet floor indoors is\n"
+    "forbidden too: the ground can only look wet where the weather itself is."
 )
 
 _TEMPLATE = """{action_lead}
