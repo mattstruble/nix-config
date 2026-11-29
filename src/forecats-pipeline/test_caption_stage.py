@@ -14,6 +14,7 @@ from forecats_pipeline.caption_stage import (
     _SKY_LIGHT,
     PANEL_STYLE,
     draft_caption as _draft_caption,
+    scene_setting_for_day,
     table_scene,
     template_hash,
 )
@@ -479,3 +480,20 @@ def test_the_bodies_rotate_and_ride_in_the_lead():
         expected = poses[day_seed(day) % len(poses)]
         assert caption.text.startswith("Today's picture:")
         assert f"Their bodies today: {expected}." in caption.text
+
+
+def test_the_household_declares_the_brothers_male_and_forbids_feminine_attire():
+    """The renderer put a sequined headband on Mochi; the correction is household data."""
+    household = load_household(HOUSEHOLD_FILE)
+    assert any(
+        "both male" in rule and "bonnets" in rule for rule in household.consistency_rules
+    )
+
+
+def test_the_scene_setting_rotates_across_days():
+    """Nine consecutive days inside one house was the uniformity the owner read."""
+    household = load_household(HOUSEHOLD_FILE)
+    days = [date(2026, 11, day) for day in range(21, 30)]
+    settings = {scene_setting_for_day(household, day) for day in days}
+    assert len(settings) >= 4
+    assert settings <= set(household.scene_settings)

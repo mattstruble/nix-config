@@ -95,7 +95,7 @@ Compose the picture as: {composition}.
 
 The art style should be: {style}
 
-Create a vibrant and engaging illustration that captures the essence of the weather and the activity. The weather is important, so include elements that clearly indicate the weather conditions, and make the scene lively and appropriate for the time of year.
+Make the weather unmistakable in the picture, and keep the scene lively for the time of year.
 
 In the bottom left corner, drawn in the style of the illustration rather than pasted on top of it, a small weather box reading: {weather_words}, high {high}, low {low}, {date}.
 
@@ -345,6 +345,19 @@ def body_pose_for_day(household: Household, for_day: date) -> str:
     """
     poses = household.body_poses or (DEFAULT_BODY_POSE,)
     return poses[day_seed(for_day) % len(poses)]
+
+
+def scene_setting_for_day(household: Household, for_day: date) -> str:
+    """The named place the panel is set in, rotated by the day.
+
+    Left to choose, the model answered "a window overlooking a garden with a
+    wreath" nine days running — every panel inside the same house. The place
+    is the owner's eye like the poses and compositions, so it rotates from the
+    household's list and the generator writes its objects inside it.
+    """
+    if not household.scene_settings:
+        return ""
+    return household.scene_settings[day_seed(for_day) % len(household.scene_settings)]
 
 
 def composition_for_day(household: Household, for_day: date) -> str:

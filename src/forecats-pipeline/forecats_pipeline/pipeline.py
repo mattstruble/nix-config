@@ -24,7 +24,12 @@ from day_context.weather_open_meteo import OpenMeteoWeatherProvider
 
 from forecats_pipeline.activity_stage import ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
-from forecats_pipeline.caption_stage import body_pose_for_day, draft_caption, table_scene
+from forecats_pipeline.caption_stage import (
+    body_pose_for_day,
+    draft_caption,
+    scene_setting_for_day,
+    table_scene,
+)
 from forecats_pipeline.contracts import Household, PipelineRefusal, Published, day_seed
 from forecats_pipeline.day_context_stage import (
     CachingFetcher,
@@ -185,8 +190,11 @@ def run_nightly(
     # hind legs, paws raised" and "building a fort" agree, while the pose
     # arriving after the activity was the sitting-cat failure.
     pose = body_pose_for_day(household, day)
+    setting = scene_setting_for_day(household, day)
     scene = (
-        generator.scene_for(context, household, upcoming=upcoming, body_pose=pose)
+        generator.scene_for(
+            context, household, upcoming=upcoming, body_pose=pose, setting=setting
+        )
         if generator
         else None
     ) or table_scene(context, household)

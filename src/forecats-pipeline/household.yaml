@@ -65,6 +65,9 @@ relationship:
   - Mochi is the playful, talkative and slightly timid brother.
 
 consistency_rules:
+  - Milo and Mochi are both male brothers. Never put them in bonnets, headbands,
+    bows, dresses or any attire that reads feminine; a plain hat or scarf tied to
+    the occasion is fine.
   - Always depict Milo as orange-and-white with darker orange mackerel stripes.
   - Always depict Mochi as predominantly ginger-orange with darker orange stripes.
   - Never give Mochi Milo's distinctive white facial and chest markings.
@@ -118,7 +121,7 @@ body_poses:
   - standing on their hind legs, front paws raised and working at something at head height, tails up for balance
   - crouched low and prowling in mid-step, heads forward, one a pace ahead of the other
   - one stretched up tall with forepaws on a ledge, the other up on hind legs reaching across him
-  - mid-leap, both off the ground, legs gathered under them
+  - one stretched along the back of a chair, the other seated at its base, both heads turned to the same thing
   - one sprawled on his back with paws waving, the other crouched over him mid-pounce
   - both lying side by side in a patch of light, one waving a forepaw at something above them
 # Upstream's default list is one- and two-word style NAMES — comic book, anime,
@@ -134,3 +137,15 @@ art_styles:
   - comic book
   - linocut print, thick carved lines, high-contrast flat blocks, limited ink palette
   - ukiyo-e woodblock print, flat planes of colour, firm outlines, stylised weather
+
+scene_settings:
+  - the covered front porch with two rocking chairs
+  - the back garden beside the vegetable beds
+  - the wide windowsill above the kitchen sink
+  - the doorstep under the entry light
+  - the kitchen floor by the pantry door
+  - the fireside corner with the worn armchair
+  - the front walk between the hedges
+  - the garden table under the maple tree
+  - the hallway runner by the shoe rack
+  - the landing at the top of the stairs

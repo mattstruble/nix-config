@@ -179,6 +179,7 @@ class Household:
     art_styles: tuple[str, ...] = ()
     compositions: tuple[str, ...] = ()
     body_poses: tuple[str, ...] = ()
+    scene_settings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.pets:

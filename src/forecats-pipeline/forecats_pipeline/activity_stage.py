@@ -52,6 +52,11 @@ ACTIVITY_INSTRUCTIONS = (
     "- Prefer hands-on: carrying, building, pulling, digging, wearing, stealing, "
     "chasing. Name what they are holding or wearing, because props are what make "
     "a pose readable.\n"
+    "- Keep every body on the ground: no leaping, jumping or floating. A paw may "
+    "reach up, but the body stays grounded.\n"
+    "- Write one frozen moment: the brief describes the single frame that shows "
+    "the fun best, not a sequence of it. Motion through space — going in and out "
+    "of a door, circling — does not survive a still image, so name the frame.\n"
     "- Say what each animal's body is doing — standing on hind legs, crouched, "
     "mid-stride, lying on his back, reaching up — because a pose the brief does "
     "not name is a sitting pose by default. Rendered proof from 2026-11-28: one "
@@ -62,19 +67,24 @@ ACTIVITY_INSTRUCTIONS = (
 
     "- Half the days are mundane (waiting, shopping, commuting, tidying) and half "
     "are exciting (snowball fights, festivals, games).\n"
-    "- Vary the place the way upstream does: about a third of the days are set "
-    "at named places in the household's own town, another slice in other named "
-    "places with similar weather — a market, a rink, a bookshop, a beach — and "
-    "about half in generic locations.\n"
-    "- Match the season: summer leans outdoors, winter splits between indoors and "
-    "outdoors.\n"
     "- Do not describe the weather itself, and do not describe what the pets look "
     "like apart from what they are wearing for the activity.\n"
-    "- The activity must not be similar to any you gave in the last twenty days.\n"
+    "- The Background must sit inside the setting the brief gives you; do not move "
+    "the scene to another room or place.\n"
+    "- The activity, and the way the two bodies are arranged, must not repeat "
+    "anything you gave in the last twenty days — the Already used lines name both.\n"
     "- If a day is coming up, the household may be getting ready for it, and that "
     "is a better picture than a day that ignores its own calendar. Count the days "
     "honestly: five days away means preparation, tomorrow means the eve of it, and "
     "only a day that has arrived may be shown as being celebrated."
+)
+
+# Both cats airborne is the render the owner named twice: mid-leap drew as
+# levitation. A pose the brief suspends in the air is not a pose, so the brief
+# is refused and the grounded rotation answers instead.
+_AIRBORNE = re.compile(
+    r"leap|leaping|jump|jumping|airborne|suspend|float|hover|mid-air|in the air|off the ground",
+    re.IGNORECASE,
 )
 
 _ANSWER = re.compile(
@@ -120,6 +130,7 @@ class ActivityGenerator:
         *,
         upcoming: tuple[str, ...] = (),
         body_pose: str = "",
+        setting: str = "",
     ) -> Scene | None:
         """A scene for the day, or None when the model could not be asked.
 
@@ -135,7 +146,7 @@ class ActivityGenerator:
         if self._cache_path and key in self._cache:
             return Scene(**self._cache[key])
 
-        scene = self._ask(context, household, upcoming, body_pose)
+        scene = self._ask(context, household, upcoming, body_pose, setting)
         if scene is None:
             return None
 
@@ -148,10 +159,11 @@ class ActivityGenerator:
         household: Household,
         upcoming: tuple[str, ...],
         body_pose: str = "",
+        setting: str = "",
     ) -> Scene | None:
         weather = context.weather
         request = (
-            f"{_brief(context, household, weather, upcoming, body_pose)}\n\n"
+            f"{_brief(context, household, weather, upcoming, body_pose, setting)}\n\n"
             f"Already used:\n{self._recent()}"
         )
         body = {
@@ -216,11 +228,17 @@ def _brief(
     weather,
     upcoming: tuple[str, ...] = (),
     body_pose: str = "",
+    setting: str = "",
 ) -> str:
     lines = [
         f"The pets are: {', '.join(f'{pet.name} ({pet.kind})' for pet in household.pets)}.",
         f"The date is {context.for_day.isoformat()}.",
     ]
+    if setting:
+        lines.append(
+            f"The setting today is: {setting}. Write the Background inside this "
+            "setting, naming the objects that are in it."
+        )
     if body_pose:
         lines.append(
             f"Their bodies are doing this today: {body_pose}. Invent an activity "
@@ -258,6 +276,11 @@ def _parse(answer: str) -> Scene | None:
     # to the caption's rotation rather than failing the whole brief.
     if not parts.get("pose"):
         parts.pop("pose", None)
+    # A floating prop is fine; a floating cat is what the owner named. The
+    # check rides on the two fields that describe the bodies, not on the whole
+    # brief — day 21's floating feather was the toy, not the cats.
+    if _AIRBORNE.search(f"{parts.get('foreground', '')} {parts.get('pose', '')}"):
+        return None
     required = ("activity", "foreground", "background")
     if not all(parts.get(field) for field in required):
         return None

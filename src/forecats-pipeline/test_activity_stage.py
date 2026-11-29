@@ -127,7 +127,9 @@ def test_the_brief_asks_for_hands_and_forbids_sitting():
     A heuristic that is not in the instructions is a preference nobody has.
     """
     assert "clothing or accessories" in ACTIVITY_INSTRUCTIONS
-    assert "must not be similar to any you gave in the last twenty days" in ACTIVITY_INSTRUCTIONS
+    assert (
+        "the way the two bodies are arranged, must not repeat" in ACTIVITY_INSTRUCTIONS
+    )
     # Preferred, not required: the owner wants quiet days to stay possible.
     assert "A quiet day is allowed" in ACTIVITY_INSTRUCTIONS
 
@@ -182,3 +184,61 @@ def test_the_brief_distinguishes_preparation_from_celebration():
     """Five days away means getting ready; only an arrived day may be celebrated."""
     assert "five days away means preparation" in ACTIVITY_INSTRUCTIONS
     assert "only a day that has arrived may be shown as being celebrated" in ACTIVITY_INSTRUCTIONS
+
+
+_ANSWER_WITH_POSE = (
+    "Activity: Building a snow cat, Foreground: Milo and Mochi wearing red knit "
+    "scarves and tiny mittens, packing snow into a small cat-shaped snowman, "
+    "Background: a snow-covered front garden with a picket fence and bare birch "
+    "trees, Pose: Milo stands packed against the snow cat's side while Mochi "
+    "crouches at its base, patting the snow flat"
+)
+
+
+def test_the_setting_reaches_the_model_and_is_declared_fixed(tmp_path, monkeypatch):
+    """The place is given, not chosen: left to choose, the model picked the same room nine days running."""
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), setting="the covered front porch with two rocking chairs"
+    )
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "The setting today is: the covered front porch with two rocking chairs" in brief
+    assert "The Background must sit inside the setting the brief gives you" in ACTIVITY_INSTRUCTIONS
+
+
+def test_an_airborne_brief_is_refused_not_rendered(tmp_path, monkeypatch):
+    """Levitating cats were named twice by the owner; a suspended pose is not a pose."""
+    gateway = Gateway(
+        _ANSWER_WITH_POSE.replace(
+            "Milo stands packed against the snow cat's side",
+            "Milo and Mochi suspended in the air facing one another",
+        )
+    )
+    assert generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets()) is None
+
+    gateway = Gateway(
+        _ANSWER_WITH_POSE.replace(
+            "packing snow into a small cat-shaped snowman",
+            "Milo is mid-leap with legs gathered under him, snatching a coupon",
+        )
+    )
+    assert generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets()) is None
+
+
+def test_a_floating_prop_named_in_the_activity_does_not_refuse_the_brief(tmp_path, monkeypatch):
+    """The guard reads the body fields only: day 21's feather was the toy, not the cats."""
+    gateway = Gateway(
+        _ANSWER_WITH_POSE.replace(
+            "Activity: Building a snow cat", "Activity: Catching a floating blue feather"
+        )
+    )
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+    assert scene is not None and "feather" in scene.activity
+
+
+def test_the_instructions_keep_bodies_grounded_and_briefs_single_frame():
+    assert "Keep every body on the ground" in ACTIVITY_INSTRUCTIONS
+    assert "no leaping, jumping or floating" in ACTIVITY_INSTRUCTIONS
+    assert "Write one frozen moment" in ACTIVITY_INSTRUCTIONS

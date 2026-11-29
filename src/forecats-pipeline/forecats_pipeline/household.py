@@ -39,7 +39,21 @@ def load_household(path: Path) -> Household:
         art_styles=_art_styles(document),
         compositions=_compositions(document),
         body_poses=_body_poses(document),
+        scene_settings=_scene_settings(document),
     )
+
+
+def _scene_settings(document: dict) -> tuple[str, ...]:
+    """The named places the panel rotates through, same rules as the styles."""
+    listed = document.get("scene_settings")
+    if listed is None:
+        return ()
+    if not isinstance(listed, list):
+        raise ValueError("scene_settings: wants a list with one place per line, not one line")
+    entries = tuple(listed)
+    if any(not isinstance(entry, str) or not entry.strip() for entry in entries):
+        raise ValueError("scene_settings: an entry that is not a line of text names no place")
+    return tuple(entry.strip() for entry in entries)
 
 
 def _body_poses(document: dict) -> tuple[str, ...]:
