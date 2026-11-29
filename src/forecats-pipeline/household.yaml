@@ -103,10 +103,10 @@ consistency_rules:
 compositions:
   - a square, eye-level view with both animals fully in frame
   - a wide establishing shot from a little above, the whole scene visible
-  - seen from behind, over the animals' shoulders, looking at what they look at
+  - a view from just behind the pair, looking at what they look at, with nothing between the camera and them
   - a close two-portrait, faces filling the upper half
   - a low angle from the floor, the animals towering into the frame
-  - an over-the-shoulder close-up of one animal in action, the other entering the frame
+  - a close-up of one animal in action, the other entering the frame
 # What their bodies are doing, rotated by the day like the styles. This is the
 # rotation that mattered most: the renderer follows concrete body language and
 # cannot invent it from an activity verb — "hanging lights" rendered as two
