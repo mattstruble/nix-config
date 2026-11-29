@@ -366,8 +366,12 @@ def draft_caption(
     # ways with one caption and one seed on 2026-11-28: leading with the action
     # and naming body positions put both cats mid-motion; raising CFG on the
     # buried brief dropped the props and kept the sitting.
-    names = " and ".join(pet.name for pet in household.pets)
-    action_lead = f"{names} are {scene.activity}: {scene.foreground}"
+    # The activity field is a verb phrase ("push a toy mouse under the door"),
+    # so the lead attaches it to a subject rather than to "are": "the pets push
+    # a toy mouse" is a sentence, "Milo and Mochi are push a toy mouse" was
+    # what the first lead produced, and it read as noise to the encoder.
+    names = " the pets " if len(household.pets) > 1 else "the pet "
+    action_lead = f"In today's picture, the{names}{scene.activity}. {scene.foreground}"
     text = _TEMPLATE.format(
         action_lead=action_lead,
         n_pets=len(household.pets),
