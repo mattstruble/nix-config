@@ -238,6 +238,11 @@ def test_a_floating_prop_named_in_the_activity_does_not_refuse_the_brief(tmp_pat
     assert scene is not None and "feather" in scene.activity
 
 
+def test_the_instructions_forbid_feminine_attire():
+    """A sequined headband reached Mochi from the generator, which never saw the caption's rules."""
+    assert "No bonnets, headbands, bows, dresses" in ACTIVITY_INSTRUCTIONS
+
+
 def test_the_instructions_keep_bodies_grounded_and_briefs_single_frame():
     assert "Keep every body on the ground" in ACTIVITY_INSTRUCTIONS
     assert "no leaping, jumping or floating" in ACTIVITY_INSTRUCTIONS

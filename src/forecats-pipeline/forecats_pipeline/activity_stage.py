@@ -54,6 +54,8 @@ ACTIVITY_INSTRUCTIONS = (
     "a pose readable.\n"
     "- Keep every body on the ground: no leaping, jumping or floating. A paw may "
     "reach up, but the body stays grounded.\n"
+    "- They are both male brothers. No bonnets, headbands, bows, dresses or any "
+    "attire that reads feminine; a plain hat or scarf tied to the occasion is fine.\n"
     "- Write one frozen moment: the brief describes the single frame that shows "
     "the fun best, not a sequence of it. Motion through space — going in and out "
     "of a door, circling — does not survive a still image, so name the frame.\n"
@@ -81,15 +83,17 @@ ACTIVITY_INSTRUCTIONS = (
 
 # Both cats airborne is the render the owner named twice: mid-leap drew as
 # levitation. A pose the brief suspends in the air is not a pose, so the brief
-# is refused and the grounded rotation answers instead.
+# is refused and the grounded rotation answers instead. "In the air" is
+# deliberately absent: paws wave in the air on a grounded belly, and that
+# refusal took a third of a week to the table before this line changed.
 _AIRBORNE = re.compile(
-    r"leap|leaping|jump|jumping|airborne|suspend|float|hover|mid-air|in the air|off the ground",
+    r"leap|leaping|jump|jumping|airborne|suspend|float|hover|levitat|mid-air|off the ground",
     re.IGNORECASE,
 )
 
 _ANSWER = re.compile(
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
-    "Background:\s*(?P<background>.*?)(?:,\s*Pose:\s*(?P<pose>.*))?$",
+    r"Background:\s*(?P<background>.*?)(?:,\s*Pose:\s*(?P<pose>.*))?$",
     re.DOTALL,
 )
 
@@ -172,7 +176,10 @@ class ActivityGenerator:
                 {"role": "system", "content": ACTIVITY_INSTRUCTIONS},
                 {"role": "user", "content": request},
             ],
-            "max_tokens": 220,
+            # 220 truncated four-field answers mid-Background and the parse
+            # then failed into the table: the pose field made answers longer
+            # than the cap, and the cap is what a week's fallback rate was.
+            "max_tokens": 320,
             "temperature": 0.9,
         }
         try:
