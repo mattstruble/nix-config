@@ -247,3 +247,8 @@ def test_the_instructions_keep_bodies_grounded_and_briefs_single_frame():
     assert "Keep every body on the ground" in ACTIVITY_INSTRUCTIONS
     assert "no leaping, jumping or floating" in ACTIVITY_INSTRUCTIONS
     assert "Write one frozen moment" in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_instructions_lean_human():
+    """A week of chasing yarn and dust motes was the narrowness the owner read."""
+    assert "Most days the pets do human-like activities" in ACTIVITY_INSTRUCTIONS

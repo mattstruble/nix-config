@@ -497,3 +497,13 @@ def test_the_scene_setting_rotates_across_days():
     settings = {scene_setting_for_day(household, day) for day in days}
     assert len(settings) >= 4
     assert settings <= set(household.scene_settings)
+
+
+def test_the_household_pins_amber_eyes_and_two_cats():
+    """The renders said orange-eyed and grew a third cat; both corrections are household data."""
+    household = load_household(HOUSEHOLD_FILE)
+    assert any("warm amber eyes" in rule for rule in household.consistency_rules)
+    assert any(
+        "Exactly two cats" in rule and "no third" in rule
+        for rule in household.consistency_rules
+    )

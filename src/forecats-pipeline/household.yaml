@@ -7,7 +7,7 @@
 # are only for telling the two brothers apart.
 #
 # `consistency_rules` are negative on purpose. Milo and Mochi are both fluffy
-# ginger tabbies with copper eyes and differ in a few markings, so a model left
+# ginger tabbies with amber eyes and differ in a few markings, so a model left
 # to guess will merge them. The rules below are the difference.
 #
 # `visual_description` is load-bearing and was not always: the first
@@ -26,7 +26,7 @@ pets:
       medium-haired orange-and-white tabby with darker orange stripes against a
       lighter ginger coat, forming a mackerel pattern. Distinctive white facial
       markings, white muzzle, white chest and white paws. No pronounced neck
-      mane. Fluffy coat, bushy tail, pink nose, true copper/golden-orange eyes.
+      mane. Fluffy coat, bushy tail, pink nose, true amber eyes.
     personality: >
       Extremely curious and inquisitive, always investigating everything
       happening around him. Nicknamed FBI because he never misses anything.
@@ -47,7 +47,7 @@ pets:
       medium-haired ginger-orange tabby with traditional darker orange stripes
       throughout his coat. Predominantly orange, without Milo's distinctive
       white facial and chest markings. Very fluffy coat and bushy tail, always
-      curled in an inquisitive way. True copper/golden-orange eyes with large,
+      curled in an inquisitive way. True amber eyes with large,
       expressive pupils.
     personality: >
       Extremely playful, talkative and expressive. Silly and somewhat
@@ -72,7 +72,9 @@ consistency_rules:
   - Always depict Mochi as predominantly ginger-orange with darker orange stripes.
   - Never give Mochi Milo's distinctive white facial and chest markings.
   - Never give Milo a pronounced neck mane.
-  - Both cats must have copper/golden-orange eyes, not green or yellow.
+  - Both cats must have warm amber eyes, not orange, green or blue.
+  - Exactly two cats in the picture, always Milo and Mochi together — no third
+    cat, no kitten, no other animal.
   - Preserve their individual markings and identities across images.
   - Do not depict either cat as grey, black, tuxedo or unstriped.
 
