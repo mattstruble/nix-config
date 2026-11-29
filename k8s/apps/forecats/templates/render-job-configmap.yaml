@@ -99,7 +99,8 @@ data:
                     --output-dir '{{ $panels.mountPath }}' \
                     --renderer sd-cli{{ if .Values.nightly.drawForecastPlate }} \
                     --draw-forecast-plate{{ end }}{{ with .Values.render.sdCliBinary }} \
-                    --sd-cli-binary '{{ . }}'{{ end }}
+                    --sd-cli-binary '{{ . }}'{{ end }}{{ with .Values.render.refImageArgs }} \
+                    --ref-image-args '{{ . }}'{{ end }}
               env:
                 # The card the claim chose, in the pin the nvidia runtime class
                 # reads when the container is created — which is the whole reason

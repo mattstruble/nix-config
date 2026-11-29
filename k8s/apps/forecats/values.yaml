@@ -142,6 +142,15 @@ nightly:
     # same pin the fleet's models serve on: the diffusion CLI is a nix store
     # binary mounted into it, and glibc comes from the store alongside.
     image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b11151@sha256:014f721265464f38ccb247c1338d07d852c4bae7509a4b4734d07a2bbadc765c
+    # How the reference photos enter the render, verbatim into the CLI's
+    # --ref-image-args. Empty keeps the model's preset, which routes the photos
+    # to the DiT as VAE latents — the channel that made every panel echo the
+    # reference photos' sitting composition, rendered both ways and compared on
+    # 2026-11-28. pass_to_dit=false keeps them on the vision conditioner, where
+    # they say who the cats are, and leaves the pose to the scene brief.
+    # Identity is the thing to watch if a panel stops looking like the household:
+    # the fallback is this value emptied again.
+    refImageArgs: pass_to_dit=false
     # A render is a seed, a caption and four weight files, so a retry would draw
     # the same picture — but the retry is the run's, not this Job's. The claimer
     # waits for this Job's terminal condition and claims again when it is Failed
@@ -182,7 +191,7 @@ nightly:
   # The gateway model the scene brief and the occasion research are asked of.
   # The fleet runs this model and a thinking variant of it; the comparison the
   # owner asked for is a value change plus a re-render, not a code change.
-  researchModel: gemma-4-26b-a4b
+  researchModel: gemma-4-26b-a4b-think  # A/B arm B; revert after the comparison
 
 viewer:
   # The only thing that reads the published directory in this chart. It answers the

@@ -67,6 +67,10 @@ CALENDAR_FEEDS_ENV = "FORECATS_CALENDAR_FEEDS"
 # flag keeps authority and the two callers share one code path.
 FOR_DAY_ENV = "FORECATS_FOR_DAY"
 
+# How the reference photos are processed, from the chart values: empty keeps
+# the model preset, pass_to_dit=false keeps the photos identity-only.
+REF_IMAGE_ARGS_ENV = "FORECATS_REF_IMAGE_ARGS"
+
 # Where the cats are described. Not a secret, so a plain file rather than a
 # decrypted unit; the secret half of the configuration is the feed addresses.
 HOUSEHOLD_FILE_ENV = "FORECATS_HOUSEHOLD_FILE"
@@ -464,6 +468,7 @@ def _nightly_collaborators(
                 _weights_directory(args),
                 report_address=report_address,
                 gpu_device=args.render_gpu,
+                ref_image_args=args.ref_image_args,
             ),
         )
     )
@@ -528,6 +533,15 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         ),
     )
     parser.add_argument("--renderer", choices=("fake", "sd-cli"), default="fake")
+    # The reference channel's shape, verbatim into the CLI's --ref-image-args.
+    # Empty keeps the model definition's preset. The environment carries it
+    # rather than the flag because the flag's default is the deployment's
+    # decision — the values file owns it the way it owns the scene model.
+    parser.add_argument(
+        "--ref-image-args",
+        default=os.environ.get(REF_IMAGE_ARGS_ENV, ""),
+        help="key-value args for how the reference photos are processed; empty = the model's preset",
+    )
     parser.add_argument(
         "--render-gpu",
         help=(

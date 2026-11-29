@@ -193,6 +193,15 @@ class SdCliSettings:
     directory: str | Path
     report_address: str
     gpu_device: str | None = None
+    # Key-value args handed to the CLI's `--ref-image-args`, verbatim, or empty
+    # for the preset the model definition carries. The references are the only
+    # channel that carries a pose into the render: the model definition routes
+    # them to the DiT as VAE latents (the qwen preset), which is what made every
+    # panel echo the reference photos' sitting composition — measured and
+    # rendered both ways on 2026-11-28, one caption, one seed, two pictures.
+    # `pass_to_dit=false` keeps the photos on the vision conditioner, where they
+    # say who the cats are, and leaves the pose to the scene brief.
+    ref_image_args: str = ""
 
     def __post_init__(self) -> None:
         if not str(self.directory).strip():
@@ -399,6 +408,8 @@ class SdCliRenderer:
             argv += ["-r", str(photo)]
         if reference_photos:
             argv.append("--increase-ref-index")
+        if self._settings.ref_image_args.strip():
+            argv += ["--ref-image-args", self._settings.ref_image_args.strip()]
         return argv
 
     def _child_environment(self) -> dict[str, str]:
