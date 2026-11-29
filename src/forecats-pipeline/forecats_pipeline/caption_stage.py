@@ -65,7 +65,9 @@ WEATHER_IS_OUTSIDE = (
     "as the cats unless they have gone out into it."
 )
 
-_TEMPLATE = """You are an AI artist creating a daily weather illustration of {n_pets} pet cats, from a weather forecast and an activity.
+_TEMPLATE = """{action_lead}
+
+You are an AI artist creating a daily weather illustration of {n_pets} pet cats, from a weather forecast and an activity.
 
 The pets:
 {identities}
@@ -73,10 +75,8 @@ The pets:
 You are given {n_pets} input images: {photo_names}. Use them only as a reference for each cat's face, coat and markings. The pose, the camera and the setting belong to today, not to the photos.
 {consistency}
 Today is {date}, at {location}. The forecast: {weather}.
-{occasion}The activity they are doing today is:
-Activity: {activity}
-Foreground: {foreground}
-Background: {background}
+{occasion}The scene they are in:
+Setting: {background}
 
 {weather_is_outside}
 
@@ -359,7 +359,17 @@ def draft_caption(
     weather = context.weather
     style = style_for_day(household, context.for_day)
     composition = composition_for_day(household, context.for_day)
+    # The action leads because it is the part the render kept losing: the text
+    # encoder weights what it reads first, and a brief buried under the
+    # identities came out as two cats sitting beside whatever the brief named —
+    # lights held but never hung, plates set but never decorated. Rendered both
+    # ways with one caption and one seed on 2026-11-28: leading with the action
+    # and naming body positions put both cats mid-motion; raising CFG on the
+    # buried brief dropped the props and kept the sitting.
+    names = " and ".join(pet.name for pet in household.pets)
+    action_lead = f"{names} are {scene.activity}: {scene.foreground}"
     text = _TEMPLATE.format(
+        action_lead=action_lead,
         n_pets=len(household.pets),
         identities=_identities(household),
         photo_names=_photo_names(household),

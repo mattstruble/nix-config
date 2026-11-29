@@ -256,7 +256,9 @@ def test_the_weather_is_what_they_do_not_just_what_is_behind_them():
     text = scene(date(2026, 1, 14), "snow")
 
     assert "snow" in text or "mittens" in text or "sled" in text
-    assert "Background:" in text, "a named place is what stopped snow becoming a void"
+    # The named place moved into the lead line (Setting:), because the action
+    # leads and the place follows it.
+    assert "Setting:" in text, "a named place is what stopped snow becoming a void"
 
 
 def test_a_clear_december_cannot_draw_a_summer_day():
