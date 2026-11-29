@@ -14,7 +14,6 @@ from forecats_pipeline.caption_stage import (
     _SKY_LIGHT,
     PANEL_STYLE,
     draft_caption as _draft_caption,
-    scene_setting_for_day,
     table_scene,
     template_hash,
 )
@@ -32,9 +31,9 @@ MORNING = datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
 HOUSEHOLD_FILE = Path(__file__).parent / "household.yaml"
 
 
-def draft_caption(context, household):
+def draft_caption(context, household, scene=None):
     """A caption, with the deterministic scene the pipeline falls back to."""
-    return _draft_caption(context, household, table_scene(context, household))
+    return _draft_caption(context, household, scene or table_scene(context, household))
 
 
 def weather(**over) -> WeatherToday:
@@ -422,27 +421,20 @@ def test_researched_props_are_named_once_whatever_the_scene():
     assert text.count("oil lamps") == 1
 
 
-def test_the_camera_rotates_the_way_the_style_does():
-    """A composition is chosen per day from the household's list, on one seed."""
-    entries = two_pets().compositions
-
-    for day in (date(2026, 3, 8), date(2026, 11, 27), date(2027, 1, 1)):
-        caption = draft_caption(context(for_day=day), two_pets())
-        expected = entries[day_seed(day) % len(entries)]
-        assert f"Compose the picture as: {expected}." in caption.text
-
-
-def test_a_household_with_no_compositions_gets_the_square_it_always_had():
-    """The default is the view every panel before the list was drawn in."""
-    bare = Household(
-        pets=(
-            Pet(name="Milo", kind="cat", reference_photo=Path("/refs/milo.jpg"),
-                visual_description="a ginger tabby"),
-            Pet(name="Mochi", kind="cat", reference_photo=Path("/refs/mochi.jpg"),
-                visual_description="a ginger tabby"),
-        ),
+def test_the_scene_camera_rides_in_the_composition_line():
+    """The camera is the scene's own invention, not a rotation."""
+    scene = replace(
+        table_scene(context(), two_pets()),
+        composition="a low angle from the floor, the cats towering into the frame",
     )
-    caption = draft_caption(context(), bare)
+    caption = draft_caption(context(), two_pets(), scene)
+
+    assert "Compose the picture as: a low angle from the floor" in caption.text
+
+
+def test_a_table_scene_gets_the_square_it_always_had():
+    """The default is the view every panel before the list was drawn in."""
+    caption = draft_caption(context(), two_pets(), table_scene(context(), two_pets()))
 
     assert "Compose the picture as: a square, eye-level view" in caption.text
 
@@ -464,22 +456,20 @@ def test_the_identities_carry_who_the_cats_are():
     assert "curious" in caption.text
 
 
-def test_the_bodies_rotate_and_ride_in_the_lead():
-    """A body position per day, in the lead sentence where the render reads it.
+def test_the_scene_pose_rides_in_the_lead():
+    """The pose the generator wrote is in the lead sentence where the render reads it.
 
     The renderer obeys a named body position and cannot derive one from an
     activity verb — "hanging lights" drew two sitting cats holding the strand
-    until the caption said standing on hind legs with paws raised. So the pose
-    is rotated by day on the same seed as the style, and it is part of the
-    action lead, not a footnote.
+    until the caption said standing on hind legs with paws raised. The pose is
+    the scene's own now (invented with the activity against the history); the
+    default is only for a table scene, which has nobody to ask.
     """
-    poses = two_pets().body_poses
+    scene = replace(table_scene(context(), two_pets()), pose="one sprawled belly-up, the other crouched over him")
+    caption = draft_caption(context(), two_pets(), scene)
 
-    for day in (date(2026, 3, 8), date(2026, 11, 27), date(2027, 1, 1)):
-        caption = draft_caption(context(for_day=day), two_pets())
-        expected = poses[day_seed(day) % len(poses)]
-        assert caption.text.startswith("Today's picture:")
-        assert f"Their bodies today: {expected}." in caption.text
+    assert caption.text.startswith("Today's picture:")
+    assert "Their bodies today: one sprawled belly-up" in caption.text
 
 
 def test_the_household_declares_the_brothers_male_and_forbids_feminine_attire():
@@ -488,15 +478,6 @@ def test_the_household_declares_the_brothers_male_and_forbids_feminine_attire():
     assert any(
         "both male" in rule and "bonnets" in rule for rule in household.consistency_rules
     )
-
-
-def test_the_scene_setting_rotates_across_days():
-    """Nine consecutive days inside one house was the uniformity the owner read."""
-    household = load_household(HOUSEHOLD_FILE)
-    days = [date(2026, 11, day) for day in range(21, 30)]
-    settings = {scene_setting_for_day(household, day) for day in days}
-    assert len(settings) >= 4
-    assert settings <= set(household.scene_settings)
 
 
 def test_the_household_pins_amber_eyes_and_two_cats():

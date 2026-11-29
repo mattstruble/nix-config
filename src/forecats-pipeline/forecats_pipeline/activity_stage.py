@@ -41,7 +41,11 @@ ACTIVITY_INSTRUCTIONS = (
     "are doing, each animal's body position named — standing on hind legs and "
     "reaching, crouched low, mid-stride, sprawled on his back, perched — plus "
     "any clothing or accessories they are wearing, and the named props>, "
-    "Background: <where they are, with named objects and places>, "
+    "Background: <where they are, with named objects and places — outdoors, "
+    "indoors, a shop, a garden, wherever the day suggests>, "
+    "Composition: <where the camera stands and how much of the scene it takes: "
+    "eye level, from the floor, wide, close — never mention a body part of an "
+    "unseen animal>, "
     "Pose: <one sentence naming how the two bodies are arranged relative to "
     "each other and to the prop, in the language a painter would follow: who "
     "stands, who crouches, which paw works what>\n"
@@ -55,6 +59,13 @@ ACTIVITY_INSTRUCTIONS = (
     "- Prefer hands-on: carrying, building, pulling, digging, wearing, stealing, "
     "chasing. Name what they are holding or wearing, because props are what make "
     "a pose readable.\n"
+    "- The pets must interact with the props they are given — paws on them, "
+    "climbing into them, tipping them over, wearing them, building with them. "
+    "A turkey they sit beside is set dressing; a turkey they are stuffing or "
+    "stealing is the picture. Nothing named may be idle scenery.\n"
+    "- Aim high occasionally: building a pillow fort, rigging a contraption, "
+    "staging a play, constructing something out of boxes and blankets. The best "
+    "panels show them making something, not posing near it.\n"
     "- Keep every body on the ground: no leaping, jumping or floating. A paw may "
     "reach up, but the body stays grounded.\n"
     "- They are both male brothers. No bonnets, headbands, bows, dresses or any "
@@ -74,10 +85,9 @@ ACTIVITY_INSTRUCTIONS = (
     "are exciting (snowball fights, festivals, games).\n"
     "- Do not describe the weather itself, and do not describe what the pets look "
     "like apart from what they are wearing for the activity.\n"
-    "- The Background must sit inside the setting the brief gives you; do not move "
-    "the scene to another room or place.\n"
-    "- The activity, and the way the two bodies are arranged, must not repeat "
-    "anything you gave in the last twenty days — the Already used lines name both.\n"
+    "- The activity, the way the two bodies are arranged, the camera and the "
+    "place must not repeat anything you gave in the last twenty days — the "
+    "Already used lines name all of it.\n"
     "- If a day is coming up, the household may be getting ready for it, and that "
     "is a better picture than a day that ignores its own calendar. Count the days "
     "honestly: five days away means preparation, tomorrow means the eve of it, and "
@@ -96,7 +106,8 @@ _AIRBORNE = re.compile(
 
 _ANSWER = re.compile(
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
-    r"Background:\s*(?P<background>.*?)(?:,\s*Pose:\s*(?P<pose>.*))?$",
+    r"Background:\s*(?P<background>.*?)(?:,\s*Composition:\s*(?P<composition>.*?))?"
+    r"(?:,\s*Pose:\s*(?P<pose>.*))?$",
     re.DOTALL,
 )
 
@@ -136,8 +147,6 @@ class ActivityGenerator:
         household: Household,
         *,
         upcoming: tuple[str, ...] = (),
-        body_pose: str = "",
-        setting: str = "",
     ) -> Scene | None:
         """A scene for the day, or None when the model could not be asked.
 
@@ -153,7 +162,7 @@ class ActivityGenerator:
         if self._cache_path and key in self._cache:
             return Scene(**self._cache[key])
 
-        scene = self._ask(context, household, upcoming, body_pose, setting)
+        scene = self._ask(context, household, upcoming)
         if scene is None:
             return None
 
@@ -165,12 +174,10 @@ class ActivityGenerator:
         context: DayContext,
         household: Household,
         upcoming: tuple[str, ...],
-        body_pose: str = "",
-        setting: str = "",
     ) -> Scene | None:
         weather = context.weather
         request = (
-            f"{_brief(context, household, weather, upcoming, body_pose, setting)}\n\n"
+            f"{_brief(context, household, weather, upcoming)}\n\n"
             f"Already used:\n{self._recent()}"
         )
         body = {
@@ -182,7 +189,7 @@ class ActivityGenerator:
             # 220 truncated four-field answers mid-Background and the parse
             # then failed into the table: the pose field made answers longer
             # than the cap, and the cap is what a week's fallback rate was.
-            "max_tokens": 320,
+            "max_tokens": 420,
             "temperature": 0.9,
         }
         try:
@@ -217,6 +224,7 @@ class ActivityGenerator:
         line = (
             f"{for_day.isoformat()} Activity: {scene.activity}, "
             f"Foreground: {scene.foreground}, Background: {scene.background}"
+            + (f", Composition: {scene.composition}" if scene.composition else "")
             + (f", Pose: {scene.pose}" if scene.pose else "")
         )
         self._history.append(line)
@@ -227,6 +235,7 @@ class ActivityGenerator:
                 "activity": scene.activity,
                 "foreground": scene.foreground,
                 "background": scene.background,
+                "composition": scene.composition,
                 "pose": scene.pose,
             }
             _write_json(self._cache_path, self._cache)
@@ -237,23 +246,11 @@ def _brief(
     household: Household,
     weather,
     upcoming: tuple[str, ...] = (),
-    body_pose: str = "",
-    setting: str = "",
 ) -> str:
     lines = [
         f"The pets are: {', '.join(f'{pet.name} ({pet.kind})' for pet in household.pets)}.",
         f"The date is {context.for_day.isoformat()}.",
     ]
-    if setting:
-        lines.append(
-            f"The setting today is: {setting}. Write the Background inside this "
-            "setting, naming the objects that are in it."
-        )
-    if body_pose:
-        lines.append(
-            f"Their bodies are doing this today: {body_pose}. Invent an activity "
-            "that fits the pose — the pose is fixed, the activity serves it."
-        )
     if weather is not None:
         lines.append(f"The forecast is: {weather.summary.replace('-', ' ')}.")
     occasions = ", ".join(occasion.title for occasion in context.occasions[:2])
@@ -294,7 +291,8 @@ def _parse(answer: str) -> Scene | None:
     required = ("activity", "foreground", "background")
     if not all(parts.get(field) for field in required):
         return None
-    return Scene(**{k: v for k, v in parts.items() if k in ("activity", "foreground", "background", "pose")})
+    fields = ("activity", "foreground", "background", "composition", "pose")
+    return Scene(**{k: v for k, v in parts.items() if k in fields})
 
 
 def _read_json(path: Path | None, default):

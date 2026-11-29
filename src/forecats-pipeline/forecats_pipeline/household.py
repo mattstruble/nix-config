@@ -37,49 +37,10 @@ def load_household(path: Path) -> Household:
         relationship=tuple(document.get("relationship") or ()),
         consistency_rules=tuple(document.get("consistency_rules") or ()),
         art_styles=_art_styles(document),
-        compositions=_compositions(document),
-        body_poses=_body_poses(document),
-        scene_settings=_scene_settings(document),
     )
 
 
-def _scene_settings(document: dict) -> tuple[str, ...]:
-    """The named places the panel rotates through, same rules as the styles."""
-    listed = document.get("scene_settings")
-    if listed is None:
-        return ()
-    if not isinstance(listed, list):
-        raise ValueError("scene_settings: wants a list with one place per line, not one line")
-    entries = tuple(listed)
-    if any(not isinstance(entry, str) or not entry.strip() for entry in entries):
-        raise ValueError("scene_settings: an entry that is not a line of text names no place")
-    return tuple(entry.strip() for entry in entries)
 
-
-def _body_poses(document: dict) -> tuple[str, ...]:
-    """The body positions the panel rotates through, same rules as the styles."""
-    listed = document.get("body_poses")
-    if listed is None:
-        return ()
-    if not isinstance(listed, list):
-        raise ValueError("body_poses: wants a list with one pose per line, not one line")
-    entries = tuple(listed)
-    if any(not isinstance(entry, str) or not entry.strip() for entry in entries):
-        raise ValueError("body_poses: an entry that is not a line of text names no pose")
-    return tuple(entry.strip() for entry in entries)
-
-
-def _compositions(document: dict) -> tuple[str, ...]:
-    """The camera positions the panel rotates through, same rules as the styles."""
-    listed = document.get("compositions")
-    if listed is None:
-        return ()
-    if not isinstance(listed, list):
-        raise ValueError("compositions: wants a list with one composition per line, not one line")
-    entries = tuple(listed)
-    if any(not isinstance(entry, str) or not entry.strip() for entry in entries):
-        raise ValueError("compositions: an entry that is not a line of text names no composition")
-    return tuple(entry.strip() for entry in entries)
 
 
 def _art_styles(document: dict) -> tuple[str, ...]:

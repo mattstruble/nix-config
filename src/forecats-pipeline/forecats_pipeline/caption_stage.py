@@ -333,45 +333,10 @@ def style_for_day(household: Household, for_day: date) -> str:
     styles = household.art_styles or (PANEL_STYLE,)
     return styles[day_seed(for_day) % len(styles)]
 
-
-def body_pose_for_day(household: Household, for_day: date) -> str:
-    """What their bodies are doing, rotated on the same seed as the style.
-
-    This is the rotation that put the cats mid-motion: the renderer follows a
-    named body position and cannot derive one from an activity verb —
-    "hanging lights" drew two sitting cats holding the strand until the
-    caption named standing on hind legs with paws raised. One line per day,
-    from the household's list like the styles and compositions.
-    """
-    poses = household.body_poses or (DEFAULT_BODY_POSE,)
-    return poses[day_seed(for_day) % len(poses)]
-
-
-def scene_setting_for_day(household: Household, for_day: date) -> str:
-    """The named place the panel is set in, rotated by the day.
-
-    Left to choose, the model answered "a window overlooking a garden with a
-    wreath" nine days running — every panel inside the same house. The place
-    is the owner's eye like the poses and compositions, so it rotates from the
-    household's list and the generator writes its objects inside it.
-    """
-    if not household.scene_settings:
-        return ""
-    return household.scene_settings[day_seed(for_day) % len(household.scene_settings)]
-
-
-def composition_for_day(household: Household, for_day: date) -> str:
-    """Where the camera stands, rotated by the day on the same seed as the style.
-
-    The styles rotated the texture of the drawing and the owner read through
-    them to the same picture underneath: two cats flanking a prop, eye level,
-    both fully in frame — which is what a square, centred instruction asks a
-    model to give. A composition names the camera instead, and the same list
-    lives beside the styles in `household.yaml` for the same reason: it is the
-    owner's eye, not this file's.
-    """
-    entries = household.compositions or (DEFAULT_COMPOSITION,)
-    return entries[day_seed(for_day) % len(entries)]
+# The camera, the bodies and the place are the generator's to invent each day
+# against the twenty-day history. The rotations that used to live here were
+# the repeats the owner read and the mash the renderer drew: a list is a
+# second idea of the day that only sometimes agrees with the scene's own.
 
 
 def draft_caption(
@@ -395,7 +360,9 @@ def draft_caption(
         )
     weather = context.weather
     style = style_for_day(household, context.for_day)
-    composition = composition_for_day(household, context.for_day)
+    # The scene's own composition — invented with the activity — or the default
+    # for a table scene, which has nobody to ask.
+    composition = scene.composition or DEFAULT_COMPOSITION
     # The action leads because it is the part the render kept losing: the text
     # encoder weights what it reads first, and a brief buried under the
     # identities came out as two cats sitting beside whatever the brief named —
@@ -415,7 +382,7 @@ def draft_caption(
     # gluing the activity to a subject: the field has arrived as a verb phrase
     # ("push a toy mouse under the door") and a gerund ("Catching a feather"),
     # and only a colon frame reads clean after both.
-    body_pose = scene.pose or body_pose_for_day(household, context.for_day)
+    body_pose = scene.pose or DEFAULT_BODY_POSE
     action_lead = (
         f"Today's picture: the {len(household.pets)} cats {scene.activity}. "
         f"{scene.foreground} Their bodies today: {body_pose}."

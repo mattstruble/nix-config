@@ -159,27 +159,16 @@ class Household:
     style it was written with — which is every panel this repo ever made, before
     the list existed.
 
-    `compositions` is the same idea aimed at the problem the style list could
-    not touch: the renders were samey in the placement of the animals, not in
-    the texture of the drawing — two cats flanking a prop, every day, whatever
-    the style. A composition names where the camera stands and how much of the
-    scene it takes.
-
-    `body_poses` is the rotation that mattered most: the renderer reads concrete
-    body language and cannot invent it from an activity verb — "hanging lights"
-    rendered as two cats sitting and holding the strand until the caption said
-    "standing on hind legs, paws raised, working". The pose is passed into the
-    scene brief as well, so the activity is invented to fit the body rather
-    than fight it.
+    The scene's composition, pose and setting are deliberately NOT lists here:
+    they were rotations, and a rotation repeats on day N+k and mashes unrelated
+    parts together. The generator invents all three per day against the
+    20-day history, which is the mechanism that actually buys variety.
     """
 
     pets: tuple[Pet, ...]
     relationship: tuple[str, ...] = ()
     consistency_rules: tuple[str, ...] = ()
     art_styles: tuple[str, ...] = ()
-    compositions: tuple[str, ...] = ()
-    body_poses: tuple[str, ...] = ()
-    scene_settings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.pets:
@@ -246,6 +235,12 @@ class Scene:
     # derive one from an activity verb. Generated with the scene so the pose
     # fits it; the household's rotated list is the fallback.
     pose: str = ""
+    # Where the camera stands and how much of the scene it takes. Generated
+    # with the scene: a rotated list put an over-the-shoulder camera in the
+    # rotation, and the renderer painted the shoulder it implied as a third
+    # cat. Chosen per day by whoever invents the scene; the caption's default
+    # is for the table scene, which has nobody to ask.
+    composition: str = ""
 
 
 @dataclass(frozen=True)

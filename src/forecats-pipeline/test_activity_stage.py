@@ -128,7 +128,7 @@ def test_the_brief_asks_for_hands_and_forbids_sitting():
     """
     assert "clothing or accessories" in ACTIVITY_INSTRUCTIONS
     assert (
-        "the way the two bodies are arranged, must not repeat" in ACTIVITY_INSTRUCTIONS
+        "the camera and the place must not repeat" in ACTIVITY_INSTRUCTIONS
     )
     # Preferred, not required: the owner wants quiet days to stay possible.
     assert "A quiet day is allowed" in ACTIVITY_INSTRUCTIONS
@@ -195,19 +195,6 @@ _ANSWER_WITH_POSE = (
 )
 
 
-def test_the_setting_reaches_the_model_and_is_declared_fixed(tmp_path, monkeypatch):
-    """The place is given, not chosen: left to choose, the model picked the same room nine days running."""
-    gateway = Gateway()
-
-    generator(tmp_path, gateway, monkeypatch).scene_for(
-        day(), two_pets(), setting="the covered front porch with two rocking chairs"
-    )
-
-    brief = gateway.bodies[-1]["messages"][-1]["content"]
-    assert "The setting today is: the covered front porch with two rocking chairs" in brief
-    assert "The Background must sit inside the setting the brief gives you" in ACTIVITY_INSTRUCTIONS
-
-
 def test_an_airborne_brief_is_refused_not_rendered(tmp_path, monkeypatch):
     """Levitating cats were named twice by the owner; a suspended pose is not a pose."""
     gateway = Gateway(
@@ -247,6 +234,24 @@ def test_the_instructions_keep_bodies_grounded_and_briefs_single_frame():
     assert "Keep every body on the ground" in ACTIVITY_INSTRUCTIONS
     assert "no leaping, jumping or floating" in ACTIVITY_INSTRUCTIONS
     assert "Write one frozen moment" in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_answer_form_names_five_fields():
+    """Composition is the generator's invention now: a rotation painted the shoulder it implied."""
+    assert "Composition: <where the camera stands" in ACTIVITY_INSTRUCTIONS
+    assert "never mention a body part of an unseen animal" in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_composition_reaches_the_scene(tmp_path, monkeypatch):
+    gateway = Gateway(ANSWER + ", Composition: a low angle from the floor, Pose: both crouched side by side")
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene.composition == "a low angle from the floor"
+
+
+def test_the_instructions_demand_prop_interaction_and_building():
+    assert "A turkey they sit beside is set dressing" in ACTIVITY_INSTRUCTIONS
+    assert "building a pillow fort" in ACTIVITY_INSTRUCTIONS
 
 
 def test_the_instructions_lean_human():

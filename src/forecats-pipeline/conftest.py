@@ -113,14 +113,4 @@ def two_pets() -> Household:
             "risograph print, two-colour grain, offset edges",
             "ukiyo-e woodblock, flat planes of colour, firm outlines",
         ),
-        compositions=(
-            "a square, eye-level view with both animals fully in frame",
-            "a wide establishing shot from a little above",
-            "a close two-portrait, faces filling the upper half",
-        ),
-        body_poses=(
-            "standing on their hind legs, front paws raised and working",
-            "crouched low and prowling in mid-step",
-            "one sprawled on his back, the other crouched over him",
-        ),
     )
