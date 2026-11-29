@@ -54,6 +54,16 @@ PANEL_STYLE = (
 # square asks the model to give.
 DEFAULT_COMPOSITION = "a square, eye-level view with both animals fully in frame"
 
+# The pose a household that names none gets: the arrangement every panel before
+# the list was drawn in, and the one the owner read as two cats sitting beside a
+# prop. The explicit anti-sitting clause rides with the default because a pose
+# the renderer is left to infer from an activity verb comes out sitting.
+DEFAULT_BODY_POSE = (
+    "both animals fully in frame and mid-motion, standing or walking, working at "
+    "something with their front paws. They are not sitting, and this is not a "
+    "portrait."
+)
+
 # Where the weather happens. Without this the model reads "steady rain, rippled
 # puddles" as a floor feature and drew the cats standing in a puddle in the
 # middle of the house, under a ceiling. The cats are indoors unless the scene
@@ -323,6 +333,19 @@ def style_for_day(household: Household, for_day: date) -> str:
     return styles[day_seed(for_day) % len(styles)]
 
 
+def body_pose_for_day(household: Household, for_day: date) -> str:
+    """What their bodies are doing, rotated on the same seed as the style.
+
+    This is the rotation that put the cats mid-motion: the renderer follows a
+    named body position and cannot derive one from an activity verb —
+    "hanging lights" drew two sitting cats holding the strand until the
+    caption named standing on hind legs with paws raised. One line per day,
+    from the household's list like the styles and compositions.
+    """
+    poses = household.body_poses or (DEFAULT_BODY_POSE,)
+    return poses[day_seed(for_day) % len(poses)]
+
+
 def composition_for_day(household: Household, for_day: date) -> str:
     """Where the camera stands, rotated by the day on the same seed as the style.
 
@@ -369,9 +392,15 @@ def draft_caption(
     # The activity field is a verb phrase ("push a toy mouse under the door"),
     # so the lead attaches it to a subject rather than to "are": "the pets push
     # a toy mouse" is a sentence, "Milo and Mochi are push a toy mouse" was
-    # what the first lead produced, and it read as noise to the encoder.
+    # what the first lead produced, and it read as noise to the encoder. The
+    # body pose rides in the same sentence because it is the part the renderer
+    # actually obeys — an activity verb alone drew sitting cats.
     subject = "the pets" if len(household.pets) > 1 else "the pet"
-    action_lead = f"In today's picture, {subject} {scene.activity}. {scene.foreground}"
+    body_pose = body_pose_for_day(household, context.for_day)
+    action_lead = (
+        f"In today's picture, {subject} {scene.activity}. {scene.foreground} "
+        f"Their bodies today: {body_pose}."
+    )
     text = _TEMPLATE.format(
         action_lead=action_lead,
         n_pets=len(household.pets),

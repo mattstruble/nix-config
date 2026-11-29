@@ -102,6 +102,21 @@ compositions:
   - a close two-portrait, faces filling the upper half
   - a low angle from the floor, the animals towering into the frame
   - an over-the-shoulder close-up of one animal in action, the other entering the frame
+# What their bodies are doing, rotated by the day like the styles. This is the
+# rotation that mattered most: the renderer follows concrete body language and
+# cannot invent it from an activity verb — "hanging lights" rendered as two
+# cats sitting and holding the strand until the caption named standing on hind
+# legs with paws raised, rendered and compared on 2026-11-28. The pose is also
+# passed into the scene brief, so the activity is invented to fit the body.
+# One line names the whole arrangement of both animals; the camera lives in
+# the compositions above, the activity in the scene brief.
+body_poses:
+  - standing on their hind legs, front paws raised and working at something at head height, tails up for balance
+  - crouched low and prowling in mid-step, heads forward, one a pace ahead of the other
+  - one stretched up tall with forepaws on a ledge, the other up on hind legs reaching across him
+  - mid-leap, both off the ground, legs gathered under them
+  - one sprawled on his back with paws waving, the other crouched over him mid-pounce
+  - both lying side by side in a patch of light, one waving a forepaw at something above them
 art_styles:
   - bright flat cartoon illustration, bold clean outlines, saturated cheerful colours, deep readable depth
   - risograph print, bold poster shapes, limited two-colour palette, deliberate misregistration

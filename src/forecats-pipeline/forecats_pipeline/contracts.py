@@ -164,6 +164,13 @@ class Household:
     the texture of the drawing — two cats flanking a prop, every day, whatever
     the style. A composition names where the camera stands and how much of the
     scene it takes.
+
+    `body_poses` is the rotation that mattered most: the renderer reads concrete
+    body language and cannot invent it from an activity verb — "hanging lights"
+    rendered as two cats sitting and holding the strand until the caption said
+    "standing on hind legs, paws raised, working". The pose is passed into the
+    scene brief as well, so the activity is invented to fit the body rather
+    than fight it.
     """
 
     pets: tuple[Pet, ...]
@@ -171,6 +178,7 @@ class Household:
     consistency_rules: tuple[str, ...] = ()
     art_styles: tuple[str, ...] = ()
     compositions: tuple[str, ...] = ()
+    body_poses: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.pets:

@@ -109,7 +109,12 @@ class ActivityGenerator:
         self._cache = _read_json(cache_path, {})
 
     def scene_for(
-        self, context: DayContext, household: Household, *, upcoming: tuple[str, ...] = ()
+        self,
+        context: DayContext,
+        household: Household,
+        *,
+        upcoming: tuple[str, ...] = (),
+        body_pose: str = "",
     ) -> Scene | None:
         """A scene for the day, or None when the model could not be asked.
 
@@ -125,7 +130,7 @@ class ActivityGenerator:
         if self._cache_path and key in self._cache:
             return Scene(**self._cache[key])
 
-        scene = self._ask(context, household, upcoming)
+        scene = self._ask(context, household, upcoming, body_pose)
         if scene is None:
             return None
 
@@ -133,10 +138,17 @@ class ActivityGenerator:
         return scene
 
     def _ask(
-        self, context: DayContext, household: Household, upcoming: tuple[str, ...]
+        self,
+        context: DayContext,
+        household: Household,
+        upcoming: tuple[str, ...],
+        body_pose: str = "",
     ) -> Scene | None:
         weather = context.weather
-        request = f"{_brief(context, household, weather, upcoming)}\n\nAlready used:\n{self._recent()}"
+        request = (
+            f"{_brief(context, household, weather, upcoming, body_pose)}\n\n"
+            f"Already used:\n{self._recent()}"
+        )
         body = {
             "model": self._model,
             "messages": [
@@ -186,12 +198,21 @@ class ActivityGenerator:
 
 
 def _brief(
-    context: DayContext, household: Household, weather, upcoming: tuple[str, ...] = ()
+    context: DayContext,
+    household: Household,
+    weather,
+    upcoming: tuple[str, ...] = (),
+    body_pose: str = "",
 ) -> str:
     lines = [
         f"The pets are: {', '.join(f'{pet.name} ({pet.kind})' for pet in household.pets)}.",
         f"The date is {context.for_day.isoformat()}.",
     ]
+    if body_pose:
+        lines.append(
+            f"Their bodies are doing this today: {body_pose}. Invent an activity "
+            "that fits the pose — the pose is fixed, the activity serves it."
+        )
     if weather is not None:
         lines.append(f"The forecast is: {weather.summary.replace('-', ' ')}.")
     occasions = ", ".join(occasion.title for occasion in context.occasions[:2])

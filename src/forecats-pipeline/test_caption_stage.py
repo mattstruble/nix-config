@@ -461,3 +461,21 @@ def test_the_identities_carry_who_the_cats_are():
 
     assert "Milo is" in caption.text
     assert "curious" in caption.text
+
+
+def test_the_bodies_rotate_and_ride_in_the_lead():
+    """A body position per day, in the lead sentence where the render reads it.
+
+    The renderer obeys a named body position and cannot derive one from an
+    activity verb — "hanging lights" drew two sitting cats holding the strand
+    until the caption said standing on hind legs with paws raised. So the pose
+    is rotated by day on the same seed as the style, and it is part of the
+    action lead, not a footnote.
+    """
+    poses = two_pets().body_poses
+
+    for day in (date(2026, 3, 8), date(2026, 11, 27), date(2027, 1, 1)):
+        caption = draft_caption(context(for_day=day), two_pets())
+        expected = poses[day_seed(day) % len(poses)]
+        assert caption.text.startswith("In today's picture")
+        assert f"Their bodies today: {expected}." in caption.text

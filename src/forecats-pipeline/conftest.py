@@ -118,4 +118,9 @@ def two_pets() -> Household:
             "a wide establishing shot from a little above",
             "a close two-portrait, faces filling the upper half",
         ),
+        body_poses=(
+            "standing on their hind legs, front paws raised and working",
+            "crouched low and prowling in mid-step",
+            "one sprawled on his back, the other crouched over him",
+        ),
     )
