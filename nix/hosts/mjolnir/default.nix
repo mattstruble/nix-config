@@ -4,12 +4,14 @@
 
   # Files prefixed with _ are excluded from import-tree auto-discovery
   flake.modules.nixos.mjolnir =
-    {
-      pkgs,
-      config,
-      lib,
-      ...
-    }:
+    { pkgs, config, lib, ... }@args:
+    let
+      # The CUDA diffusion CLI the nightly renders with, pinned at the upstream
+      # commit that detects the image-pruned H3 GGUF (nixpkgs' build does not —
+      # see _sd-cli.nix). One binding, referenced by both the deploy closure and
+      # the chart render, so there is exactly one derivation for it.
+      sd-cli = pkgs.callPackage ./_sd-cli.nix { };
+    in
     {
       imports =
         (with inputs.self.modules.nixos; [
@@ -151,7 +153,49 @@
       system.build.swapHeadEnd = pkgs.callPackage ./_swapk8s.nix { };
       services.k3s.aiChart.headEndBundle = toString config.system.build.swapHeadEnd;
 
+      # Both bundles travel to the pod as a store path embedded in the k8s
+      # manifest with its string context discarded (nix/services/k3s.nix does the
+      # discarding, because a context-carrying string in the values text makes the
+      # flake's eval realise a dynamic derivation it refuses to). A path that is
+      # only mentioned is not a dependency of anything, so deploy-rs — which
+      # builds and copies the toplevel closure — never learns of it, and the first
+      # deploy after either bundle's source changes points a pod at a store path
+      # that exists on no machine. That is not a hypothetical: the 2026-11-27
+      # swapk8s eviction change produced a new derivation hash, the deploy shipped
+      # a manifest naming a path that was on neither the build machine nor the
+      # host, and the head-end pod crash-looped on `llama-swap: not found` until
+      # the bundle was built on the host by hand. extraDependencies is what makes
+      # the lie of the discarded context harmless: the toplevel now cannot be
+      # built without building both bundles, so a deploy that succeeds has also
+      # shipped them.
+      system.extraDependencies = [
+        config.system.build.strata
+        config.system.build.swapHeadEnd
+        # The zone database the forecats claimer mounts at the path its C library
+        # searches for a zone name (`tools.tzdata` in the forecats values above, same
+        # discarded string context as the two bundles). The host already carries a
+        # tzdata — `time.timeZone` puts it behind /etc/localtime — but that is the
+        # tzdata of the system config, not a dependency of the manifest that names
+        # one; naming it here is what makes the path in the manifest a path the
+        # deploy ships.
+        pkgs.tzdata
+        # The CUDA diffusion CLI the nightly renders with. nixpkgs'
+        # stable-diffusion-cpp refuses the image-pruned H3 GGUF (its version
+        # detector wants the audio tensors the pruned file does not carry), so
+        # the build is pinned at the upstream commit the prototype validated.
+        sd-cli
+      ];
+
+      services.k3s.forecats.sdCliBinary = "${sd-cli}/bin/sd-cli";
+
+      # kubectl is on the host PATH because the forecats claimer mounts it from
+      # the store volume the same way it mounts the bundles above: a store path
+      # embedded in the manifest. Being in systemPackages is what puts it in the
+      # toplevel closure, so a deploy that succeeds has also copied the exact
+      # kubectl the manifest names — same reason as the extraDependencies above,
+      # and the same failure if it were left out.
       environment.systemPackages = with pkgs; [
+        kubectl
         pciutils
         nvtopPackages.nvidia
         nvidia-vaapi-driver

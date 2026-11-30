@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "ai chart values",
+  "description": "Constrains only what a template cannot see on its own: helm validates this before any template renders, so a reclaim cost that is not a positive whole number fails the render instead of landing in the head-end config as a string or a zero. Everything else in this chart's values is deliberately unconstrained - the guards that compare two values live in the templates that read both.",
+  "type": "object",
+  "properties": {
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "reclaimCostSeconds": {
+            "type": ["integer", "null"],
+            "exclusiveMinimum": 0,
+            "description": "Seconds to put this model's card back the way it was: measured cold start plus a full re-prefill. null or absent means this host never measured it, which is not the same as zero."
+          }
+        }
+      }
+    },
+    "headEnd": {
+      "type": "object",
+      "properties": {
+        "cardWaitSeconds": { "$ref": "#/definitions/wakeTermSeconds" },
+        "podClaimWindowSeconds": { "$ref": "#/definitions/wakeTermSeconds" },
+        "coldStartSeconds": { "$ref": "#/definitions/wakeTermSeconds" }
+      }
+    }
+  },
+  "definitions": {
+    "wakeTermSeconds": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "description": "One term of the router's wake deadline (healthCheckTimeout is the sum of the card wait, this window and the roster's cold-load budget). A zero, a fraction or a string is not a term: the sum would carry 0 for it and the deadline would expire on a model that is still waking, which no render after the fact can tell from a budget that fits."
+    }
+  }
+}

@@ -1,0 +1,594 @@
+"""One entry point: today's panel, or the reason there isn't one.
+
+Running this twice for the same date is not a bug and not a re-render. The
+second run finds the panel that is already published and stops, because the
+file is named by date and a second render would replace the only record of the
+first — the provenance sidecar would describe a picture that no longer exists.
+
+Everything that touches the outside world is constructed here and nowhere
+else: the providers, the fetcher, the renderer, the calendar feed URL. The
+stages take their collaborators, so the chain runs end to end in a test with a
+stub feed and a fake renderer and no GPU in sight.
+"""
+
+import argparse
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from day_context import CalendarProvider, Location, UrllibFetcher, WeatherProvider
+from day_context import WeatherCondition
+from day_context.weather_open_meteo import OpenMeteoWeatherProvider
+
+from forecats_pipeline.activity_stage import ActivityGenerator
+from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
+from forecats_pipeline.caption_stage import draft_caption, table_scene
+from forecats_pipeline.contracts import Household, PipelineRefusal, Published, day_seed
+from forecats_pipeline.day_context_stage import (
+    CachingFetcher,
+    PayloadLog,
+    RecordingFetcher,
+    build_day_context,
+)
+from forecats_pipeline.fixed_weather import FixedWeatherProvider
+from forecats_pipeline.household import load_household
+from forecats_pipeline.occasion_research import OccasionResearcher
+from forecats_pipeline.overlay_stage import overlay_forecast
+from forecats_pipeline.publish_stage import FRESHNESS_NAME, existing_panel, publish_panel
+from forecats_pipeline.render_stage import (
+    MODEL_DIRECTORY_ENV,
+    REPORT_ADDRESS_ENV,
+    FakeRenderer,
+    Renderer,
+    SdCliRenderer,
+    SdCliSettings,
+)
+
+__all__ = [
+    "CALENDAR_FEEDS_ENV",
+    "HOUSEHOLD_FILE_ENV",
+    "ConfigurationError",
+    "Skipped",
+    "UsageError",
+    "main",
+    "run_nightly",
+]
+
+# The calendars the panel reads, as `label=url` pairs. Required on the nightly
+# path, and never at import: a suite that imports the package must not need a
+# calendar. Labels rather than bare URLs because a URL is a credential and a
+# refusal that quotes one would publish it.
+CALENDAR_FEEDS_ENV = "FORECATS_CALENDAR_FEEDS"
+
+# The day a run is for, exported by the run script beside the card: today for a
+# nightly, an earlier date for a backfill. Read where --day is absent, so the
+# flag keeps authority and the two callers share one code path.
+FOR_DAY_ENV = "FORECATS_FOR_DAY"
+
+# How the reference photos are processed, from the chart values: empty keeps
+# the model preset, pass_to_dit=false keeps the photos identity-only.
+REF_IMAGE_ARGS_ENV = "FORECATS_REF_IMAGE_ARGS"
+
+# Where the cats are described. Not a secret, so a plain file rather than a
+# decrypted unit; the secret half of the configuration is the feed addresses.
+HOUSEHOLD_FILE_ENV = "FORECATS_HOUSEHOLD_FILE"
+
+# The gateway key, which is what lets the pipeline ask a local model what a
+# calendar entry looks like. Absent it, the panel still renders — it just cannot
+# say what Diwali looks like, and says so by saying less rather than guessing.
+GATEWAY_KEY_ENV = "LITELLM_API_KEY"
+RESEARCH_MODEL_ENV = "FORECATS_RESEARCH_MODEL"
+
+# Where to ask. Through the gateway this needs the key above; pointed straight
+# at a llama-server pod it needs nothing, which is how a one-off render can be
+# tested without minting a credential. Either one turns research on; neither
+# turns it off more decisively than the other.
+RESEARCH_ENDPOINT_ENV = "FORECATS_RESEARCH_ENDPOINT"
+DEFAULT_GATEWAY_ENDPOINT = "http://mjolnir:8000/v1/chat/completions"
+
+# The font the forecast box is drawn in, resolved by nix rather than by a path
+# that happens to exist outside the store.
+PANEL_FONT_ENV = "FORECATS_PANEL_FONT"
+
+
+@dataclass(frozen=True)
+class Skipped:
+    """The panel for this date already exists, so nothing was drawn."""
+
+    for_day: date
+    panel_path: str
+    reason: str
+
+
+class ConfigurationError(ValueError):
+    """A setting the operator has to change, worded for them.
+
+    The text reaches the operator as written, so it may name a configured
+    variable and nothing else about it: a calendar feed address is a credential,
+    and repeating the value that failed to parse is how a refusal publishes it.
+    Held apart from an unhandled exception so a refusal says whether the fix is
+    in the configuration or in this program.
+    """
+
+    stage = "config"
+
+
+class UsageError(ConfigurationError):
+    """A flag was mistyped; the text names the flag, never the Python behind it."""
+
+    stage = "usage"
+
+
+def run_nightly(
+    day: date,
+    location: Location,
+    *,
+    weather_providers: Sequence[WeatherProvider],
+    calendar_provider: CalendarProvider,
+    renderer: Renderer,
+    output_dir: Path,
+    household: Household,
+    report_address: str,
+    overlay_font: Path | None = None,
+    researcher: OccasionResearcher | None = None,
+    generator: ActivityGenerator | None = None,
+    lookahead_days: int = 0,
+    payloads: PayloadLog | None = None,
+    published_at: datetime | None = None,
+) -> Published | Skipped | PipelineRefusal:
+    """Gather the day, draw it, publish it — or stop and say why."""
+    # The renderer writes into this directory, so it has to exist before anything
+    # is drawn; a first run on a fresh host otherwise spends two minutes on a
+    # render and then loses it to a missing directory.
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    already = existing_panel(day, output_dir)
+    if already is not None:
+        return Skipped(
+            for_day=day,
+            panel_path=str(already),
+            reason=(
+                f"{already.name} is already published for {day}; a second render would "
+                "overwrite the only panel that date has"
+            ),
+        )
+
+    context = build_day_context(
+        day,
+        location,
+        weather_providers=weather_providers,
+        calendar_provider=calendar_provider,
+        assembled_at=published_at,
+    )
+    if isinstance(context, PipelineRefusal):
+        return context
+
+    if researcher is not None:
+        # A calendar title is not an image. This is the only place a festival's
+        # appearance enters the pipeline, and it is optional: no researcher
+        # means an honest plain panel, not an invented one.
+        context = replace(
+            context,
+            occasions=tuple(researcher.research(o, day) for o in context.occasions),
+        )
+
+    upcoming = (
+        upcoming_occasions(calendar_provider, location, day, lookahead_days)
+        if lookahead_days > 0
+        else ()
+    )
+
+    # The day's body pose goes into the brief before the activity exists, so the
+    # activity is invented to fit the pose rather than fight it: "standing on
+    # hind legs, paws raised" and "building a fort" agree, while the pose
+    # arriving after the activity was the sitting-cat failure.
+    scene = (
+        generator.scene_for(context, household, upcoming=upcoming)
+        if generator
+        else None
+    ) or table_scene(context, household)
+    caption = draft_caption(context, household, scene, location=location.name)
+    # The seed is the date: re-running a date would reproduce the same picture,
+    # and a provenance file that names a seed names the day it belongs to. The
+    # day's art style comes from the same number, so a re-render reproduces the
+    # style its sidecar names too.
+    seed = day_seed(day)
+    rendered = renderer.render(
+        caption,
+        seed=seed,
+        # Derived from the pets, not passed separately: the prompt numbers the
+        # reference images by position, so a list that could be reordered apart
+        # from the caption would point `<Picture 1>` at the wrong animal.
+        reference_photos=[pet.reference_photo for pet in household.pets],
+        destination=output_dir / f"render-{day.isoformat()}.png",
+    )
+    if isinstance(rendered, PipelineRefusal):
+        return rendered
+
+    # The overlay is opt-in: pass a font and the numbers are drawn by us and
+    # cannot be wrong, pass nothing and the model paints the gauge itself, in
+    # the style of the drawing. Owner chose the model, having seen both.
+    if overlay_font is not None and context.weather is not None:
+        rendered.panel_path.write_bytes(
+            overlay_forecast(
+                rendered.panel_path,
+                context.weather,
+                day,
+                context.occasions,
+                font_path=overlay_font,
+            )
+        )
+
+    return publish_panel(
+        context,
+        caption,
+        rendered,
+        payloads.bodies() if payloads else {},
+        # The scene the caption was written from, passed on because the published
+        # prompt artefact names the activity: the words a viewer reads beside the
+        # picture are the words this run actually sent, not a paraphrase of them.
+        scene=scene,
+        output_dir=output_dir,
+        report_address=report_address,
+        published_at=published_at,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    output_dir = Path(args.output_dir)
+    try:
+        return _nightly(args, output_dir)
+    except ConfigurationError as problem:
+        # Written to be read as it stands: no type name, and no "unhandled",
+        # which is what marks the line below as ours rather than the operator's.
+        return _report(PipelineRefusal(stage=problem.stage, reason=str(problem)), output_dir)
+    except Exception as problem:
+        # A nightly's whole output is one line in a log, and a traceback puts the
+        # exception under a screen of frames; the refusal keeps the type, which
+        # is the part that says what to look at. `Exception` and not
+        # `BaseException`: a Ctrl-C at a terminal is not a failed night, and
+        # neither is the SystemExit argparse raises for a bad flag.
+        return _report(
+            PipelineRefusal(
+                stage="pipeline",
+                reason=f"unhandled {type(problem).__name__}: {problem}",
+            ),
+            output_dir,
+        )
+
+
+def _nightly(args: argparse.Namespace, output_dir: Path) -> int:
+    """The run `main` reports on: the day, the panel, or the reason there is none."""
+    location = Location(
+        name=args.location,
+        latitude=args.latitude,
+        longitude=args.longitude,
+        timezone=args.timezone,
+    )
+    # The day, from the first of the three places it can be said: --day on the
+    # command line, the environment the run script exports beside the card
+    # (FOR_DAY_ENV — a nightly exports today, a backfill exports the day it is
+    # for), and the zone clock. The order is the authority order: a flag beats an
+    # environment beats a clock, and an unparsable date is refused no matter
+    # which of them said it, because a render for the wrong day publishes under
+    # the wrong name.
+    try:
+        stated = None
+        if args.day:
+            stated = args.day
+            day = date.fromisoformat(args.day)
+        elif os.environ.get(FOR_DAY_ENV, ""):
+            stated = os.environ[FOR_DAY_ENV]
+            day = date.fromisoformat(stated)
+        else:
+            day = datetime.now(location.zone).date()
+    except ValueError:
+        # The value is named wherever it came from: a bad export reads exactly
+        # like a bad flag, because both are a date somebody wrote down.
+        raise UsageError(
+            f"--day wants an ISO date such as 2026-03-08, got {stated!r}"
+        ) from None
+
+    feeds = _calendar_feeds()
+    report_address = _report_address()
+    # The font env says where a font is; only the flag says to use it. The
+    # devShell exports the font unconditionally, so keying the plate off the
+    # environment would re-hang the pasted-on box the owner rejected.
+    font = _overlay_font(args)
+    try:
+        household = load_household(Path(args.household_file))
+    except (OSError, ValueError, KeyError) as problem:
+        return _report(
+            PipelineRefusal(stage="config", reason=f"{args.household_file}: {problem}"), output_dir
+        )
+
+    if not feeds:
+        outcome: Published | Skipped | PipelineRefusal = PipelineRefusal(
+            stage="config",
+            reason=(
+                f"{CALENDAR_FEEDS_ENV} is not set; it holds comma-separated label=url pairs, "
+                "is required on the nightly path, and is read from the environment, never "
+                "from a file in this repository"
+            ),
+        )
+    else:
+        outcome = run_nightly(
+            day,
+            location,
+            **_nightly_collaborators(args, feeds, report_address),
+            output_dir=output_dir,
+            household=household,
+            report_address=report_address,
+            overlay_font=font,
+            researcher=_researcher(output_dir),
+            generator=_generator(output_dir),
+            lookahead_days=args.lookahead_days,
+            published_at=datetime.now(UTC),
+        )
+
+    return _report(outcome, output_dir)
+
+
+def _report(outcome: Published | Skipped | PipelineRefusal, output_dir: Path) -> int:
+    if isinstance(outcome, PipelineRefusal):
+        print(f"refused at {outcome.stage}: {outcome.reason}")
+        return 1
+    if isinstance(outcome, Skipped):
+        print(f"skipped {outcome.for_day}: {outcome.reason}")
+        return 0
+    print(
+        f"published {outcome.panel_path} "
+        f"(provenance {outcome.provenance_path}, freshness {output_dir / FRESHNESS_NAME})"
+    )
+    return 0
+
+
+def _report_address() -> str:
+    """Where a viewer reports a suspected violation, read from the environment.
+
+    No default of this program's own, and no flag for it either: the address is
+    personal data, it is the owner's rather than this repository's, and the
+    obligation the grant places on the owner is met by an inbox they monitor, not
+    by one a pipeline invented. `services.k3s.forecats.reportAddress` in nix is the
+    source, and whatever starts the render passes what that option holds.
+    """
+    address = os.environ.get(REPORT_ADDRESS_ENV, "").strip()
+    if not address:
+        raise ConfigurationError(
+            f"no report address: {REPORT_ADDRESS_ENV} is not set; the grant that permits a "
+            "render obliges the owner to keep a way to report a suspected violation of it "
+            "reachable from the panel, and no panel is published until one is named"
+        )
+    return address
+
+
+def _overlay_font(args: argparse.Namespace) -> Path | None:
+    """The font the forecast box is drawn in, or None when the plate is off.
+
+    Raises:
+        ConfigurationError: when the flag asks for the plate and the variable is
+            unset. A bare `KeyError` is the one refusal in this file the operator
+            is left to decode, and the fix — the nix option that resolves the
+            font into a store path and exports it — is not in a traceback.
+    """
+    if not args.draw_forecast_plate:
+        return None
+    font = os.environ.get(PANEL_FONT_ENV, "").strip()
+    if not font:
+        raise ConfigurationError(
+            f"no forecast plate: --draw-forecast-plate is given and {PANEL_FONT_ENV} is not "
+            "set; the package wrapper exports the font the nix module resolves, so run "
+            "through forecats-pipeline or export the store path the plate is drawn in"
+        )
+    return Path(font)
+
+
+def _model_endpoint() -> tuple[str, str | None] | None:
+    """Where to ask a model, and with what key — or None when nothing is configured.
+
+    One reader for both stages that need a model, so "is a model available?" has
+    exactly one answer in this file. The key is read here, at call time, never at
+    import, so importing the pipeline does not require a credential.
+    """
+    key = os.environ.get(GATEWAY_KEY_ENV)
+    endpoint = os.environ.get(RESEARCH_ENDPOINT_ENV, DEFAULT_GATEWAY_ENDPOINT if key else "")
+    if not endpoint:
+        return None
+    return endpoint, key
+
+
+def _researcher(output_dir: Path) -> OccasionResearcher | None:
+    """The occasion researcher, or None when nothing was configured to ask.
+
+    Optional by design: a panel that names the day plainly is honest, and only
+    the props need a model.
+
+    The cache sits beside the panels because the model and the image renderer
+    want the same GPU: research once, then every later render of that day draws
+    on the cached line without waking a second tenant onto the card.
+    """
+    configured = _model_endpoint()
+    if configured is None:
+        return None
+    endpoint, key = configured
+    return OccasionResearcher(
+        endpoint=endpoint,
+        api_key=key,
+        model=os.environ.get(RESEARCH_MODEL_ENV, "gemma-4-26b-a4b"),
+        cache_path=output_dir / "research-cache.json",
+    )
+
+
+def _generator(output_dir: Path) -> ActivityGenerator | None:
+    """The activity inventor, or None when no model is configured to ask.
+
+    Without it the panel falls back to `table_scene`, which is a rotation of a
+    few dozen ideas rather than an invention. That is a deliberate degradation: a
+    panel with a recycled pose is worse than one with a plain one, but it is not
+    a day with no panel.
+    """
+    configured = _model_endpoint()
+    if configured is None:
+        return None
+    endpoint, key = configured
+    return ActivityGenerator(
+        endpoint=endpoint,
+        api_key=key,
+        model=os.environ.get(RESEARCH_MODEL_ENV, "gemma-4-26b-a4b"),
+        history_path=output_dir / "activity-history.json",
+        cache_path=output_dir / "activity-cache.json",
+    )
+
+
+def _calendar_feeds() -> tuple[tuple[str, str], ...]:
+    """`label=url,label=url` from the environment, or empty when it is unset.
+
+    A malformed pair is reported by its position alone, because the pair is the
+    credential-shaped thing: a bare feed address is exactly what this shape
+    rejects, and it is the one thing the message must not repeat.
+    """
+    raw = os.environ.get(CALENDAR_FEEDS_ENV, "")
+    feeds = []
+    for position, pair in enumerate(raw.split(","), start=1):
+        if not pair.strip():
+            continue
+        label, separator, url = pair.partition("=")
+        if not separator or not url.strip():
+            raise ConfigurationError(
+                f"{CALENDAR_FEEDS_ENV} pair {position} is not one label=url pair; "
+                "what it holds is not repeated here, because a feed url is a credential"
+            )
+        feeds.append((label.strip(), url.strip()))
+    return tuple(feeds)
+
+
+def _nightly_collaborators(
+    args: argparse.Namespace, feeds: tuple[tuple[str, str], ...], report_address: str
+) -> dict[str, object]:
+    # The labels are what the provenance sidecar names each payload by: the
+    # addresses they stand for are credentials, and the sidecar is published.
+    payloads = PayloadLog({url: label for label, url in feeds})
+    fetcher = CachingFetcher(RecordingFetcher(UrllibFetcher(), payloads))
+    renderer: Renderer = (
+        FakeRenderer()
+        if args.renderer == "fake"
+        else SdCliRenderer(
+            args.sd_cli_binary,
+            SdCliSettings(
+                _weights_directory(args),
+                report_address=report_address,
+                gpu_device=args.render_gpu,
+                ref_image_args=args.ref_image_args,
+            ),
+        )
+    )
+    return {
+        # Home Assistant is the named fallback where an instance already runs
+        # one; this host has no credentials for it, so the nightly path asks
+        # Open-Meteo alone rather than pretending to have a second opinion.
+        # `--weather` replaces the question entirely, which is the only way to
+        # draw a season outside the 92-days-back / 16-days-ahead window.
+        "weather_providers": (
+            [FixedWeatherProvider(args.weather, temperature_high_c=args.high, temperature_low_c=args.low)]
+            if args.weather
+            else [OpenMeteoWeatherProvider(fetcher)]
+        ),
+        "calendar_provider": MultiFeedCalendarProvider(fetcher, feeds),
+        "renderer": renderer,
+        "payloads": payloads,
+    }
+
+
+def _weights_directory(args: argparse.Namespace) -> str:
+    """Where the weight files are: the flag, or the environment nix exports.
+
+    No default of this program's own. The directory is the mount point of the
+    weights volume, and the storage declaration that creates it is the source of
+    the path; a default here would be a second answer, and the render would keep
+    reading the directory a moved volume left behind.
+    """
+    directory = args.model_directory or os.environ.get(MODEL_DIRECTORY_ENV, "")
+    if not directory.strip():
+        raise ConfigurationError(
+            f"no weights directory: --model-directory is not given and {MODEL_DIRECTORY_ENV} is "
+            "not set; the storage declaration that mounts the weights volume names the "
+            "directory, and the pipeline wrapper exports it"
+        )
+    return directory
+
+
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="forecats-pipeline",
+        description="Gather today, draw it, publish it, or say why not.",
+    )
+    parser.add_argument("--day", help="ISO date to render; defaults to today where --timezone says")
+    parser.add_argument("--location", default="home")
+    parser.add_argument("--timezone", required=True)
+    parser.add_argument("--latitude", type=float, required=True)
+    parser.add_argument("--longitude", type=float, required=True)
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument(
+        "--household-file",
+        default="src/forecats-pipeline/household.yaml",
+        help="YAML naming the pets, their appearances, and the rules that keep them apart",
+    )
+    parser.add_argument(
+        "--draw-forecast-plate",
+        action="store_true",
+        help=(
+            "draw the forecast box with Pillow instead of asking the model to "
+            "paint one; the numbers then cannot be wrong, but they are not part "
+            "of the drawing either"
+        ),
+    )
+    parser.add_argument("--renderer", choices=("fake", "sd-cli"), default="fake")
+    # The reference channel's shape, verbatim into the CLI's --ref-image-args.
+    # Empty keeps the model definition's preset. The environment carries it
+    # rather than the flag because the flag's default is the deployment's
+    # decision — the values file owns it the way it owns the scene model.
+    parser.add_argument(
+        "--ref-image-args",
+        default=os.environ.get(REF_IMAGE_ARGS_ENV, ""),
+        help="key-value args for how the reference photos are processed; empty = the model's preset",
+    )
+    parser.add_argument(
+        "--render-gpu",
+        help=(
+            "pin the render to this card number; leave it unset to inherit the card this "
+            "process was given, which is what a GPU pod is pinned by"
+        ),
+    )
+    parser.add_argument(
+        "--weather",
+        choices=tuple(condition.value for condition in WeatherCondition),
+        help="draw this sky instead of asking Open-Meteo, for days outside its window",
+    )
+    parser.add_argument("--high", type=float, help="override the high temperature --weather implies")
+    parser.add_argument("--low", type=float, help="override the low temperature --weather implies")
+    parser.add_argument(
+        "--lookahead-days",
+        type=int,
+        default=5,
+        help="how far ahead to look for an occasion, so the panel can prepare for it; 0 turns it off",
+    )
+    parser.add_argument(
+        "--model-directory",
+        help=(
+            "read the weight files from this directory; the default is what "
+            f"{MODEL_DIRECTORY_ENV} holds, which the render host exports from the storage "
+            "declaration that mounts the weights volume"
+        ),
+    )
+    parser.add_argument(
+        "--sd-cli-binary",
+        default="sd-cli",
+        help=(
+            "the diffusion CLI to run; the package closure carries none, so the "
+            "render host supplies one — named here, or first on PATH"
+        ),
+    )
+    return parser.parse_args(argv)

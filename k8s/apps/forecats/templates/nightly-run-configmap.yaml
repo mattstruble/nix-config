@@ -1,0 +1,224 @@
+{{- /*
+The nightly's loop, as the script the claimer pod runs.
+
+It is a ConfigMap and not an inline `args:` block because the loop is the part of
+the nightly a person has to read in order to change it, and shell inside a YAML
+block scalar inside a `jobTemplate:` is shell nobody reads. The claimer runs it
+with `/bin/sh`, so nothing here is a bashism.
+
+Why the loop is here at all: the schedule is one line a night, so nothing may
+depend on another line arriving. An attempt is one claim, the render Job that
+claim creates, and the wait for that Job's terminal condition; a failed attempt is
+followed by a gap and another one, and the run refuses to start an attempt it
+cannot finish inside what is left of its deadline. The budgets are added and
+asserted in templates/_helpers.tpl, and the numbers below are rendered from them
+rather than repeated here.
+
+What the loop does not do is hold the card between attempts. The shim releases it
+when its process exits, and the render pod is what holds it while it runs.
+Attempts are sequential because the loop waits for one to end before starting the
+next, and each one runs the claimer again — and each claimer spends one eviction of
+its own when it finds every card held. That is the cost the gap and the deadline
+bound, and it is why the card wait is a per-attempt budget.
+
+What the loop does not do is delete or rewrite a published panel, and it could not
+if it tried: this pod mounts the published directory read-only, and the only thing
+that has ever written a published file is the pipeline's publish step, which moves
+the panel into place last, after its provenance sidecar and the freshness artefact.
+A run that exhausts its deadline therefore leaves the previous day's panel served,
+with the day and the instant it was drawn still named by the freshness artefact
+beside it — which is how a bad night degrades to yesterday's picture rather than to
+a blank page.
+*/ -}}
+{{- $ns := include "forecats.namespace" . -}}
+{{- $nightlyName := include "forecats.nightlyName" . -}}
+{{- $panels := (fromYaml (include "forecats.volumeFor" (dict "ctx" $ "name" "panels"))) -}}
+{{- /*
+The panel's name, split around the date so the shell can put today into it. The
+run's test for "this day is already published" is the publish step's test, and a
+copy of the file name here would be a dedup that stops matching the file: the run
+would claim a card, draw the day again and overwrite the only record of it.
+*/ -}}
+{{- $full := required "viewer.published.variants.full: the nightly tests for a panel that is already published by name, and the publish step is what names it" (fromYaml (include "forecats.publishedArtefacts" .)).variants.full -}}
+{{- $panelParts := splitList "{date}" $full -}}
+{{- $window := int (required "claim.podClaimWindowSeconds: nix renders this from headEnd.podClaimWindowSeconds in the ai chart, because the router's wake deadline is summed from the same number" .Values.claim.podClaimWindowSeconds) -}}
+{{- $cardWait := int (required "nightly.claimer.cardWaitSeconds: the card budget one attempt gets" .Values.nightly.claimer.cardWaitSeconds) -}}
+{{- $attempt := int (include "forecats.nightlyAttemptSeconds" .) -}}
+{{- $runDeadline := int (include "forecats.nightlyRunDeadlineSeconds" .) -}}
+{{- $gap := int (required "nightly.run.attemptGapSeconds: what the run waits after an attempt that got no card or drew nothing" .Values.nightly.run.attemptGapSeconds) -}}
+{{- $tools := required "tools: nix supplies the shim, the API client and the substitution the claim runs" .Values.tools -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forecats-nightly-run
+  labels:
+    {{- include "forecats.labels" . | nindent 4 }}
+    app.kubernetes.io/component: nightly
+data:
+  # The claimer's whole command. This file is never piped through `envsubst`, which
+  # is the reason the manifest that is lives in a ConfigMap of its own: a `$` in the
+  # text envsubst reads is a refusal rather than an empty string, and a shell script
+  # is made of them.
+  nightly.sh: |
+    #!/bin/sh
+    set -eu
+
+    panels_dir='{{ $panels.mountPath }}'
+    zoneinfo_dir='{{ include "forecats.zoneinfoDir" . }}'
+    render_ref=/tmp/render-job.ref
+    deadline=$(( $(date +%s) + {{ $runDeadline }} ))
+
+    # The date test below is the only thing between this run and a claimed card on
+    # a day that already has a panel. A published directory this pod cannot search
+    # has exactly one answer for it — "not published" — and that answer claims a
+    # card, so refuse: one failed claimer is one alert, where a claim that cannot
+    # ask spends a card, and possibly a model's warm slot, to say nothing.
+    if [ ! -x "$panels_dir" ]; then
+      echo "forecats-nightly: $panels_dir is absent or not searchable by this pod's uid; cannot look for a panel" >&2
+      exit 1
+    fi
+
+    # The place's zone has to be a file this pod can read, for the same reason the
+    # directory above does: the day test below asks the clock in it, and a zone this
+    # pod cannot resolve is answered as UTC with no error at all. At the scheduled
+    # 03:00 local, UTC is yesterday for every place ahead of the prime meridian, and
+    # yesterday's panel is a dedup hit — the run exits 0, the Job reports Complete,
+    # and the wall keeps yesterday's picture. Nothing on the night says so: the only
+    # thing that notices is ForecatsPanelNotDrawn, a day and a stale threshold later.
+    # The database is the store's, mounted at $zoneinfo_dir by
+    # templates/nightly-cronjob.yaml; a name it does not hold fails here, named.
+    if [ ! -r "$zoneinfo_dir/$FORECATS_PLACE_TIMEZONE" ]; then
+      echo "forecats-nightly: $FORECATS_PLACE_TIMEZONE is not a zone this pod can read under $zoneinfo_dir; the day cannot be named in it" >&2
+      exit 1
+    fi
+
+    # The substitution is not restricted to the names CARD_PATTERN lists:
+    # `pkgs.envsubst` is a8m/envsubst, whose only operand is an input file, so
+    # every `$name` in the manifest it reads is filled from this pod's environment
+    # — and this pod holds one key of the Secret, the timezone the date test above
+    # asks. That is why the manifest names only the two variables exported below and
+    # reads the place from the render pod's own Secret with `printenv`, at
+    # templates/render-job-configmap.yaml: a `$FORECATS_PLACE_LATITUDE` written there
+    # is a name this claim would refuse for want of it.
+    # `-no-unset -no-empty` is the pair the activation script uses for the Secret
+    # document: a placeholder with no value behind it is an error, not an empty pin,
+    # and an empty pin is a render pod with no card that says nothing.
+    #
+    # CARD_PATTERN is passed through the environment rather than written in place
+    # because the command below is already inside the single quotes of the shell the
+    # shim runs, and the names have to arrive at envsubst as literal text. The card
+    # the shim exports is `NVIDIA_VISIBLE_DEVICES` — the pin, the same variable the
+    # runtime class reads, and the only one of the shim's env this manifest has a
+    # placeholder for; `SWAPK8S_JOB` beside it names who holds the card. RENDER_REF
+    # is exported for the same reason: the file the created Job's name lands in is
+    # read by this script, outside those quotes.
+    # FORECATS_FOR_DAY is always exported (the date fallback above guarantees a
+    # non-empty value), so the substitution always has something to say and the
+    # -no-empty refusal below cannot fire on it: a nightly and a backfill are
+    # one code path, differing only in what the day is.
+    export CARD_PATTERN='$NVIDIA_VISIBLE_DEVICES $FORECATS_FOR_DAY'
+    export RENDER_REF="$render_ref"
+
+    attempt=0
+    while :; do
+      # The day this run is for, in the place's own zone, because the panel is named
+      # by that date and a second render of a date would overwrite the only panel it
+      # has. Asking again per attempt rather than once is what keeps a run that
+      # starts at the end of a day from drawing the wrong one.
+      #
+      # The zone clock, and not `date -u`: the panel of a place ahead of UTC carries
+      # that place's calendar day, and at 03:00 local the UTC clock is still on the
+      # day before it. A UTC answer here is not a late dedup — it is yesterday's
+      # panel name, which exists, so the test below exits 0 and today is never
+      # drawn. The precondition above is what keeps the answer from being UTC: the
+      # image ships no zone database, and the one it reads is mounted by
+      # templates/nightly-cronjob.yaml.
+      #
+      # The override is what a backfill sets on its manual job, and the export below
+      # is what carries it to the render pod beside the card — through the same
+      # substitution, so a run for a day that is not today needs no second path
+      # through the claim.
+      day="${FORECATS_FOR_DAY:-$(TZ="$FORECATS_PLACE_TIMEZONE" date +%Y-%m-%d)}"
+      export FORECATS_FOR_DAY="$day"
+      panel_name="{{ first $panelParts }}${day}{{ last $panelParts }}"
+      # A regular file, not merely a name: the publish step writes the panel as one,
+      # and a directory or a socket that someone left with the panel's name would
+      # otherwise answer "already published", skip the night, and leave no failed
+      # Job for the alert to read.
+      if [ -f "$panels_dir/$panel_name" ]; then
+        echo "forecats-nightly: $panel_name is already published; no card claimed"
+        exit 0
+      fi
+
+      # Never start an attempt that cannot finish: an attempt killed by the Job's
+      # own deadline mid-render is a card taken, a model evicted, and a night that
+      # still has no panel.
+      if [ $(( $(date +%s) + {{ $attempt }} )) -gt "$deadline" ]; then
+        echo "forecats-nightly: the run's deadline leaves less than one attempt ({{ $attempt }}s) for $day; the wall keeps the panel it has and freshness.json still names the day it was drawn for" >&2
+        exit 1
+      fi
+
+      attempt=$(( attempt + 1 ))
+      attempt_start=$(date +%s)
+      echo "forecats-nightly: attempt $attempt for $day: claiming a card (up to {{ $cardWait }}s)"
+      rm -f "$render_ref"
+
+      # The card goes from the shim's environment, through the substitution, into
+      # the Job's pod spec — the only place the runtime hook will read it. The
+      # created Job's name, and nothing else, is what the claim leaves in $RENDER_REF:
+      # `-o name` prints it and the shim's own answer (the card, on stdout) stays in
+      # the pod's log.
+      verdict=no-card
+      if ! {{ $tools.swapHeadEnd }}/bin/swapk8s claim \
+          --job '{{ $nightlyName }}' \
+          --namespace '{{ $ns }}' \
+          --fleet-namespace '{{ required "fleet.namespace: the namespace the model fleet runs in, from services.k3s.aiChart in nix/services/k3s.nix; a claim that cannot see the fleet cannot take a card from it" .Values.fleet.namespace }}' \
+          --gpu-pool '{{ required "gpu.pool: the card numbers a nightly may claim, from services.k3s.forecats.gpuPool" .Values.gpu.pool }}' \
+          --gpu-mode any \
+          --card-wait {{ $cardWait }}s \
+          --pod-claim-window {{ $window }}s \
+          --card-lock '{{ required "nightly.claimer.cardLockPath" .Values.nightly.claimer.cardLockPath }}' \
+          -- /bin/sh -c '{{ $tools.envsubst }}/bin/envsubst -no-unset -no-empty "$CARD_PATTERN" < /etc/forecats/render/render-job.yaml | {{ $tools.kubectl }}/bin/kubectl create -f - -o name > "$RENDER_REF"'; then
+        echo "forecats-nightly: attempt $attempt got no card" >&2
+      else
+        ref=$(cat "$render_ref" 2>/dev/null || true)
+        verdict=no-render-job
+        if [ -n "$ref" ]; then
+          # The Job's terminal condition is the verdict, and only the Job's. A claim
+          # that exits 0 has created a Job, not drawn a panel: the render is the
+          # thing that can fail on a bad weight file, a feed that answered 500, or a
+          # driver that wedged. `Complete` and `Failed` are the two conditions a Job
+          # ends on; the intermediate ones (`SuccessCriteriaMet`, `FailureTarget`)
+          # are matched around spaces so a substring cannot stand in for either.
+          verdict=render-failed
+          render_deadline=$(( attempt_start + {{ $attempt }} ))
+          while :; do
+            conditions=$({{ $tools.kubectl }}/bin/kubectl get "$ref" -o jsonpath="{.status.conditions[*].type}" 2>/dev/null || true)
+            case " $conditions " in
+              *" Complete "*) verdict=rendered; break ;;
+              *" Failed "*) verdict=render-failed; break ;;
+            esac
+            if [ "$(date +%s)" -ge "$render_deadline" ]; then
+              verdict=render-timeout
+              break
+            fi
+            # A Job's conditions change twice a night; this poll is only how quickly
+            # the run notices, and the render's own deadline is what bounds it.
+            sleep 30
+          done
+        fi
+      fi
+
+      if [ "$verdict" = rendered ]; then
+        echo "forecats-nightly: attempt $attempt published $panel_name"
+        exit 0
+      fi
+      echo "forecats-nightly: attempt $attempt ended $verdict" >&2
+
+      if [ $(( $(date +%s) + {{ $attempt }} )) -gt "$deadline" ]; then
+        echo "forecats-nightly: no room for another attempt before the run's deadline; the wall keeps the panel it has and freshness.json still names the day it was drawn for" >&2
+        exit 1
+      fi
+      echo "forecats-nightly: backing off {{ $gap }}s before the next attempt"
+      sleep {{ $gap }}
+    done
