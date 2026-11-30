@@ -9,10 +9,19 @@ name: nix-flake-check
 # This job runs the flake's own checks rather than a copy of them: a check added
 # under `checks` is in CI with no edit here, which is why the file names no
 # check.
+#
+# The trigger list is the tree the flake reads, and nothing narrower: the checks
+# read what is under `k8s/` and `src/` as directly as they read `nix/`, and a
+# filter naming only the nix side let a PR touching just the pipeline break the
+# check that guards it, unseen until the merge. A check that reads a tree not
+# listed here is the one edit that still has to land: the list decides coverage,
+# and nothing in CI can see that it is short.
 on:
   pull_request:
     paths:
       - "nix/**"
+      - "k8s/**"
+      - "src/**"
       - "flake.nix"
       - "flake.lock"
       - ".github/workflows/nix-flake-check.yml"
