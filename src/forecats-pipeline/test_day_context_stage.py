@@ -146,9 +146,9 @@ def test_a_calendar_title_is_scrubbed_with_no_researcher_to_scrub_it(new_york: L
     """The research stage is optional; a clean title is not.
 
     `pipeline._researcher` answers None when no gateway key is configured, and
-    the day context is then the only place a raw escape in a SUMMARY can be
-    removed before the title is put in the image prompt, drawn on the panel and
-    written to the provenance sidecar.
+    the `Occasion` constructor is then the only thing between a raw escape in a
+    SUMMARY and the image prompt, the text drawn on the panel and the provenance
+    sidecar; this is the day-context path into it.
     """
     escaped = DAY_ICS.read_text(encoding="utf-8").replace(
         "SUMMARY:Overlap A", "SUMMARY:Overlap\x1b[2JA"

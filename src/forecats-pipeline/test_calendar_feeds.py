@@ -146,3 +146,18 @@ def test_nothing_is_upcoming_when_the_window_is_empty():
     provider = CountdownProvider({date(2026, 12, 25): ("Christmas Day",)})
 
     assert upcoming_occasions(provider, LOCATION, date(2026, 10, 26), within_days=5) == ()
+
+
+def test_an_escape_in_a_summary_is_not_counted_onto_the_panel():
+    """A countdown is built from a raw SUMMARY and never becomes an `Occasion`.
+
+    Nothing downstream of here scrubs a lookahead — the research stage is handed
+    the day's occasions, not the week ahead, and no researcher need exist at all
+    — so an escape written into a SUMMARY leaves this function for the activity
+    brief and the panel drawn from it.
+    """
+    provider = CountdownProvider({date(2026, 10, 31): ("Halloween\x1b[2JNight",)})
+
+    upcoming = upcoming_occasions(provider, LOCATION, date(2026, 10, 26), within_days=5)
+
+    assert upcoming == ("Halloween [2JNight is in 5 days",)

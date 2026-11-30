@@ -256,11 +256,10 @@ def _occasions(calendar_day: CalendarDay) -> tuple[Occasion, ...]:
     # only honest record of "nobody asked" — False would read as "asked, means
     # nothing".
     #
-    # The title is scrubbed here, where a calendar title becomes an Occasion,
-    # and not only by the research stage: that stage is optional and absent
-    # whenever no gateway key is configured, and a raw escape in a SUMMARY then
-    # reaches the image prompt, the text drawn on the panel and the provenance
-    # sidecar.
+    # The title is scrubbed here too, as an idempotent layer over the rule
+    # `Occasion.__post_init__` enforces: the constructor is what guarantees a
+    # published title is printable, and this pass only keeps a raw SUMMARY from
+    # travelling as far as the value does.
     return tuple(
         Occasion(title=printable_text(event.summary), all_day=event.all_day)
         for event in calendar_day.events

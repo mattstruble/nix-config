@@ -10,6 +10,13 @@ carries. A second copy of either is how two stages drift — a re-rendered date
 drawing the same picture in a different style and no longer matching the
 sidecar written beside it, or a title scrubbed on the one path and left raw on
 the other.
+
+The printable rule's boundary is the constructor, not the stage: `Occasion` and
+`Scene` scrub every text field they take, so a value carrying an escape sequence
+cannot be built here at all. Which stages run depends on whether a gateway key
+is configured, so a stage that scrubs on the way in — the day context, the
+researcher — is an idempotent extra layer and never the thing the guarantee
+rests on.
 '''
 
 from dataclasses import dataclass, field
@@ -48,8 +55,8 @@ def printable_text(text: str) -> str:
     and a model's answer is whatever the model emitted. Both reach the image
     prompt, the text drawn on the panel and the artefact published beside it, so
     an escape sequence in either is a control character in whatever renders
-    them. Every text built from a source outside this repo passes through here,
-    at the stage that admits it.
+    them. The rule runs in the constructor of the value that carries the text —
+    `Occasion` and `Scene` below both call this — so no stage has to remember to.
 
     A space rather than nothing keeps two words a control character sat between
     two words, and leaves what followed the escape the inert text it always was.
@@ -131,6 +138,15 @@ class Occasion:
     title: str
     all_day: bool
     described_as: str | None = None
+
+    def __post_init__(self) -> None:
+        # A title is written by anyone with a slot on a shared calendar and
+        # `described_as` by a model; both are named in the caption and published
+        # in the artefact, so an escape sequence leaves at this constructor rather
+        # than at whichever stage happened to think of it.
+        object.__setattr__(self, "title", printable_text(self.title))
+        if self.described_as is not None:
+            object.__setattr__(self, "described_as", printable_text(self.described_as))
 
 
 @dataclass(frozen=True)
@@ -261,6 +277,15 @@ class Scene:
     # cat. Chosen per day by whoever invents the scene; the caption's default
     # is for the table scene, which has nobody to ask.
     composition: str = ""
+
+    def __post_init__(self) -> None:
+        # These fields are a model's answer whenever the activity stage ran, and
+        # folding that answer's whitespace removes line breaks but not an escape
+        # sequence; they are put in the image prompt and written to the artefact,
+        # so the scrub belongs to the constructor and holds with no researcher in
+        # the run.
+        for name in ("activity", "foreground", "background", "pose", "composition"):
+            object.__setattr__(self, name, printable_text(getattr(self, name)))
 
 
 @dataclass(frozen=True)

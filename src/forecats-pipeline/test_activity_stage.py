@@ -285,6 +285,23 @@ def test_the_composition_reaches_the_scene(tmp_path, monkeypatch):
     assert scene.composition == "a low angle from the floor"
 
 
+def test_an_answer_carrying_an_escape_arrives_scrubbed(tmp_path, monkeypatch):
+    """Folding the answer's whitespace removes line breaks, not an escape sequence.
+
+    A model's answer is whatever the model emitted, and these fields go into the
+    image prompt and into the artefact published beside the panel with no
+    researcher between the two — the `Scene` constructor is what makes them text.
+    """
+    gateway = Gateway(ANSWER.replace("red knit scarves", "red\x1b[2Jknit scarves"))
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    fields = (scene.activity, scene.foreground, scene.background, scene.pose, scene.composition)
+    assert [text for text in fields if not text.isprintable()] == []
+    assert "red [2Jknit scarves" in scene.foreground
+
+
 def test_the_instructions_demand_prop_interaction_and_building():
     assert "A turkey they sit beside is set dressing" in ACTIVITY_INSTRUCTIONS
     assert "building a pillow fort" in ACTIVITY_INSTRUCTIONS

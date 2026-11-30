@@ -81,3 +81,36 @@ def test_a_day_cannot_show_a_schedule_it_failed_to_read():
             weather_refusals=("open-meteo: unreachable: down",),
             calendar_refusals=("ics-feed: unreachable: down",),
         )
+
+
+def test_an_occasion_cannot_be_built_holding_an_escape():
+    """The boundary is this constructor, not the stage that thought of it.
+
+    Which stages scrub depends on which stages run, and the research stage is
+    absent whenever no gateway key is configured; a value whose own constructor
+    refuses to hold a control character is the truth that does not depend on the
+    run's configuration.
+    """
+    from forecats_pipeline.contracts import Occasion
+
+    occasion = Occasion("Diwali\x1b[2JDeepavali", all_day=True, described_as="oil\x00lamps")
+
+    assert occasion.title == "Diwali [2JDeepavali"
+    assert occasion.described_as == "oil lamps"
+
+
+def test_a_scene_cannot_be_built_holding_an_escape():
+    """A model's answer is whatever the model emitted, and these fields are published."""
+    from forecats_pipeline.contracts import Scene
+
+    scene = Scene(
+        activity="building a snow cat\x1b[2J",
+        foreground="two cats\x00packing snow",
+        background="a front garden\x1b[0m",
+        pose="Milo stands, Mochi crouches\x07",
+        composition="a low angle from the floor\x1b",
+    )
+
+    fields = (scene.activity, scene.foreground, scene.background, scene.pose, scene.composition)
+    assert [text for text in fields if not text.isprintable()] == []
+    assert scene.foreground == "two cats packing snow"

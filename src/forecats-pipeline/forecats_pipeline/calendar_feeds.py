@@ -20,6 +20,7 @@ from day_context import CalendarProvider, Fetched, Location, ProviderFailure
 from day_context.contracts import CalendarDay
 from day_context.schedule_ics import IcsCalendarProvider
 from day_context.http_transport import HttpFetcher
+from forecats_pipeline.contracts import printable_text
 
 __all__ = ["MultiFeedCalendarProvider"]
 
@@ -113,6 +114,11 @@ def upcoming_occasions(
 
     A feed that will not answer about a future day is skipped rather than fatal.
     The day being rendered has already been gathered; this is only a look ahead.
+
+    A countdown string is published text that never becomes an `Occasion`, so the
+    printable rule runs here, where a raw SUMMARY becomes the string: no research
+    stage is handed a lookahead, and this text reaches the model that writes the
+    brief and the panel drawn from it.
     """
     upcoming: list[str] = []
     for offset in range(1, within_days + 1):
@@ -121,6 +127,7 @@ def upcoming_occasions(
         if isinstance(answer, ProviderFailure):
             continue
         for event in answer.value.events:
-            if event.summary.strip():
-                upcoming.append(f"{event.summary.strip()} is in {offset} day{'s' if offset != 1 else ''}")
+            summary = printable_text(event.summary).strip()
+            if summary:
+                upcoming.append(f"{summary} is in {offset} day{'s' if offset != 1 else ''}")
     return tuple(upcoming)

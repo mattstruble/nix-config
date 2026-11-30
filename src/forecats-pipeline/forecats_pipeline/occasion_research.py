@@ -91,10 +91,9 @@ class OccasionResearcher:
     def research(self, occasion: Occasion, for_day: date) -> Occasion:
         """Return the occasion with `described_as` filled, and its title scrubbed.
 
-        The title pass is idempotent: `day_context_stage` scrubs a calendar
-        title at the moment it builds the `Occasion`, so an occasion that came
-        from a day context arrives clean. This pass is what holds for an
-        occasion handed here from anywhere else.
+        The title pass is idempotent — `Occasion`'s constructor scrubbed the
+        title when the value was built, whoever built it — and it keeps the cache
+        key and the ask reading the one text this returns.
 
         Never raises. A research failure is a panel without festival props, not
         a day with no panel — the same rule the weather providers follow.
