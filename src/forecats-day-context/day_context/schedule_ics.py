@@ -4,6 +4,13 @@ Chosen over the Google Events API because the recurrence expansion happens
 here, in code this repository owns and tests, rather than on a Google server
 that answers for the daylight saving and month-end cases and cannot be asked
 how it answered them. See A-B-PROVIDERS.md.
+
+The unit of failure is the feed, not the component. Anything the feed can do
+that this module cannot read — a body that is not a calendar, a rule that will
+not expand, one component whose times will not decode — is returned as this
+feed's `ProviderFailure`, never raised and never quietly dropped from an
+otherwise good day: the caller merges feeds, so a failure here is one feed's
+shortfall beside the day rather than the day's absence.
 """
 
 from datetime import date, datetime, time, timedelta, timezone
@@ -132,11 +139,22 @@ class IcsCalendarProvider:
         day_ends = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone)
         try:
             occurrences = recurring_ical_events.of(calendar).between(day_starts, day_ends)
-        except (ValueError, TypeError, KeyError) as error:
+        # AttributeError is not redundant with the other three: icalendar hands
+        # back a list for a property one component repeated, and the expander
+        # reads `dt` off whatever it is handed.
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
             return as_malformed_failure(self.name, f"recurrence expansion failed: {error}")
 
         dated = [event for event in occurrences if event.get("DTSTART") is not None]
-        events = [_event_from(event, zone, self._calendar_name) for event in dated]
+        events = []
+        for component in dated:
+            try:
+                events.append(_event_from(component, zone, self._calendar_name))
+            # The same four as the expansion above, one call later: a component
+            # the expander handed back can still refuse to become an event, and
+            # it is this feed that failed, not the night.
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                return as_malformed_failure(self.name, f"an event could not be read: {error}")
 
         # The day boundary is half-open and is ours, not the expander's: an
         # occurrence that only touches midnight at the far end belongs to the

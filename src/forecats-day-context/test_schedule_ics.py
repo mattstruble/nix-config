@@ -7,17 +7,61 @@ that fires only in months with a 31st. Every expectation below is worked out
 from the calendar rules and the timezone database, not read back out of the
 library — a test that asserts whatever the expander returned would pass while
 the expander was wrong.
+
+The suite ends on the feed that cannot be read at all, because that is the
+other half of the contract: a feed this module cannot decode fails as that
+feed's failure, and the feeds beside it still answer for the day.
 """
 
 from datetime import date, timedelta
 
 import pytest
 
-from day_context import FailureKind, Fetched, IcsCalendarProvider, Location
+from day_context import (
+    FailureKind,
+    Fetched,
+    IcsCalendarProvider,
+    Location,
+    ProviderFailure,
+)
 from day_context.http_transport import TransportError
 from day_context.schedule import CalendarDay
 
 FEED_URL = "https://example.invalid/private-calendar.ics"
+
+# A property one component repeated: icalendar hands back a list, and there is
+# no time to be read off it. That raised AttributeError out of `fetch_schedule`
+# and took the whole nightly with it until AttributeError joined the two guards
+# around reading a component.
+BROKEN_FEED_URL = "https://broken.invalid/calendar.ics"
+BROKEN_ICS = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\n"
+    "BEGIN:VEVENT\r\nUID:kept\r\nDTSTART:20260308T090000\r\nDTEND:20260308T100000\r\n"
+    "SUMMARY:Standup\r\nEND:VEVENT\r\n"
+    "BEGIN:VEVENT\r\nUID:twice\r\nDTSTART:20260308T110000\r\nDTSTART:20260308T120000\r\n"
+    "DTEND:20260308T120000\r\nSUMMARY:Twice at once\r\nEND:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+HEALTHY_FEED_URL = "https://healthy.invalid/calendar.ics"
+HEALTHY_ICS = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\n"
+    "BEGIN:VEVENT\r\nUID:dentist\r\nDTSTART:20260308T150000\r\nDTEND:20260308T160000\r\n"
+    "SUMMARY:Dentist\r\nEND:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+
+
+class TwoFeeds:
+    """An `HttpFetcher` holding two feeds, as the pipeline wires several providers over one."""
+
+    def __init__(self, answers: dict[str, str]) -> None:
+        self._answers = answers
+
+    def get_text(self, url: str, headers: dict | None = None) -> str:
+        return self._answers[url]
+
+    def get_json(self, url: str, headers: dict | None = None) -> dict:
+        raise AssertionError("a calendar feed is read as text, never as json")
 
 
 @pytest.fixture
@@ -182,3 +226,30 @@ def test_a_server_that_refuses_the_url_says_why(stub_fetcher, new_york):
 def test_the_feed_url_is_required_because_it_is_the_credential(stub_fetcher):
     with pytest.raises(ValueError, match="feed_url"):
         IcsCalendarProvider(stub_fetcher(text=""), "   ")
+
+
+def test_a_component_that_cannot_be_decoded_fails_its_own_feed_not_the_nightly(
+    new_york,
+):
+    """The unit of failure is the feed: a crash here blanks every day, and an
+    empty day is a claim the panel cannot support either."""
+    provider = IcsCalendarProvider(TwoFeeds({BROKEN_FEED_URL: BROKEN_ICS}), BROKEN_FEED_URL)
+
+    outcome = provider.fetch_schedule(new_york, TRANSITION_DAY)
+
+    assert isinstance(outcome, ProviderFailure)
+    assert outcome.kind is FailureKind.MALFORMED
+
+
+def test_a_feed_that_cannot_be_decoded_leaves_the_feed_beside_it_answering(new_york):
+    """A feed that cannot be read is one feed's shortfall; the day is what the
+    other feeds know."""
+    feeds = TwoFeeds({BROKEN_FEED_URL: BROKEN_ICS, HEALTHY_FEED_URL: HEALTHY_ICS})
+    broken = IcsCalendarProvider(feeds, BROKEN_FEED_URL)
+    beside_it = IcsCalendarProvider(feeds, HEALTHY_FEED_URL)
+
+    outcome = broken.fetch_schedule(new_york, TRANSITION_DAY)
+    answer = beside_it.fetch_schedule(new_york, TRANSITION_DAY)
+
+    assert outcome.kind is FailureKind.MALFORMED
+    assert [event.summary for event in answer.value.events] == ["Dentist"]
