@@ -13,9 +13,10 @@ forgets them during the next refactor:
   and where a message travels — the provenance sidecar and the nightly log;
 * what the client said about an address is treated as if it quoted that address,
   because `urllib` does: a port it cannot parse becomes
-  `nonnumeric port: '<token>@host'`. Every reason is therefore scrubbed of the
-  address's own components, and an address holding a control character is
-  refused here rather than by `urllib`, whose refusal quotes the path;
+  `nonnumeric port: '<token>@host'`. Every reason is therefore scrubbed of every
+  part of the address, in both the spelling the client was handed and the one it
+  parsed, and an address holding a control character or one `urlsplit` cannot
+  split is refused here rather than by `urllib`, whose refusal quotes the path;
 * an address is fetched over https, so a token never crosses a network that
   someone else can read; a `file:` address is the one exception, because it is
   how a fixture reaches the code a live feed goes through and it has no host to
@@ -33,7 +34,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 from .contracts import FailureKind, ProviderFailure
 
@@ -65,33 +66,85 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 FETCHED_SCHEMES = frozenset({"https", "file"})
 
 
-def _host_of(url: str) -> str:
+def _parse(url: str) -> SplitResult:
+    """Split an address for redaction to work from, which must never be what fails.
+
+    An address `urlsplit` refuses has no parts to name, so the whole of it
+    becomes the one part that gets replaced. The refusal itself belongs to the
+    pre-flight in `UrllibFetcher.get_text`, which has a provider above it to
+    hand the failure to; a constructor that raised would turn a leak into a crash.
+    """
+    try:
+        return urlsplit(url)
+    except ValueError:  # `UnicodeError` is a `ValueError`: a host that is not ascii.
+        return SplitResult("", "", url, "", "")
+
+
+def _host_of(parts: SplitResult) -> str:
     """The one part of an address that names a source without being one.
 
     The pipeline keeps the same rule for its provenance labels; the dependency
     runs pipeline -> here, so neither copy can import the other.
     """
-    return urlsplit(url).hostname or "the configured address"
+    return parts.hostname or "the configured address"
 
 
-def _scrub(url: str, text: str) -> str:
-    """Replace every component of `url` that `text` may be quoting.
+def _port_of(hostport: str) -> str:
+    """The port suffix `http.client` reads out of the authority, number or not.
+
+    A bracketed IPv6 host has colons of its own, and the client looks for a port
+    only after the closing bracket; the same rule here keeps a bracket from being
+    treated as the start of a port and scrubbed out of an unrelated message.
+    """
+    bracket, colon = hostport.rfind("]"), hostport.rfind(":")
+    if colon < 0 or bracket > colon:
+        return ""
+    return hostport[colon + 1 :]
+
+
+def _address_components(parts: SplitResult) -> dict[str, str]:
+    """Every part of a parsed address, keyed by the name a client may quote it as.
+
+    `userinfo`, `hostport` and `port` are the client's split of the authority and
+    not `urlsplit`'s: the client quotes the piece it choked on, so a credential
+    left in port position is named by `nonnumeric port: '<token>'` and by no field
+    of this parse. `urlsplit.port` raises on exactly those addresses, which is why
+    the split here is done on the string.
+
+    The suite builds one address per key of this dict, so a key added here without
+    a shape there fails.
+    """
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    return {
+        "scheme": parts.scheme,
+        "netloc": parts.netloc,
+        "userinfo": userinfo,
+        "hostport": hostport,
+        "port": _port_of(hostport),
+        "path": parts.path,
+        "query": parts.query,
+        "fragment": parts.fragment,
+        "username": parts.username or "",
+        "password": parts.password or "",
+    }
+
+
+def _scrub(parts: SplitResult, text: str) -> str:
+    """Replace every part of `parts` that `text` may be quoting.
 
     A client's own error text is the one reason this module does not write, and
     `urllib` writes the address into it: `nonnumeric port: '<token>@host'`,
-    `URL can't contain control characters. '<path>'`. Components are replaced
-    longest first so that `netloc` goes before the `username` and `password`
-    that are substrings of it; a component shorter than two characters cannot
-    carry a token and `/` is in every message, so those are left alone.
+    `No such file or directory: '<path>'`. It writes the address it was handed and
+    the one it parsed, and `urlsplit` percent-decodes the userinfo and the path on
+    the way, so both spellings of every part are replaced — longest first, so
+    that `netloc` goes before the `username` and `password` that are substrings of
+    it. A part shorter than two characters cannot carry a token and `/` is in
+    every message, so those are left alone.
     """
-    parts = urlsplit(url)
     components = {
-        parts.netloc,
-        parts.path,
-        parts.query,
-        parts.fragment,
-        parts.username or "",
-        parts.password or "",
+        spelling
+        for component in _address_components(parts).values()
+        for spelling in (component, unquote(component))
     }
     for component in sorted((c for c in components if len(c) > 1), key=len, reverse=True):
         text = text.replace(component, "<redacted>")
@@ -123,8 +176,9 @@ class HttpError(Exception):
     """
 
     def __init__(self, url: str, reason: str) -> None:
-        scrubbed = _scrub(url, reason)
-        super().__init__(f"{_host_of(url)}: {scrubbed}")
+        parts = _parse(url)
+        scrubbed = _scrub(parts, reason)
+        super().__init__(f"{_host_of(parts)}: {scrubbed}")
         self.url = url
         self.reason = scrubbed
 
@@ -149,14 +203,18 @@ class UnsupportedScheme(HttpError):
     """The configured address names a transport this fetcher will not use.
 
     Neither an outage nor worth retrying: the configuration is what has to
-    change, which is why it is not folded into `TransportError`.
+    change, which is why it is not folded into `TransportError`. The scheme is
+    named in the reason and redacted with the rest of the address, because a
+    scheme is where a token lands when whatever built the address put the
+    credential in the first slot.
     """
 
     def __init__(self, url: str, scheme: str) -> None:
         named = scheme or "scheme-less"
-        super().__init__(url, f"refused a {named} address")
+        super().__init__(
+            url, f"a {named} address is never fetched, because the address is a credential"
+        )
         self.scheme = scheme
-        self.reason = f"a {named} address is never fetched, because the address is a credential"
 
 
 class UnusableAddress(HttpError):
@@ -164,9 +222,11 @@ class UnusableAddress(HttpError):
 
     `urllib` refuses a control character only once the request line exists, and
     says so by quoting the address back — the one way a failure gets to repeat
-    the token a feed path carries. Refusing it here keeps the address out of the
-    message. Like a refused scheme this is the configuration talking and not the
-    network, so it is neither an outage nor worth retrying.
+    the token a feed path carries. `urlsplit` refuses an address whose bracketed
+    host never closes, and a reason about that names the bracket it found. Both
+    are refused here, and neither reason quotes the address. Like a refused
+    scheme this is the configuration talking and not the network, so it is
+    neither an outage nor worth retrying.
     """
 
 
@@ -181,7 +241,8 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if _origin(newurl) != _origin(req.full_url):
             raise TransportError(
-                req.full_url, f"{code} redirected to another origin: {_host_of(newurl)}"
+                req.full_url,
+                f"{code} redirected to another origin: {_host_of(_parse(newurl))}",
             )
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -247,10 +308,14 @@ class UrllibFetcher:
         return payload
 
     def get_text(self, url: str, headers: Mapping[str, str] | None = None) -> str:
+        try:
+            parts = urlsplit(url)
+        except ValueError as error:
+            raise UnusableAddress(url, "the address cannot be parsed") from error
         control = next((found for found in url if ord(found) < 0x20 or ord(found) == 0x7F), None)
         if control is not None:
             raise UnusableAddress(url, f"the address contains a control character ({control!r})")
-        scheme = urlsplit(url).scheme.lower()
+        scheme = parts.scheme.lower()
         if scheme not in FETCHED_SCHEMES:
             raise UnsupportedScheme(url, scheme)
         request = urllib.request.Request(
@@ -270,8 +335,17 @@ class UrllibFetcher:
         # subclasses — when a peer resets mid-response or the handshake fails, and
         # does not wrap them in URLError. Without OSError in this tuple those escape
         # as exceptions instead of a ProviderFailure, so a nightly run would crash
-        # rather than record that the calendar was unreachable.
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
+        # rather than record that the calendar was unreachable. `UnicodeError` is
+        # not a `URLError` either: the client encodes the request line as ascii, so
+        # a path outside ascii raises from inside it. `http.client.InvalidURL` —
+        # the refusal of a port that is not a number — is already an
+        # `HTTPException` and needs no entry of its own.
+        except (
+            urllib.error.URLError,
+            OSError,
+            UnicodeError,
+            http.client.HTTPException,
+        ) as error:
             raise TransportError(url, f"no usable response: {error}") from error
         if len(body) > MAX_RESPONSE_BYTES:
             raise MalformedPayload(url, f"body is larger than the {MAX_RESPONSE_BYTES} byte limit")

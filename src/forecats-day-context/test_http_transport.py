@@ -18,8 +18,10 @@ against the fetcher's internals: the exceptions below are what `urllib` raises
 on ordinary bad network nights, and which of them get wrapped is the whole
 contract. Everything is patched at `AbstractHTTPHandler.do_open`, the one place
 `urllib` would open a socket, so the fetcher's own opener and redirect policy
-run rather than being bypassed — except the two addresses the client refuses
-before it connects, whose own error text is the leak being closed.
+run rather than being bypassed — except the addresses the client refuses before
+it connects, whose own error text is the leak being closed. The one internal this
+suite reads is the derivation of an address's parts: a second list of them kept
+here is how a part would come to be unguarded.
 """
 
 import email.message
@@ -30,6 +32,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from typing import Self
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -42,22 +45,55 @@ from day_context.http_transport import (
     UnsupportedScheme,
     UnusableAddress,
     UrllibFetcher,
+    _address_components,
+    _scrub,
     as_failure,
 )
 
-FEED_URL = "https://calendar.example.invalid/public-calendars/s3cr3t-t0ken/priv.ics"
-CLEARTEXT_URL = "http://calendar.example.invalid/public-calendars/s3cr3t-t0ken/priv.ics"
-OTHER_HOST = "https://somewhere-else.example.org/feed.ics"
+TOKEN = "s3cr3t-t0ken"
+HOST = "calendar.example.invalid"
+# The credential spelled the way each of the two parsers writes it: the client
+# quotes the address it was handed, `urlsplit` hands on a percent-decoded one.
+TOKEN_ENCODED = "s3cr3t%2Bt0ken"
+TOKEN_SPELLINGS = (TOKEN, TOKEN_ENCODED, unquote(TOKEN_ENCODED))
 
-# The two shapes of an address that carry a token: the userinfo of a password,
-# and the path. Neither reaches a resolver — the port parse and the
-# control-character check both happen before a socket opens.
-USERINFO_URL = (
-    "https://user:s3cr3t-t0ken@calendar.example.invalid/feed.ics"  # pragma: allowlist secret
-)
-CONTROL_CHARACTER_URL = (
-    "https://calendar.example.invalid/public-calendars/s3cr3t-t0ken/\x01priv.ics"
-)
+FEED_URL = f"https://{HOST}/public-calendars/{TOKEN}/priv.ics"
+CLEARTEXT_URL = f"http://{HOST}/public-calendars/{TOKEN}/priv.ics"
+OTHER_HOST = "https://somewhere-else.example.org/feed.ics"
+CONTROL_CHARACTER_URL = f"https://{HOST}/public-calendars/{TOKEN}/\x01priv.ics"
+
+# One address per part of an address, with the credential in that part. The parts
+# are read off the module's own derivation, so a part `_scrub` is handed is a
+# shape this suite has to refuse to repeat, and a part added there without an
+# address here fails on the lookup instead of passing quietly.
+ADDRESS_PARTS = tuple(_address_components(urlsplit(FEED_URL)))
+ADDRESS_BY_PART = {
+    "scheme": f"{TOKEN}://{HOST}/feed.ics",
+    "netloc": f"https://user:{TOKEN}@{HOST}/feed.ics",  # pragma: allowlist secret
+    "userinfo": f"https://{TOKEN}@{HOST}/feed.ics",
+    "hostport": f"https://{HOST}:{TOKEN}/feed.ics",
+    "port": f"https://{HOST}:{TOKEN}/feed.ics",
+    "path": FEED_URL,
+    "query": f"https://{HOST}/feed.ics?key={TOKEN}",
+    "fragment": f"https://{HOST}/feed.ics#{TOKEN}",
+    "username": f"https://{TOKEN}:pass@{HOST}/feed.ics",  # pragma: allowlist secret
+    "password": f"https://user:{TOKEN}@{HOST}/feed.ics",  # pragma: allowlist secret
+}
+
+# The addresses the client refuses for itself, each of which it refuses by
+# quoting a piece of the address back. None of them reaches a resolver: the port
+# parse, the split and the request line all come before a connection, which is
+# why these run with the socket patch lifted.
+CLIENT_REFUSED_ADDRESSES = {
+    "token_as_scheme": ADDRESS_BY_PART["scheme"],
+    "credential_in_port_position": ADDRESS_BY_PART["port"],
+    "credential_past_the_port": f"https://{HOST}:443{TOKEN}/feed.ics",
+    "encoded_userinfo": f"https://user:{TOKEN_ENCODED}@{HOST}/feed.ics",  # pragma: allowlist secret
+    "encoded_file_path": f"file:///feed/{TOKEN_ENCODED}.ics",
+    "bracket_host_that_is_not_an_address": f"https://[{TOKEN}@{HOST}/feed.ics",
+    "path_that_is_not_ascii": f"https://{HOST}/R\u00e9union/{TOKEN}.ics",
+    "control_character": CONTROL_CHARACTER_URL,
+}
 
 # urllib raises the first four directly, without wrapping them in URLError.
 # A peer that resets mid-response or a failed TLS handshake are ordinary bad
@@ -157,15 +193,16 @@ def test_a_failure_names_the_host_and_never_the_path(monkeypatch):
     with pytest.raises(TransportError) as caught:
         UrllibFetcher().get_text(FEED_URL)
 
-    assert "calendar.example.invalid" in str(caught.value)
-    assert "s3cr3t-t0ken" not in str(caught.value)
+    assert HOST in str(caught.value)
+    assert TOKEN not in str(caught.value)
 
 
 def _each_failure(monkeypatch):
     """One instance of every way the transport can refuse to look at a feed.
 
-    The two addresses the client refuses itself come last, with the patch lifted:
-    their own error text is what has to stay quiet about the address.
+    The addresses the client refuses itself come last, with the patch lifted:
+    their own error text is what has to stay quiet about the address. The rest
+    keep the patch, which is what keeps this suite away from a resolver.
     """
     for error_type, message in FETCH_FAILURES:
         _raising_from(monkeypatch, error_type, message)
@@ -185,12 +222,13 @@ def _each_failure(monkeypatch):
     )
     yield "a redirect off the origin", _raised(UrllibFetcher().get_text, FEED_URL)
 
+    _raising_from(monkeypatch, ConnectionRefusedError, "refused")
+    for part, url in ADDRESS_BY_PART.items():
+        yield f"the credential in {part} position", _raised(UrllibFetcher().get_text, url)
+
     monkeypatch.undo()
-    for label, url in (
-        ("an address whose password is a token", USERINFO_URL),
-        ("an address with a control character", CONTROL_CHARACTER_URL),
-    ):
-        yield label, _raised(UrllibFetcher().get_text, url)
+    for shape, url in CLIENT_REFUSED_ADDRESSES.items():
+        yield shape, _raised(UrllibFetcher().get_text, url)
 
 
 def test_no_failure_says_the_address_that_authenticates_by_possession(monkeypatch):
@@ -200,8 +238,64 @@ def test_no_failure_says_the_address_that_authenticates_by_possession(monkeypatc
 
         assert "://" not in str(failure), label
         assert "://" not in reason, label
-        assert "s3cr3t-t0ken" not in str(failure), label
-        assert "s3cr3t-t0ken" not in reason, label
+        for spelling in TOKEN_SPELLINGS:
+            assert spelling not in str(failure), label
+            assert spelling not in reason, label
+
+
+@pytest.mark.parametrize("part", ADDRESS_PARTS)
+def test_every_part_of_the_address_is_in_the_set_a_failure_is_scrubbed_of(part):
+    """The scrub set is the address: one of its parts survives in neither spelling.
+
+    The text being scrubbed is the client's habit of quoting back one part of the
+    address it was given, which is the whole reason the set exists.
+    """
+    url = ADDRESS_BY_PART[part]
+    parts = urlsplit(url)
+    component = _address_components(parts)[part]
+
+    assert TOKEN in component, url
+
+    for quoted in (component, unquote(component)):
+        scrubbed = _scrub(parts, f"the client said: {quoted}")
+        for spelling in TOKEN_SPELLINGS:
+            assert spelling not in scrubbed, f"{part}: {scrubbed}"
+
+
+def test_a_refused_scheme_is_redacted_like_every_other_part_of_the_address():
+    """A scheme is part of the address, so the word for it goes the same way.
+
+    The reason refuses the scheme it was handed and keeps the scheme itself out
+    of what it says, in whichever case the address was configured in.
+    """
+    token_as_scheme = CLIENT_REFUSED_ADDRESSES["token_as_scheme"]
+    for url in (token_as_scheme, f"{TOKEN.upper()}://{HOST}/feed.ics"):
+        failure = _raised(UrllibFetcher().get_text, url)
+
+        assert isinstance(failure, UnsupportedScheme)
+        assert failure.scheme not in failure.reason
+        assert "<redacted>" in failure.reason
+        assert as_failure("ics-feed", failure).kind is FailureKind.UNSUPPORTED
+
+
+def test_an_address_that_cannot_be_split_is_refused_without_being_repeated():
+    """`urlsplit` refuses an unclosed IPv6 bracket by naming what it found in it."""
+    failure = _raised(
+        UrllibFetcher().get_text,
+        CLIENT_REFUSED_ADDRESSES["bracket_host_that_is_not_an_address"],
+    )
+
+    assert isinstance(failure, UnusableAddress)
+    assert as_failure("ics-feed", failure).kind is FailureKind.UNSUPPORTED
+    assert str(failure) == "the configured address: the address cannot be parsed"
+
+
+def test_an_address_the_client_cannot_encode_is_a_failure_and_not_a_codec_error():
+    """A path outside ascii is a feed that will not answer, not a crashed night."""
+    failure = _raised(UrllibFetcher().get_text, CLIENT_REFUSED_ADDRESSES["path_that_is_not_ascii"])
+
+    assert isinstance(failure, TransportError)
+    assert as_failure("ics-feed", failure).kind is FailureKind.UNREACHABLE
 
 
 def test_an_address_holding_a_control_character_is_refused_before_the_request_is_built(
@@ -218,8 +312,8 @@ def test_an_address_holding_a_control_character_is_refused_before_the_request_is
 
     assert isinstance(failure, UnusableAddress)
     assert as_failure("ics-feed", failure).kind is FailureKind.UNSUPPORTED
-    assert "calendar.example.invalid" in str(failure)
-    assert "s3cr3t-t0ken" not in str(failure)
+    assert HOST in str(failure)
+    assert TOKEN not in str(failure)
 
 
 def test_a_body_that_is_not_utf8_text_is_a_failure_and_not_a_decode_error(monkeypatch):
