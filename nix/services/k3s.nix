@@ -1,5 +1,150 @@
 { inputs, ... }:
+let
+  lib = inputs.nixpkgs.lib;
+
+  # The two facts about the household the panel cannot be drawn without, and
+  # the only two that identify it: where its place is, and the address of the
+  # private calendar it reads. They live in sops and nowhere else — not in a
+  # values file, not in a ConfigMap, not in a rendered manifest. A Google
+  # Calendar secret address authenticates by possession alone, so the URL *is*
+  # the credential, and a ConfigMap would hand it to anyone who can read the
+  # namespace.
+  #
+  # One list, three consumers: the sops secret names, the keys of the Secret
+  # the render pod reads through `envFrom`, and the `secret.keys` the chart
+  # checks every `secretKeyRef` against. The Secret key is the sops name upper-
+  # cased with underscores, so the key in the Secret is the variable the
+  # pipeline reads: `calendar-feeds` is `FORECATS_CALENDAR_FEEDS`, the name
+  # `forecats_pipeline.pipeline` refuses without. Renaming one side alone gives
+  # a pod that runs with no calendar and says nothing.
+  #
+  # So the list holds only keys something reads, and every one of them is read
+  # by the forecats chart: `calendar-feeds` reaches the nightly as the variable
+  # `forecats_pipeline.pipeline` refuses without, and the three place values are
+  # the `--latitude`/`--longitude`/`--timezone` flags the same command is built
+  # from. A key that stops being consumed belongs off this list, not on it: every
+  # key here is a value the deploy reads before it applies anything, which is how
+  # three unread keys once got as far as stopping the namespaces that do not read
+  # them.
+  #
+  # Hoisted out of the module below so the check at the foot of this file
+  # asserts on the same text the Secret is rendered from, not a second copy.
+  forecatsSecret = {
+    name = "forecats-secrets";
+    keys = [
+      "calendar-feeds"
+      "gateway-key"
+      "place-latitude"
+      "place-longitude"
+      "place-timezone"
+    ];
+  };
+  forecatsSopsName = key: "services/forecats/${key}";
+  forecatsEnvName = key: "FORECATS_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] key)}";
+  # Every value is a placeholder. The activation script substitutes the
+  # decrypted sops values, base64-encoded, into this document at deploy time,
+  # so the store holds the shape of the Secret and none of its contents.
+  forecatsSecretText = ''
+    # Generated from `forecatsSecret` in nix/services/k3s.nix, which also owns
+    # the sops secret names these placeholders are filled from.
+    #
+    # No namespace: the apply pass supplies it with -n.
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: ${forecatsSecret.name}
+    type: Opaque
+    data:
+  '' + lib.concatMapStrings (key: "  ${forecatsEnvName key}: \"$" + "{${forecatsEnvName key}_B64}\"\n") forecatsSecret.keys;
+
+  # The forecats namespace, the account the nightly render runs as, and the three
+  # volumes it writes or reads. Same rule as the wiki's storage below: a host fact
+  # is written once here and read by everything that has to agree with it — the PVs
+  # the module generates, the claims that bind them, the host directories tmpfiles
+  # creates, the values the chart renders with, and the environment the render
+  # process starts with — and nothing else in this repo connects them. Each drift
+  # is quiet: a pod running as an id that cannot write the directory it mounts, a
+  # claim that cannot bind its pre-bound PV and sits Pending on an event that names
+  # no file, a render reading the directory a moved volume left behind.
+  #
+  # Hoisted out of the module because the pipeline package is built in `perSystem`,
+  # where no module config is in scope: `flake.forecatsStorage` is how that package
+  # learns the two directories its wrapper exports, so no Python file holds a
+  # second copy of a path this declaration owns.
+  forecatsStorage = {
+    namespace = "forecats";
+    # 982 is unassigned on mjolnir; 983 is the wiki's BookStack account.
+    uid = 982;
+    gid = 982;
+    # One entry per volume. The storage class and the claim name are both the
+    # attribute name prefixed with the app, so the PV, the claim that binds it
+    # and the values the chart reads cannot name different objects. The attribute
+    # name itself reaches the chart as a volume's `name`, which is how a template
+    # asks for the photos volume without spelling a claim name.
+    volumes = {
+      panels = {
+        hostPath = "/var/lib/forecats/panels";
+        size = "10Gi";
+        # The nightly job writes here and whatever serves forecats.mjolnir reads
+        # it. A claim binds only a PV listing every mode it asks for, so both
+        # modes are listed rather than the one the first consumer wants.
+        accessModes = [ "ReadWriteOnce" "ReadWriteMany" ];
+        # The render pod writes here, so the host directory belongs to the pod's
+        # uid: the policy that keeps these pods non-root also forbids the chown
+        # initContainer that would otherwise set that ownership.
+        writable = true;
+        createDirectory = true;
+      };
+      weights = {
+        # Ordinary host data, deliberately not a store path: nix garbage collected
+        # the glibc out from under a hand-built sd-cli, and the weights survived
+        # precisely because they are not in the store.
+        hostPath = "/var/lib/llama-models/h3image";
+        # 17.9 GB sits there today. A static PV's capacity is only compared against
+        # the claim's request, so it is headroom, not a reservation.
+        size = "20Gi";
+        accessModes = [ "ReadOnlyMany" ];
+        writable = false;
+        createDirectory = true;
+      };
+      photos = {
+        hostPath = "/var/lib/forecats/photos";
+        size = "2Gi";
+        accessModes = [ "ReadOnlyMany" ];
+        writable = false;
+        createDirectory = true;
+      };
+      # Quoted because the attribute name becomes a Kubernetes name: the claim is
+      # `forecats-nix-store`, and RFC 1123 has no upper case.
+      "nix-store" = {
+        # The nightly runs the pipeline this repository builds and a container
+        # starts from an image, so the store is mounted the way the ai chart mounts
+        # it: read-only, over the same path it has on the host, which is what lets
+        # a nix-built binary find its own dependencies. The mount point is the host
+        # path for the same reason it is for the two inputs above — the pipeline
+        # wrapper exports the directory it was built with, and a pod that mounted
+        # it anywhere else would have to name that path itself.
+        hostPath = "/nix/store";
+        size = "100Gi";
+        accessModes = [ "ReadOnlyMany" ];
+        writable = false;
+        # Nix owns this directory and its modes: a tmpfiles rule here would take
+        # ownership of the whole store off the package manager.
+        createDirectory = false;
+      };
+    };
+  };
+
+  # k8s/ lives at the repo root; this module is in nix/services/. Hoisted out of
+  # the module so the check at the foot of the file is given the same tree the
+  # render derivations are, rather than a second copy of the path to it.
+  k8sDir = ../../k8s;
+in
 {
+  # How the pipeline package reaches the declaration above: its wrapper exports the
+  # two `hostPath`s, and nothing else of this reaches Python.
+  flake.forecatsStorage = forecatsStorage;
+
   flake.modules.nixos.k3s =
     {
       config,
@@ -9,8 +154,6 @@
     }:
     let
       cfg = config.services.k3s;
-      # k8s/ lives at the repo root; this module is in nix/services/.
-      k8sDir = ../../k8s;
       # k3s' default cluster-cidr. The nix k3s module exposes no cluster-cidr
       # option, so this literal is the single source of truth for both the
       # nftables rule below and the activation script's divergence check.
@@ -48,9 +191,18 @@
       # generation that produced it - and the one before it, which is what a
       # rollback needs - both keep it. Empty means this host builds no head-end,
       # and the chart renders none.
+      #
+      # `cardClaimer` is the identity a `swapk8s claim` runs as. The ai chart needs
+      # it because a claim takes a busy card by deleting the Deployment of the model
+      # that holds it, and that grant can only be made where the fleet lives: the
+      # fleet's namespace ends up with a Role bound to a service account in another
+      # one, and two charts cannot each hold their own copy of the name.
       headEndValuesText = ''
         headEnd:
           bundle: ${builtins.unsafeDiscardStringContext cfg.aiChart.headEndBundle}
+          cardClaimer:
+            namespace: ${forecatsNamespace}
+            serviceAccount: ${forecatsClaimerServiceAccount}
       '';
       # The wiki's numeric ids, volume size and host path exist once, here. The
       # chart reads them by --set, the host directories by tmpfiles below, and
@@ -169,6 +321,389 @@
                       values:
                         - mjolnir
       '';
+      forecatsVolumeNames = builtins.attrNames forecatsStorage.volumes;
+      forecatsVolume = name: forecatsStorage.volumes.${name};
+      forecatsVolumeClaim = name: "forecats-${name}";
+      # The host directory a volume is a bind mount of: who owns it, with what
+      # mode, and so whether a given uid can read it. The tmpfiles rule that
+      # creates the directory and the values the chart renders are two views of
+      # one directory, and a pod whose uid does not reach it mounts the claim
+      # without complaint and reads EACCES from every request; nothing about the
+      # pod, the claim or the PV records that.
+      forecatsVolumeDirectory = name:
+        let
+          v = forecatsVolume name;
+          # Owner and group only for the volume a pod writes; the inputs nothing
+          # writes stay world-readable, so any uid the cluster gives a pod can
+          # still open them.
+          mode = if v.writable then "0770" else "0755";
+        in
+        {
+          inherit mode;
+          uid = if v.writable then forecatsStorage.uid else 0;
+          gid = if v.writable then forecatsStorage.gid else 0;
+          # The mode's "other" digit: what is left for every uid that is neither
+          # `uid` nor `gid`. Read off the mode here rather than parsed from it in
+          # a template, because a template that reads a mode wrong reaches a
+          # conclusion about a permission the host does not set.
+          readableByAll = builtins.elem (lib.substring 3 1 mode) [ "4" "5" "6" "7" ];
+        };
+      # The namespace the PVs' claimRef below and the apply pass's -n both read, so
+      # no render can point a volume at a namespace its claim is not in. A value
+      # that could never name one fails evaluation instead: it would leave a PV
+      # Available forever beside a claim whose only event says no persistent volume
+      # found.
+      forecatsNamespace =
+        lib.throwIfNot
+          (
+            builtins.stringLength forecatsStorage.namespace <= 63
+            && builtins.match "[a-z0-9]([-a-z0-9]*[a-z0-9])?" forecatsStorage.namespace != null
+          )
+          ''
+            forecats: "${forecatsStorage.namespace}" is not a Kubernetes namespace name: a lowercase RFC 1123 label of at most 63 characters. The PVs generated in nix/services/k3s.nix are pre-bound by claimRef to it and the apply pass creates it with -n; a value that cannot name a namespace binds nothing, and the claim sits Pending with an event that names no file.''
+          forecatsStorage.namespace;
+      # The namespace the ai chart is applied into - the fleet's, and the one the
+      # `default` apply pass below passes as -n. The forecats chart needs it to tell
+      # a claim which namespace to scan for card-holding models and evict from, and
+      # the ai chart needs the claimer's namespace for the Role it binds there; a
+      # copy of either name in a chart is a claim that scans a namespace nothing runs
+      # in and finds a fleet with no models on it.
+      modelNamespace = "default";
+      # The ServiceAccount a `swapk8s claim` runs as, in the one place it is named.
+      # The forecats chart creates it; the ai chart binds the fleet's namespace to it
+      # so the claim may delete a model's Deployment. Two charts agreeing on the name
+      # by coincidence is a nightly that 403s at 03:00 on a card it was allowed to
+      # name, and its namespace is `forecatsNamespace` above rather than a second
+      # copy of it here.
+      forecatsClaimerServiceAccount = "forecats-nightly";
+      # One list for both files, so a claim can never ask for a mode its pre-bound
+      # PV does not offer. The items carry their own indentation: an interpolated
+      # value lands after the surrounding string's indentation has been stripped.
+      forecatsAccessModes = name: lib.concatMapStringsSep "\n" (m: "    - ${m}") (forecatsVolume name).accessModes;
+      # Generated rather than hand-written and checked: each PV is pre-bound by
+      # claimRef, so a capacity below its claim's request, a class the claim does
+      # not ask for, and a claimRef the claim is not in each bind nothing and
+      # error nowhere.
+      forecatsPvManifest = pkgs.writeText "forecats-local-pvs.yaml" (
+        ''
+          # Generated from `forecatsStorage` in nix/services/k3s.nix, which also owns
+          # the claims that bind these volumes, the host directories they point at,
+          # and the namespace the apply pass creates.
+          #
+          # Cluster-scoped objects only: k3s' manifest loader supplies no namespace,
+          # so a namespaced object in this file would be created in `default` and
+          # never bind the volume pre-bound to ${forecatsNamespace}. The claims are
+          # applied by the forecats pass, whose -n places them.
+        ''
+        + lib.concatMapStrings (name: let
+          v = forecatsVolume name;
+        in ''
+          ---
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata:
+            name: ${forecatsVolumeClaim name}
+            labels:
+              app.kubernetes.io/part-of: forecats
+          spec:
+            capacity:
+              storage: ${v.size}
+            accessModes:
+          ${forecatsAccessModes name}
+            # Retain, not Delete: deleting a claim must not delete the data, and
+            # for the panels the data is the only copy of itself.
+            persistentVolumeReclaimPolicy: Retain
+            storageClassName: ${forecatsVolumeClaim name}
+            # Pre-bound: while one of these sat Available, any claim in any
+            # namespace asking for this storage class could have won it, and on a
+            # single-node cluster the node affinity would never have refused them.
+            claimRef:
+              namespace: ${forecatsNamespace}
+              name: ${forecatsVolumeClaim name}
+            # A local volume rather than a hostPath volume in the pod: the
+            # PodSecurity `restricted` this namespace is labelled with refuses
+            # hostPath outright, and a PVC is what it allows instead.
+            local:
+              path: ${v.hostPath}
+            nodeAffinity:
+              required:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      # The stable `storage` label, not kubernetes.io/hostname: a
+                      # node rename would otherwise orphan the volume.
+                      - key: storage
+                        operator: In
+                        values:
+                          - mjolnir
+        '')
+        forecatsVolumeNames
+      );
+      # The claims the volumes above are pre-bound to. They go through the
+      # forecats pass rather than the PV file, because that pass supplies the
+      # namespace with -n and the PV file has no namespace to supply.
+      forecatsClaimManifest = pkgs.writeText "forecats-claims.yaml" (
+        ''
+          # Generated from `forecatsStorage` in nix/services/k3s.nix, which also
+          # generates the volumes these claims are pre-bound to.
+          #
+          # No object here names a namespace: the apply pass supplies it with -n,
+          # and the only namespace a forecats manifest writes is a PV's claimRef.
+        ''
+        + lib.concatMapStrings (name: let
+          v = forecatsVolume name;
+        in ''
+          ---
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ${forecatsVolumeClaim name}
+            labels:
+              app.kubernetes.io/part-of: forecats
+          spec:
+            accessModes:
+          ${forecatsAccessModes name}
+            storageClassName: ${forecatsVolumeClaim name}
+            resources:
+              requests:
+                storage: ${v.size}
+        '')
+        forecatsVolumeNames
+      );
+      # The Secret the render pod reads. Built from the text above, so the
+      # check at the foot of this file asserts on the bytes that reach the
+      # cluster.
+      forecatsSecretManifest = pkgs.writeText "forecats-secret.yaml" forecatsSecretText;
+      # Each read names `config.sops.secrets.<name>` directly, so a key added to
+      # `forecatsSecret.keys` without its declaration in the `sops.secrets`
+      # block below fails evaluation instead of applying a Secret whose value is
+      # empty: the render refuses and the cluster never sees the gap.
+      #
+      # An empty value is not fatal here, and that is the whole point of the
+      # flag. `exit 1` at this line aborted the oneshot before a single apply
+      # ran, so one household value decided whether cluster, default,
+      # monitoring, gpu, kube-system and wiki deployed. FORECATS_DEPLOY gates
+      # the forecats pass instead; the pass is skipped whole, never applied
+      # half-built (see the note beside the pass).
+      forecatsSecretReads = ''
+        FORECATS_DEPLOY=1
+        # A gap is named where it is found — the apply chain runs much later and
+        # its own skip line carries no reason — and gates the pass below.
+        forecats_skip() {
+          echo "forecats: error: $1; skipping the forecats pass" >&2
+          FORECATS_DEPLOY=0
+        }
+      '' + lib.concatMapStringsSep "\n" (
+        key:
+        let
+          sopsName = forecatsSopsName key;
+          env = forecatsEnvName key;
+          # `ref` is the shell's own reference to the variable the line below
+          # reads — `$FORECATS_CALENDAR_FEEDS` — so each test judges the
+          # decrypted value and not the literal text of its name. Built by
+          # concatenation because neither shorter spelling works: `${env}`
+          # interpolates the name and leaves no `$`, and `$${env}` stays the
+          # literal `$` `{env}`, which the shell reads as its PID and a brace.
+          ref = "$" + env;
+        in
+        ''
+          ${env}="$(cat ${config.sops.secrets."${sopsName}".path})"
+          [ -n "${ref}" ] || forecats_skip "sops secret ${sopsName} is empty"
+          [ "${ref}" = "unset" ] && echo "forecats: ${sopsName} is still the 'unset' placeholder; the render pod will refuse the nightly run until nix/services/homelab/homelab-forecats-secrets.yaml holds the real value" >&2 || true
+          export ${env}_B64="$(printf '%s' "${ref}" | $OPENSSL base64 -A)"
+        ''
+      ) forecatsSecret.keys;
+      # The four weight files a render opens are the MiniMax H3 model, licensed to
+      # the owner rather than owned, and the grant permits the render only while the
+      # owner keeps a mechanism for reporting a suspected violation of the agreement
+      # or its acceptable use policy reachable from what they publish. So the weights
+      # volume and a report address are one decision: a configuration that declares
+      # the volume and clears the address fails here rather than publishing a panel
+      # nobody can object to.
+      #
+      # A blank address is the only failure a build can see. That the address is a
+      # real inbox somebody monitors is not assertable from here — the option
+      # defaults to a placeholder, and only the owner's config makes it an address.
+      forecatsReportAddress = lib.throwIfNot (cfg.forecats.reportAddress != "") ''
+        forecats: services.k3s.forecats.reportAddress is blank while the render reads the
+        licensed MiniMax H3 weights from ${(forecatsVolume "weights").hostPath}. The grant
+        that permits those weights obliges the owner to keep a way to report a suspected
+        violation of it reachable from the panel, so name their inbox in config; the
+        default is a placeholder, which is not a value to restore by clearing this option.
+      '' cfg.forecats.reportAddress;
+      # The host facts the forecats chart renders with; its templates `required`
+      # them, so a bare `helm template` fails instead of inventing a claim name
+      # that binds nothing.
+      #
+      # The card-claim window is the one number here that this repository writes
+      # down somewhere else. The shim requires `--pod-claim-window` because the
+      # router's wake deadline is summed from it (head-end-configmap.yaml in the ai
+      # chart), and that number is written in the ai chart's values file. A forecats
+      # copy of it would be a term of a deadline no render can see move, so the
+      # file that owns it is read instead — one key, matched over the whole line and
+      # required to appear exactly once, so a rename or a reindent fails the
+      # evaluation rather than yielding a window nobody budgeted.
+      forecatsPodClaimWindowSeconds =
+        let
+          aiValues = builtins.unsafeDiscardStringContext (builtins.readFile (k8sDir + "/apps/ai/values.yaml"));
+          pattern = "  podClaimWindowSeconds: ([0-9]+)";
+          lines = builtins.filter (l: builtins.match pattern l != null) (lib.splitString "\n" aiValues);
+          reason = ''
+            forecats: the shim's --pod-claim-window is read from headEnd.podClaimWindowSeconds
+            in k8s/apps/ai/values.yaml, because the router's wake deadline is summed from
+            that same number. ${builtins.toString (builtins.length lines)} lines in that file
+            matched the whole-line pattern, and one is required: a second copy of the
+            window in the forecats chart would be a deadline term no render can see.'';
+        in
+        lib.throwIfNot (builtins.length lines == 1) reason (builtins.fromJSON (builtins.head (builtins.match pattern (builtins.head lines))));
+      # The zone the nightly's CronJob is scheduled in. `time.timeZone` is nullable
+      # and null means "UTC, set imperatively"; a nightly scheduled in a zone nobody
+      # named is exactly what the explicit `spec.timeZone` exists to prevent, so the
+      # evaluation refuses rather than rendering "UTC" into the manifest.
+      forecatsScheduleTimeZone = lib.throwIf (config.time.timeZone == null)
+        ''forecats: the nightly CronJob's spec.timeZone is read from time.timeZone and this host leaves it null, which means UTC and a schedule read in a zone nobody chose. Set time.timeZone (nix/system/nix-settings.nix sets it for every host) rather than letting the nightly be scheduled by the control plane's clock.''
+        config.time.timeZone;
+      # The names the publish step writes its artefacts under, read out of the file
+      # the publish step reads them from. The viewer serves that list and the page
+      # fetches out of it, so the two ends of the request cannot be moved apart by a
+      # change to one of them: renaming a published artefact in Python renames the
+      # path the chart renders, and a chart that wanted a name the file does not
+      # carry fails its own `required`. Read as JSON rather than matched out of the
+      # Python source, because the file is the data and the module that imports it
+      # is not.
+      forecatsPublishedArtefacts = builtins.fromJSON (builtins.readFile
+        ../../src/forecats-pipeline/forecats_pipeline/published-artefacts.json);
+      forecatsValuesText = ''
+        # The namespace the apply pass creates and applies into. A template that
+        # names a namespace inside a string it emits reads this: the render runs
+        # with no --namespace, so .Release.Namespace would answer "default".
+        namespace: ${forecatsNamespace}
+        # The ids every pod in this chart runs as. They are the owner of the
+        # writable volume's host directory, because that directory is 0770 and a
+        # pod that is neither its owner nor its group is left with the mode's last
+        # digit, which is none. The chart renders them into all three pods and
+        # tests them against each volume's owner, so a uid that reaches nothing
+        # fails the render instead of reading EACCES at 03:20.
+        pod:
+          uid: ${toString forecatsStorage.uid}
+          gid: ${toString forecatsStorage.gid}
+        # The zone the nightly's schedule is evaluated in. A CronJob with no
+        # spec.timeZone is scheduled in the control plane's own zone, which is a fact
+        # about where the server happens to be; this is the value that decides when
+        # 03:00 is. It is the host's own `time.timeZone` — the zone the node's clock
+        # runs on, and the zone the Secret's `place-timezone` names — because a
+        # hand-written copy in the chart is a schedule that drifts from the host it
+        # runs on, and the Secret cannot be read at render time (sops materialises it
+        # on the node, and the schedule is evaluated by kube-controller-manager).
+        nightly:
+          timeZone: "${forecatsScheduleTimeZone}"
+        render:
+          # The nightly's own command, as a store path the store volume mounts
+          # read-only. The font the overlay stage opens is fixed inside this
+          # package's wrapper, so nothing below names a font.
+          pipeline: ${builtins.unsafeDiscardStringContext cfg.forecats.pipelinePackage}
+          # Empty means the host has not named a CUDA diffusion CLI; the render
+          # then resolves `sd-cli` from PATH, which inside a pod is a container
+          # PATH and never has it — so a host that wants to render names the
+          # binary here. The context is discarded for the same reason as the
+          # bundles above: keeping it makes the chart render derive from the
+          # CUDA build, which the macOS deploy machine cannot run, and the path
+          # stays in the deploy closure through system.extraDependencies.
+          sdCliBinary: "${builtins.unsafeDiscardStringContext cfg.forecats.sdCliBinary}"
+          # How the reference photos enter the render, verbatim into the CLI's
+          # --ref-image-args; empty keeps the model definition's preset. The
+          # preset routes the photos to the DiT as VAE latents — the channel that
+          # made every panel echo the reference photos' sitting composition,
+          # rendered both ways with one caption and one seed on 2026-11-28.
+          # pass_to_dit=false keeps them on the vision conditioner, where they
+          # say who the cats are, and leaves the pose to the scene brief. It is
+          # a host value beside sdCliBinary because both are about the CLI the
+          # host names, and identity is the thing to watch if a panel stops
+          # looking like the household: the fallback is this value emptied.
+          refImageArgs: "pass_to_dit=false"
+        gpu:
+          pool: "${cfg.forecats.gpuPool}"
+        # The release whose Prometheus CR selects the rules this chart ships.
+        # kube-state-metrics is scraped by the ServiceMonitor that release
+        # installs, and the same release's Prometheus loads only the rules
+        # labelled with it — so this is the wiring that turns a rule file into an
+        # alert, and the chart `required`s it rather than hardcoding a release
+        # name that lives here.
+        prometheus:
+          ruleReleaseLabel: "${kpsRelease}"
+        # The four binaries a claim is made of, as store paths the store volume
+        # mounts read-only: the shim that chooses the card, the API client that
+        # creates the pod carrying it, and the substitution that puts the chosen
+        # card into that pod's spec. Each is already in this system's closure for a
+        # reason of its own — `system.build.swapHeadEnd` is a toplevel build product,
+        # and the activation script below runs both `k3s kubectl` and `envsubst` —
+        # so the discarded string contexts cost nothing, and the pod runs the build
+        # the host runs instead of a tag someone moved.
+        tools:
+          swapHeadEnd: ${builtins.unsafeDiscardStringContext cfg.aiChart.headEndBundle}
+          kubectl: ${builtins.unsafeDiscardStringContext pkgs.kubectl}
+          envsubst: ${builtins.unsafeDiscardStringContext pkgs.envsubst}
+          # k3s is deliberately absent from this list. `k3s kubectl` inside a pod
+          # finds no /etc/rancher/k3s/k3s.yaml (the host's own file is not mounted)
+          # and no KUBECONFIG, and k3s responds to a missing config by bootstrapping
+          # its data dir in /tmp and unpacking its embedded binaries, which OOMs the
+          # 128Mi claimer before the kubectl help text renders. kubectl from nixpkgs
+          # reads the in-cluster ServiceAccount config natively, which is the only
+          # config a pod has.
+        claim:
+          podClaimWindowSeconds: ${toString forecatsPodClaimWindowSeconds}
+          serviceAccount: ${forecatsClaimerServiceAccount}
+        # The namespace the model fleet runs in. A claim scans card-owning pods in
+        # both namespaces and in neither on its own: the render's pod is in this
+        # chart's, the models it may take a card from are there, and a scan of one
+        # of the two answers "free" for a card the other already holds.
+        fleet:
+          namespace: ${modelNamespace}
+        persistence:
+          volumes:
+        ${lib.concatMapStrings (name: let
+          v = forecatsVolume name;
+          d = forecatsVolumeDirectory name;
+        in
+          "    - name: ${name}\n"
+          + "      claimName: ${forecatsVolumeClaim name}\n"
+          + "      storageClass: ${forecatsVolumeClaim name}\n"
+          + "      size: ${v.size}\n"
+          + "      mountPath: ${v.hostPath}\n"
+          + "      readOnly: ${lib.boolToString (!v.writable)}\n"
+          # The ownership of the host directory this volume is a bind mount of,
+          # and the mode it is created with by the tmpfiles rule above. The chart
+          # reads them to refuse a pod whose uid cannot reach the volume, which is
+          # the one thing a bind mount cannot report on its own.
+          + "      ownerUid: ${toString d.uid}\n"
+          + "      ownerGid: ${toString d.gid}\n"
+          + "      mode: \"${d.mode}\"\n"
+          + "      readableByAll: ${lib.boolToString d.readableByAll}\n")
+        forecatsVolumeNames}
+        # The Secret the calendar address and the place arrive in. The chart reads
+        # `name` and hands the pod every key through `envFrom`, which is why the key
+        # names are the contract: `keys` itself is read by the check at the foot of
+        # this file, not by a template, because a Secret key nothing names is a
+        # value the deploy decrypts for nobody.
+        secret:
+          name: ${forecatsSecret.name}
+          keys:
+        ${lib.concatMapStringsSep "\n" (key: "    - ${forecatsEnvName key}") forecatsSecret.keys}
+        # The published names, as JSON — which is YAML, on one line, with no second
+        # copy of a name for a change to one of them to forget. This is the viewer's
+        # whole whitelist and the page's whole vocabulary of fetches; the chart
+        # `required`s it and refuses the shapes a published name must not have
+        # (templates/_helpers.tpl), including the private ones it must not serve.
+        viewer:
+          published: ${builtins.toJSON forecatsPublishedArtefacts}
+        # Where a viewer reports a panel they believe breaks the MiniMax H3 grant or
+        # its acceptable use policy. The pipeline emits the same value into every
+        # panel's provenance sidecar, so the address reaches anyone who can see the
+        # picture; a chart that shows the panel renders it beside that picture and
+        # `required`s it, and hands it to the render as FORECATS_REPORT_ADDRESS, so
+        # the obligation cannot be dropped by a chart edit.
+        report:
+          address: "${forecatsReportAddress}"
+      '';
       # A directory under k8s/apps/ is an app chart when it carries a Chart.yaml.
       # `just k8s-render` and the CI preview render apply the same rule, so an
       # app cannot be discovered by one of the three and missed by another.
@@ -193,17 +728,19 @@
       # `nix eval .#...appChartValues.ai` work at all: a string carrying a store
       # path's context makes nix realise that derivation, and the swap head-end is
       # a dynamic derivation, so the eval dies on `dynamic-derivations is
-      # disabled`. Dropping the context costs nothing for retention: the bundles
-      # are held in the generation by `system.build.strata` and
-      # `system.build.swapHeadEnd` (the toplevel closure), not by the path
-      # appearing in this text — a store path in a derivation's output is not a GC
-      # reference.
+      # disabled`. Dropping the context would otherwise cost retention — the
+      # bundles would not be dependencies of anything the deploy ships — except
+      # that `system.extraDependencies` in nix/hosts/mjolnir/default.nix puts
+      # `system.build.strata` and `system.build.swapHeadEnd` into the toplevel
+      # closure directly, which is the one mechanism deploy-rs honours: it builds
+      # and copies what the toplevel needs, mention is not enough.
       chartBuildValuesText = {
         # The strata bundle is BUILT here, not pinned in a values file: this is
         # what links config.system.build.strata into the pod. See
         # strataBundleValuesText above for why that link is the whole design.
         ai = strataBundleValuesText + headEndValuesText;
         wiki = wikiValuesText;
+        forecats = forecatsValuesText;
       };
 
       chartBuildValues = lib.mapAttrs (
@@ -263,6 +800,16 @@
         url = "https://github.com/prometheus-community/helm-charts/releases/download/kube-prometheus-stack-91.7.0/kube-prometheus-stack-91.7.0.tgz";
         sha256 = "989701d6d289a8303b2357e9fcd40522f82932e36ae0d960ed9f9271e167a5bb"; # pragma: allowlist secret
       };
+
+      # The helm release name kube-prometheus-stack is installed as. It is not
+      # only a name: the Prometheus CR the chart renders defaults to
+      # `spec.ruleSelector: matchLabels: release: <this>`, which decides which
+      # PrometheusRules in the cluster are read at all. The app charts that ship
+      # their own rules are handed it as `prometheus.ruleReleaseLabel` (see
+      # forecatsValuesText) and `required` there, because a rule the operator does
+      # not select is a rule that can never fire while looking like coverage.
+      kpsRelease = "kps";
+
       lokiChart = pkgs.fetchurl {
         url = "https://github.com/grafana-community/helm-charts/releases/download/loki-18.13.5/loki-18.13.5.tgz";
         sha256 = "b26289fadb0eab4335e14fc725df92dfa2cc1d8e94e06a76861cf58a7a1d051a"; # pragma: allowlist secret
@@ -393,7 +940,91 @@
         };
       };
 
+      # The reporting half of the MiniMax H3 grant, and the only part of it this
+      # repository can hold: the grant obliges the owner to keep a mechanism for
+      # reporting a suspected violation of the agreement or its acceptable use
+      # policy, and to act promptly on notice. Proportionate for a household display
+      # is a named address a viewer can find, not a ticket queue.
+      #
+      # The default is a placeholder and it is deliberately not an empty string: a
+      # blank renders as an address that exists and reaches nobody, and the pipeline
+      # refuses a publish on it — `_report_address` in forecats_pipeline.pipeline
+      # reads this value as FORECATS_REPORT_ADDRESS.
+      #
+      # The real inbox is personal data and this repository is public, so it belongs
+      # in config that is not pushed here and in no file of this tree.
+      options.services.k3s.forecats.reportAddress = lib.mkOption {
+        type = lib.types.str;
+        default = "report@forecats.invalid";
+        apply = lib.trim;
+        description = ''
+          Inbox a viewer of a forecats panel writes to about a picture they believe
+          violates the MiniMax H3 grant or its acceptable use policy. Set it to the
+          owner's real address in config outside this repository; the `.invalid`
+          domain is reserved by RFC 2606, so the placeholder cannot quietly become a
+          mailbox someone else reads.
+        '';
+      };
+
+      # The card pool a nightly render may claim, in the shim's spelling: "0", "1"
+      # or "0,1". It is a host fact because it is about the cards bolted into this
+      # machine and what else is allowed to wake onto them; the chart renders it as
+      # `--gpu-pool` and refuses an empty one, which is the same refusal the shim
+      # makes — "a job that will not say which cards it may run on is a job that
+      # takes the model's card".
+      options.services.k3s.forecats.gpuPool = lib.mkOption {
+        type = lib.types.str;
+        default = "0,1";
+        description = ''
+          Comma-separated GPU card numbers the forecats nightly may claim.
+        '';
+      };
+
+      # The pipeline reaches the pod as a store path the way the strata and
+      # swap-head-end bundles do, and for the same reason: the binary the render
+      # starts has to be the one this generation built, and a wrapper that resolved
+      # a font, a Python or a source tree out of the host would work until the host
+      # changed. `nix/forecats-pipeline.nix` fixes the panel font into the wrapper
+      # as a store path, so the chart naming this path is the whole of how the
+      # overlay stage finds a font.
+      options.services.k3s.forecats.pipelinePackage = lib.mkOption {
+        type = lib.types.package;
+        default = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.forecats-pipeline;
+        defaultText = lib.literalExpression "inputs.self.packages.<system>.forecats-pipeline";
+        description = ''
+          The forecats nightly pipeline package, whose `bin/forecats-pipeline` the
+          render pod runs through the read-only store volume and whose
+          `bin/forecats-stage-inputs` the runbook uses on the host. It is installed
+          into the system so the store path the pod mounts is one the generation
+          retains; the chart render names it without a string context, so
+          evaluating the chart values does not build it.
+        '';
+      };
+
+      # The one render input this repository cannot name: the only nixpkgs build of
+      # the diffusion CLI that renders on a card does not evaluate on every host
+      # this configuration is built for, and the build that does is the portable
+      # one, which exits 0 on a CPU. So the host names it or leaves it to PATH, and
+      # an empty value here is that decision recorded rather than a gap.
+      options.services.k3s.forecats.sdCliBinary = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = ''
+          Store path of the CUDA diffusion CLI the nightly renders with, named by
+          the host that holds one. Left empty, the render resolves `sd-cli` from
+          PATH and the renderer refuses a build that reports a stub CUDA driver.
+        '';
+      };
+
       config = lib.mkIf cfg.enable {
+        # The nightly's command is mounted into the render pod from /nix/store, and
+        # a store path a pod mounts is only there as long as something retains it.
+        # Installing the package is that something, and it is wanted on its own
+        # account anyway: `forecats-stage-inputs`, the other half of the same
+        # package, is the runbook step that places the weights and the reference
+        # photos, and it runs on this host by hand.
+        environment.systemPackages = [ cfg.forecats.pipelinePackage ];
+
         # Host dir for the Postgres static PV (LiteLLM key store). Pre-owned by
         # uid 999 (the postgres image user) so the non-root pod can write it —
         # the cluster's non-root policy forbids a root chown initContainer, and
@@ -408,7 +1039,21 @@
           "d ${wikiStorage.hostPath} 0755 root root -"
           "d ${wikiStorage.hostPath}/mysql 0750 ${toString wikiStorage.databaseUid} ${toString wikiStorage.databaseGid} -"
           "d ${wikiStorage.hostPath}/bookstack 0770 ${toString wikiStorage.bookstackUid} ${toString wikiStorage.bookstackGid} -"
-        ];
+          # Each forecats volume points at one of these: a local PV whose host path
+          # is absent leaves its pod in ContainerCreating saying only that the host
+          # directory does not exist. The mode and owner of each come from
+          # `forecatsVolumeDirectory` above, the same expression the chart values
+          # carry the ownership in, so the uid the pods run as and the uid the
+          # directory belongs to are one number written once. A volume that says it
+          # creates no directory (the store, which Nix owns) is left out of this
+          # list rather than chmod'd by the system manager.
+          "d /var/lib/forecats 0755 root root -"
+        ]
+        ++ map (name: let
+          v = forecatsVolume name;
+          d = forecatsVolumeDirectory name;
+        in "d ${v.hostPath} ${d.mode} ${toString d.uid} ${toString d.gid} -")
+        (builtins.filter (name: (forecatsVolume name).createDirectory) forecatsVolumeNames);
 
         # Monitoring secrets (mjolnir-decryptable). Consumed by the rendered
         # kps values (telegram) + the grafana admin Secret (grafanaPw) above.
@@ -461,6 +1106,39 @@
           "services/wiki/oidc-client-secret" = {
             sopsFile = ./homelab/homelab-wiki-secrets.yaml;
           };
+          # The forecats place and its private calendar address. A fourth file
+          # rather than more keys in homelab-secrets.yaml: sops re-encrypts a
+          # whole file at once, so the household's coordinates and calendar
+          # address get their own rotation and their own diff, and the two
+          # things that identify the household are visible as one unit.
+          #
+          # One declaration per key `forecatsSecret.keys` names, and every one of
+          # them is read by the nightly: sops-nix decrypts every declared secret
+          # during activation, before the apply oneshot runs and with no pass left
+          # to skip, so a declaration nothing reads is still a host-wide deploy
+          # dependency.
+          "services/forecats/calendar-feeds" = {
+            sopsFile = ./homelab/homelab-forecats-secrets.yaml;
+          };
+          # The gateway key the occasion researcher sends with every request.
+          # Minted with `just mint-key forecats`, which stores the same value in
+          # the gateway's own database — this copy exists so the render pod gets
+          # it through the same Secret as the place and feeds rather than a
+          # second credential path.
+          "services/forecats/gateway-key" = {
+            sopsFile = ./homelab/homelab-forecats-secrets.yaml;
+          };
+          # The pipeline's `--latitude`/`--longitude`/`--timezone`, filled by the
+          # owner on 2026-11-27.
+          "services/forecats/place-latitude" = {
+            sopsFile = ./homelab/homelab-forecats-secrets.yaml;
+          };
+          "services/forecats/place-longitude" = {
+            sopsFile = ./homelab/homelab-forecats-secrets.yaml;
+          };
+          "services/forecats/place-timezone" = {
+            sopsFile = ./homelab/homelab-forecats-secrets.yaml;
+          };
         };
         # Materialise secrets in the activation script (setupSecrets) instead of
         # a systemd oneshot at boot — the aiChart activation script below reads
@@ -512,6 +1190,9 @@
             wiki-pvs = {
               source = wikiPvManifest;
             };
+            forecats-pvs = {
+              source = forecatsPvManifest;
+            };
           };
         };
 
@@ -524,6 +1205,12 @@
           {
             # kps chart (fetched .tgz) — rendered at activation, not build time.
             kpsChart = kpsChart;
+            # Applied only from inside the oneshot's script string below, so
+            # nothing else in the closure would build it (see the note above).
+            forecatsClaimsManifest = forecatsClaimManifest;
+            # Placeholder document only — the values are substituted at
+            # activation, so no secret material reaches the store.
+            forecatsSecretManifest = forecatsSecretManifest;
           }
           // lib.mapAttrs' (
             name: chart: lib.nameValuePair "${name}ChartRendered" chart
@@ -618,6 +1305,16 @@
             METRICS_KEY="$(cat ${config.sops.secrets."services/ai/litellm/metrics-key".path})"
             [ -n "$METRICS_KEY" ] || { echo "error: services/ai/litellm/metrics-key sops secret is empty" >&2; exit 1; }
 
+            # The household's place and private calendar address. Encoded to
+            # base64 here and substituted into the Secret document below, so
+            # the values reach neither kubectl's argv (visible in ps for the
+            # whole activation) nor a rendered manifest in the store. The
+            # 'unset' placeholder is an allowed state — the scope ships before
+            # the owner fills it in — so it warns and carries on: the render
+            # pod refuses the nightly run with its own config error and the
+            # last published panel stays where it is.
+            ${forecatsSecretReads}
+
             # Wiki secrets. The Pocket ID OIDC client is created by hand, so a
             # fresh scope ships the two client values as the literal string
             # "unset". All four values below are read on activation and
@@ -658,12 +1355,16 @@
             SEL_KUBE_SYSTEM="$MANAGED,mjolnir/prune-group=kube-system"
             SEL_GPU="$MANAGED,mjolnir/prune-group=gpu"
             SEL_WIKI="$MANAGED,mjolnir/prune-group=wiki"
+            SEL_FORECATS="$MANAGED,mjolnir/prune-group=forecats"
             # Kinds a prune pass may delete. kubectl's default allowlist has
-            # no CRs, so the monitoring.coreos.com kinds must be listed.
+            # no CRs, so the monitoring.coreos.com kinds must be listed. Nor a
+            # CronJob: a kind missing here is never pruned, so a CronJob deleted
+            # from a chart keeps firing from the cluster with nothing left in the
+            # repo that owns it.
             PRUNE_ALLOWLIST=(
               core/v1/ConfigMap core/v1/Secret core/v1/Service core/v1/PersistentVolumeClaim core/v1/Pod core/v1/Endpoints
               apps/v1/Deployment apps/v1/DaemonSet apps/v1/StatefulSet apps/v1/ReplicaSet
-              batch/v1/Job networking.k8s.io/v1/Ingress networking.k8s.io/v1/NetworkPolicy
+              batch/v1/Job batch/v1/CronJob networking.k8s.io/v1/Ingress networking.k8s.io/v1/NetworkPolicy
               rbac.authorization.k8s.io/v1/ClusterRole rbac.authorization.k8s.io/v1/ClusterRoleBinding
               admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration admissionregistration.k8s.io/v1/MutatingWebhookConfiguration
               monitoring.coreos.com/v1/PrometheusRule monitoring.coreos.com/v1/ServiceMonitor monitoring.coreos.com/v1/Prometheus monitoring.coreos.com/v1/Alertmanager monitoring.coreos.com/v1/PodMonitor
@@ -791,7 +1492,7 @@
             [ -s "$T/kps-values.yaml" ] || { echo "error: envsubst produced empty kps-values.yaml" >&2; exit 1; }
             # Render the kps templates (CRs + workloads) WITHOUT --include-crds;
             # the CRDs are extracted from the chart and applied separately below.
-            $HELM template kps "$KPS_CHART" -f "$T/kps-values.yaml" \
+            $HELM template ${kpsRelease} "$KPS_CHART" -f "$T/kps-values.yaml" \
                 --namespace monitoring > "$T/kps-rendered.yaml"
             [ -s "$T/kps-rendered.yaml" ] || { echo "error: helm template produced empty kps-rendered.yaml" >&2; exit 1; }
             $TAR -xzf "$KPS_CHART" -C "$T"
@@ -834,6 +1535,25 @@
             # namespace, and the SM must live in gpu/ to select the pod).
             label_all gpu "true" ${monitoringChartRendered.dcgm}/rendered.yaml ${k8sDir}/manifests/dcgm-networkpolicy.yaml ${k8sDir}/manifests/dcgm-servicemonitor.yaml > "$T/gpu-charts.json"
             label_all wiki "true" ${appChartRenders.wiki}/rendered.yaml > "$T/wiki-chart.json"
+            # The forecats Secret: the placeholder document built by nix, with
+            # the base64 sops values substituted in. -no-unset makes a
+            # placeholder with no exported variable an error rather than an
+            # empty Secret value, and -no-empty the same for a value that
+            # decrypted to nothing. Both stay fatal inside the gate because
+            # neither is reachable from a sops value any more: an empty value
+            # already cleared FORECATS_DEPLOY above, and this section runs under
+            # set -e, where a forecats `exit` would take the six other
+            # namespaces with it.
+            : > "$T/forecats.json"
+            if [ "$FORECATS_DEPLOY" = "1" ]; then
+              $ENVSUBST -no-unset -no-empty < ${forecatsSecretManifest} > "$T/forecats-secret.yaml"
+              [ -s "$T/forecats-secret.yaml" ] || { echo "error: envsubst produced empty forecats-secret.yaml" >&2; exit 1; }
+              # The forecats pass carries the claims its own PVs are pre-bound to,
+              # the Secret the render pod reads, and the chart's render. All three
+              # or none: the pass prunes by selector, so a document missing one of
+              # them deletes whatever the cluster already holds of the other two.
+              label_all forecats "true" ${forecatsClaimManifest} ${appChartRenders.forecats}/rendered.yaml "$T/forecats-secret.yaml" > "$T/forecats.json"
+            fi
             cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" > "$T/cluster.yaml"
             cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" > "$T/monitoring-static.json"
             cat "$T/kube-system-kps.json" > "$T/kube-system.yaml"
@@ -845,7 +1565,14 @@
             [ -s "$T/kube-system.yaml" ] || { echo "error: rendered kube-system.yaml is empty" >&2; exit 1; }
             [ -s "$T/default-ai.json" ] || { echo "error: rendered default-ai.json is empty" >&2; exit 1; }
             [ -s "$T/gpu-charts.json" ] || { echo "error: rendered gpu-charts.json is empty" >&2; exit 1; }
-            # wiki check differs from its five siblings on purpose: a wiki failure must not fail the generation, so it skips the wiki pass and continues (siblings stay fatal — they are not wiki).
+            # The last two guards skip their own pass instead of failing the
+            # generation: wiki and forecats are optional services, and each owns
+            # an apply pass that can be left out of this run whole. forecats is
+            # only tested when its pass was still wanted, so a gap already
+            # named above is not named twice.
+            if [ ! -s "$T/forecats.json" ] && [ "$FORECATS_DEPLOY" = "1" ]; then
+              forecats_skip "rendered forecats.json is empty"
+            fi
             [ -s "$T/wiki-chart.json" ] || { echo "wiki: error: rendered wiki-chart.json is empty; skipping the wiki pass" >&2; WIKI_DEPLOY=0; WIKI_SKIP_REASON="''${WIKI_SKIP_REASON:+''$WIKI_SKIP_REASON; }rendered wiki-chart.json is empty"; }
             set +e
 
@@ -877,6 +1604,7 @@
               $KCTL get namespace monitoring >/dev/null 2>&1 || $KCTL create namespace monitoring
               $KCTL get namespace gpu >/dev/null 2>&1 || $KCTL create namespace gpu
               $KCTL get namespace wiki >/dev/null 2>&1 || $KCTL create namespace wiki
+              $KCTL get namespace ${forecatsNamespace} >/dev/null 2>&1 || $KCTL create namespace ${forecatsNamespace}
               # The one signal in this stack that tells a wiped wiki from a
               # fresh one: the install record present, the datadir marker absent.
               #
@@ -949,6 +1677,11 @@
               # including with no_new_privs). See the header of
               # k8s/apps/wiki/templates/bookstack-deployment.yaml.
               $KCTL label namespace wiki pod-security.kubernetes.io/enforce=baseline --overwrite
+              # forecats is `restricted`, and the volumes above exist so that is
+              # achievable: `restricted` refuses a hostPath volume outright and
+              # allows a PVC. A namespace no policy selects is DEFAULT ALLOW, so
+              # this label is the enforcement rather than the intent.
+              $KCTL label namespace ${forecatsNamespace} pod-security.kubernetes.io/enforce=restricted --overwrite
               # Migration: older deploys applied three kubernetes-system
               # PrometheusRules (controller-manager/kube-proxy/scheduler) that
               # are now disabled in values. They carry no managed label, so
@@ -1054,16 +1787,41 @@
                 && cat "$T/default-ai.json" "$T/default-litellm-keys.json" > "$T/default.yaml" \
                 && $KCTL apply --server-side --force-conflicts -f "$T/crds.json" \
                 && apply_pruned "$SEL_CLUSTER" "" "$T/cluster.yaml" \
-                && apply_pruned "$SEL_DEFAULT" "default" "$T/default.yaml" \
+                && apply_pruned "$SEL_DEFAULT" "${modelNamespace}" "$T/default.yaml" \
                 && apply_pruned "$SEL_MONITORING" "monitoring" "$T/monitoring.yaml" \
                 && apply_pruned "$SEL_GPU" "gpu" "$T/gpu-charts.json" \
                 && apply_pruned "$SEL_KUBE_SYSTEM" "kube-system" "$T/kube-system.yaml" \
+                && {
+                      # The forecats pass is the second pass whose failure does
+                      # not abort the activation, and unlike wiki it sits in the
+                      # middle of this chain: as a bare `apply_pruned` its status
+                      # decided every pass after it — the dashboards label, the
+                      # metrics-key registration, the wiki pass — and the retry
+                      # loop then re-ran the whole script for five minutes before
+                      # the unit went red. A household value that decrypts empty
+                      # is a forecats fact alone: it names a Secret no other
+                      # namespace reads.
+                      #
+                      # Skipped whole, never applied half. core/v1/Secret and
+                      # core/v1/PersistentVolumeClaim are both in
+                      # PRUNE_ALLOWLIST, so a pass carrying the claims without
+                      # the Secret (or the reverse) prunes whatever the cluster
+                      # already holds, with a green unit. Either the document is
+                      # complete or the pass does not run, and the namespace
+                      # keeps its previous state until the next activation.
+                      if [ "$FORECATS_DEPLOY" != "1" ]; then
+                        echo "forecats: the pass is skipped for the reason named above; forecats stays at its previous state and every other namespace still applies" >&2
+                      elif ! apply_pruned "$SEL_FORECATS" "${forecatsNamespace}" "$T/forecats.json"; then
+                        echo "forecats: error: forecats apply pass failed (see output above); forecats stays at its previous state and the rest of the activation continues" >&2
+                      fi
+                    } \
                 && $KCTL label configmap mjolnir-dashboards --namespace monitoring grafana_dashboard=1 --overwrite \
                 && register_metrics_key \
                 && {
-                      # The wiki pass runs last and it is the one apply pass
-                      # whose failure does NOT abort the activation: a broken
-                      # optional service must not cost the monitoring stack that
+                      # The wiki pass runs last and it is the second apply pass
+                      # whose failure does NOT abort the activation (forecats is
+                      # the other, earlier in this chain): a broken optional
+                      # service must not cost the monitoring stack that
                       # sits behind it in the chain. Every wiki failure — the
                       # rotation guard below included — is loud in the journal,
                       # lets the rest of the generation land, and leaves the
@@ -1211,5 +1969,83 @@
         # and authenticate with the LLAMA_API_KEY env var (from the
         # litellm-keys Secret).
       };
+    };
+
+  # `envFrom` copies the Secret's keys verbatim into the render pod's
+  # environment and the pipeline looks `FORECATS_CALENDAR_FEEDS` up by name, so
+  # the key in the Secret is the whole contract between the two — and nothing
+  # downstream compares them: a Secret carrying a different key starts a pod
+  # that has no calendar and says nothing until the run refuses.
+  #
+  # Both documents this reads are generated from `forecatsSecret.keys`, so it
+  # holds no list of its own. What it pins is the two things generation cannot
+  # assert: that the generated key is the name the pipeline reads, and that the
+  # substitution the activation script performs — same envsubst, same flags —
+  # fills every placeholder of the document it is given. A placeholder named for
+  # a different variable than the key beside it therefore fails the build here
+  # rather than applying a Secret whose value is the text of its own placeholder.
+  perSystem =
+    { pkgs, ... }:
+    {
+      checks.forecats-secret-keys = pkgs.runCommand "forecats-secret-keys-check" {
+        secretManifest = builtins.toFile "forecats-secret.yaml" forecatsSecretText;
+        chartValues = builtins.toFile "forecats-chart-values.yaml" inputs.self.nixosConfigurations.mjolnir.config.services.k3s.appChartValues.forecats;
+        chartTemplates = ../../k8s + "/apps/forecats/templates";
+        pipelineSource = ../../src/forecats-pipeline;
+      } ''
+        set -eu
+        YQ="${pkgs.yq}/bin/yq"
+        JQ="${pkgs.jq}/bin/jq"
+        ENVSUBST="${pkgs.envsubst}/bin/envsubst"
+
+        secretKeys="$($YQ -c '.data // {} | keys | sort' "$secretManifest")"
+        chartKeys="$($YQ -c '.secret.keys | sort' "$chartValues")"
+        [ "$secretKeys" = "$chartKeys" ] || { \
+          echo "error: the forecats Secret and the keys the chart is told to read disagree" >&2; \
+          echo "  Secret  ($secretManifest): $secretKeys" >&2; \
+          echo "  chart   ($chartValues): $chartKeys" >&2; \
+          echo "both are generated from forecatsSecret.keys in nix/services/k3s.nix; a key added to one interpolation and not the other is the bug." >&2; \
+          exit 1; }
+
+        # The name the pipeline reads. `envFrom` gives the pod no way to rename
+        # a key, so this is the whole contract between the Secret and
+        # forecats_pipeline.pipeline.
+        echo "$chartKeys" | $JQ -e 'index("FORECATS_CALENDAR_FEEDS") != null' >/dev/null || { \
+          echo "error: the forecats Secret does not carry FORECATS_CALENDAR_FEEDS, the variable forecats_pipeline.pipeline refuses a nightly run without" >&2; \
+          exit 1; }
+
+        secretName="$($YQ -r '.metadata.name' "$secretManifest")"
+        chartSecretName="$($YQ -r '.secret.name' "$chartValues")"
+        [ "$secretName" = "$chartSecretName" ] || { \
+          echo "error: the forecats Secret is created as '$secretName' and the chart reads '$chartSecretName'" >&2; \
+          exit 1; }
+
+        # The activation script's substitution, run here. -no-unset refuses a
+        # placeholder with no variable behind it, so every placeholder must be
+        # named for the key it sits beside; the comparison after it catches a
+        # value that moved when nothing should have moved.
+        for key in $(echo "$secretKeys" | $JQ -r '.[]'); do
+          export "''${key}_B64=substituted"
+        done
+        $ENVSUBST -no-unset -no-empty < "$secretManifest" > "$out"
+        $YQ -e '(.data | to_entries | map(select(.value != "substituted")) | length) == 0' "$out" >/dev/null || { \
+          echo "error: substituting the forecats Secret moved a value that is not its own <key>_B64 placeholder" >&2; \
+          exit 1; }
+
+        # Every key the deploy decrypts is named, by the chart that turns it into a
+        # flag or by the pipeline that looks it up in its own environment. A key
+        # nothing reads is still decrypted during activation, before the apply
+        # oneshot runs and with no pass left to skip — which is how three unread
+        # keys got as far as stopping the namespaces that do not read them. The
+        # list this loops over is generated, so a key added to forecatsSecret.keys
+        # and consumed by nobody fails here.
+        for key in $(echo "$secretKeys" | $JQ -r '.[]'); do
+          if ! grep -rq -- "$key" "$chartTemplates" "$pipelineSource"; then
+            echo "error: $key is a key of the forecats Secret and neither k8s/apps/forecats/templates nor src/forecats-pipeline names it" >&2
+            echo "  a key that stops being consumed belongs off forecatsSecret.keys, not on it." >&2
+            exit 1
+          fi
+        done
+      '';
     };
 }

@@ -1,0 +1,454 @@
+"""The renderer is the one stage with a GPU behind it, so it is the one with a fake."""
+
+import os
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+from struct import Struct
+
+import pytest
+from conftest import REPORT_INBOX
+from forecats_pipeline import render_stage
+from forecats_pipeline.contracts import Caption, PipelineRefusal
+from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, FakeRenderer, SdCliRenderer, SdCliSettings
+
+CAPTION = Caption(text="a rainy street", template_hash="abc", style="risograph")
+CLI = "/nix/store/x/bin/sd-cli"
+
+
+def png_size(path: Path) -> tuple[int, int]:
+    body = path.read_bytes()
+    assert body[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = Struct(">II").unpack(body[16:24])
+    return width, height
+
+
+class FakeProcesses:
+    """Records the processes the renderer started, and answers them.
+
+    The two streams are named for the `CompletedProcess` fields they fill,
+    because which one a diagnostic arrives on is a fact about sd-cli.
+    """
+
+    def __init__(self, returncode: int = 0, stderr: str = "", stdout: str = "") -> None:
+        self.calls: list[list[str]] = []
+        self.environments: list[dict[str, str]] = []
+        self._returncode = returncode
+        self._stderr = stderr
+        self._stdout = stdout
+
+    def __call__(self, argv, *args, **kwargs) -> subprocess.CompletedProcess:
+        command = list(argv)
+        self.calls.append(command)
+        self.environments.append(kwargs.get("env") or {})
+        return subprocess.CompletedProcess(command, self._returncode, self._stdout, self._stderr)
+
+    @property
+    def started(self) -> list[str]:
+        """The program of every process the render started, in order."""
+        return [command[0] for command in self.calls]
+
+
+def weights(root: Path) -> SdCliSettings:
+    """The four weight files a render opens, as files that exist under `root`."""
+    settings = SdCliSettings(root, report_address=REPORT_INBOX)
+    root.mkdir(parents=True, exist_ok=True)
+    for name in settings.files:
+        Path(name).write_bytes(b"weights")
+    return settings
+
+
+def photos(root: Path, *names: str) -> list[Path]:
+    """Reference photos that exist, because a render refuses ones that do not."""
+    root.mkdir(parents=True, exist_ok=True)
+    placed = [root / name for name in names]
+    for path in placed:
+        path.write_bytes(b"\xff\xd8\xff\xe0")
+    return placed
+
+
+@pytest.fixture(autouse=True)
+def one_card_pinned(monkeypatch):
+    """Every render in this suite runs as a pod that holds one card.
+
+    A render with no pin refuses, so the pin is stated once here; the tests
+    about the pin itself set their own or take it away.
+    """
+    monkeypatch.setenv(render_stage.DEVICE_PIN_ENV, "1")
+
+
+def test_the_fake_renderer_draws_a_panel_of_the_size_it_claims(tmp_path: Path):
+    rendered = FakeRenderer().render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert png_size(rendered.panel_path) == (rendered.width_px, rendered.height_px)
+    assert rendered.renderer == "fake"
+
+
+def test_the_real_renderer_runs_the_cli_with_the_named_weights(tmp_path: Path, monkeypatch):
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    settings = weights(tmp_path / "weights")
+
+    SdCliRenderer(CLI, settings).render(
+        CAPTION, seed=20260308, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    command = processes.calls[0]
+    assert "--diffusion-model" in command and settings.diffusion_model in command
+    assert settings.vae in command
+    assert settings.text_encoder in command
+    assert settings.tokenizer in command
+    # 20 steps at CFG 3.5, and no named sigma schedule: at 6 the weather gauge
+    # was unreadable, and the distilled schedule is what the CPU fallback used
+    # to be mistaken for.
+    assert "--sigmas" not in command
+    assert command[command.index("--steps") + 1] == str(render_stage.RENDER_STEPS)
+    assert command[command.index("--cfg-scale") + 1] == str(render_stage.CFG_SCALE)
+    assert command[command.index("--seed") + 1] == "20260308"
+
+
+def test_the_render_is_one_local_process_and_no_remote_shell(tmp_path: Path, monkeypatch):
+    """A pod has no host to SSH to and no key, and the card is already here.
+
+    The stage used to start `ssh` for the render and `scp` for the picture; one
+    process, named by the binary the caller was given, is the whole contract.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+
+    SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert processes.started == [CLI]
+    assert not [word for command in processes.calls for word in command if word in ("ssh", "scp")]
+
+
+def test_the_picture_lands_where_the_pipeline_said_it_would(tmp_path: Path, monkeypatch):
+    def draw(argv, *args, **kwargs):
+        command = list(argv)
+        Path(command[command.index("-o") + 1]).write_bytes(b"\x89PNG\r\n\x1a\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(render_stage.subprocess, "run", draw)
+    destination = tmp_path / "out" / "render-2026-03-08.png"
+
+    rendered = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=destination
+    )
+
+    assert rendered.panel_path == destination
+    assert destination.is_file()
+
+
+def test_the_reference_photos_travel_by_path_and_switch_on_index(tmp_path: Path, monkeypatch):
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    pictures = photos(tmp_path / "photos", "milo.jpg", "mochi.jpg")
+
+    SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=pictures, destination=tmp_path / "panel.png"
+    )
+
+    command = processes.calls[0]
+    assert command.count("-r") == 2
+    assert all(str(picture) in command for picture in pictures)
+    assert "--increase-ref-index" in command
+    assert "Picture" not in " ".join(command)
+
+
+def test_no_photos_means_no_reference_flags(tmp_path: Path, monkeypatch):
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+
+    SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert "-r" not in processes.calls[0]
+    assert "--increase-ref-index" not in processes.calls[0]
+
+
+def test_a_missing_reference_photo_refuses_rather_than_inventing_a_cat(tmp_path, monkeypatch):
+    """sd-cli renders an invented animal and exits 0 when a `-r` file is absent.
+
+    The panel then shows a cat that does not live here, and nothing downstream
+    can tell. Refusing is the only check that can see it.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    absent = tmp_path / "photos" / "mochi.jpg"
+
+    refusal = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[absent], destination=tmp_path / "panel.png"
+    )
+
+    assert isinstance(refusal, PipelineRefusal)
+    assert str(absent) in refusal.reason
+    # The directory it actually looked in, so the line points at the value the
+    # render was given rather than at a default this module no longer holds.
+    assert str(absent.parent) in refusal.reason
+    assert processes.started == []
+
+
+def test_a_directory_holding_no_weights_refuses_before_the_cli_is_spawned(tmp_path, monkeypatch):
+    """A volume that mounted empty is a directory that exists and holds nothing.
+
+    The path the render was aimed at is the one the storage declaration exported,
+    and a wrong one is indistinguishable from an unplaced set of weights until
+    something refuses. sd-cli would take the four paths, fail over them, and the
+    log would blame the model.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    empty = tmp_path / "h3image"
+    empty.mkdir()
+
+    refusal = SdCliRenderer(CLI, SdCliSettings(empty, report_address=REPORT_INBOX)).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert isinstance(refusal, PipelineRefusal)
+    assert str(empty) in refusal.reason
+    assert all(name in refusal.reason for name in render_stage.WEIGHT_FILE_NAMES)
+    assert processes.started == []
+    assert not (tmp_path / "panel.png").exists()
+
+
+def test_a_weight_the_volume_does_not_carry_is_refused_before_the_cli(tmp_path, monkeypatch):
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    settings = weights(tmp_path / "weights")
+    Path(settings.diffusion_model).unlink()
+
+    refusal = SdCliRenderer(CLI, settings).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert settings.diffusion_model in refusal.reason
+    assert str(settings.directory) in refusal.reason
+    assert processes.started == []
+
+
+def test_a_render_that_dies_is_a_refusal_naming_the_exit_and_the_cause(tmp_path: Path, monkeypatch):
+    processes = FakeProcesses(returncode=139, stderr="CUDA out of memory on device 1")
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+
+    refusal = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert refusal.stage == "render"
+    assert "exited 139" in refusal.reason
+    assert "out of memory" in refusal.reason
+
+
+def test_a_render_that_outlives_its_budget_is_a_refusal(tmp_path: Path, monkeypatch):
+    def hang(argv, *args, **kwargs):
+        raise subprocess.TimeoutExpired(list(argv), kwargs["timeout"])
+
+    monkeypatch.setattr(render_stage.subprocess, "run", hang)
+
+    refusal = SdCliRenderer(CLI, weights(tmp_path / "weights"), timeout_seconds=600.0).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert "exceeded 600s" in refusal.reason
+
+
+@pytest.mark.parametrize("binary", ["", "   "])
+def test_the_renderer_refuses_to_guess_where_the_cli_is(binary: str):
+    with pytest.raises(ValueError, match="diffusion CLI to run"):
+        SdCliRenderer(binary, SdCliSettings("weights", report_address=REPORT_INBOX))
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize(
+    "child_log",
+    [
+        "ggml_cuda_init: CUDA driver is a stub library\n",
+        "[W] auto-fit: no GPU devices; using the default backend\n",
+    ],
+    ids=["driver-stub", "auto-fit-no-gpu"],
+)
+def test_a_cpu_fallback_is_refused_rather_than_rendered(
+    tmp_path: Path, monkeypatch, child_log: str, stream: str
+):
+    """sd-cli exits 0 and writes a picture when CUDA is a stub library.
+
+    The only sign is a line in its log, and the picture it drew used a
+    different schedule on the wrong device at ten times the cost. One line per
+    case, and the lines are written here rather than read out of
+    `CPU_FALLBACK_MARKS`: a suite that built its cases from that tuple would
+    drop a case in silence the moment a mark was deleted from it, and a deleted
+    mark is the failure this test exists for. Each line runs on both streams
+    because ggml logs to stderr, and a renderer that read only stdout would have
+    called every one of these renders a success.
+    """
+    processes = FakeProcesses(**{stream: child_log})
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    (tmp_path / "panel.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "render"
+    assert "fell back to the CPU" in outcome.reason
+    assert render_stage.GPU_DRIVER_DIRECTORY in outcome.reason
+
+
+def test_a_zero_exit_that_wrote_no_picture_is_a_refusal(tmp_path: Path, monkeypatch):
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+
+    outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert "without writing" in outcome.reason
+
+
+@pytest.mark.parametrize("pin", [None, "", "   "], ids=["unset", "empty", "blank"])
+def test_no_card_pinned_refuses_before_the_model_is_loaded(tmp_path: Path, monkeypatch, pin):
+    """With no pin the child inherits the host's whole device set.
+
+    That is the collision the pin exists to prevent — a nightly job allocating
+    onto the card the owner is coding against — and it arrives by defaulting,
+    not by anyone choosing. Refusing is the only check that can see it: the
+    render would succeed and the panel would look the same.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    monkeypatch.delenv(render_stage.DEVICE_PIN_ENV, raising=False)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    if pin is not None:
+        monkeypatch.setenv(render_stage.DEVICE_PIN_ENV, pin)
+
+    outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "render"
+    assert "no card pinned" in outcome.reason
+    assert "NVIDIA_VISIBLE_DEVICES" in outcome.reason
+    assert "--render-gpu" in outcome.reason
+    assert processes.started == []
+    assert not (tmp_path / "panel.png").exists()
+
+
+@pytest.mark.parametrize("pin", ["1", "0", "2,3", "GPU-4f7a9c"])
+def test_the_pinned_card_reaches_the_cli_unchanged(tmp_path: Path, monkeypatch, pin: str):
+    """A pin of one card must not arrive at the CLI as a pin of two.
+
+    The value the pod was placed with is the whole answer: the renderer neither
+    widens it nor rewrites it into `CUDA_VISIBLE_DEVICES` of its own, because
+    inside a pinned container the runtime has already hidden the other cards.
+    A pin naming GPU0 is the pod's decision or the operator's; what the refusal
+    above refuses is a card nobody named.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    monkeypatch.setenv(render_stage.DEVICE_PIN_ENV, pin)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    environment = processes.environments[0]
+    assert environment[render_stage.DEVICE_PIN_ENV] == pin
+    assert "CUDA_VISIBLE_DEVICES" not in environment
+
+
+def test_the_cli_inherits_the_card_this_process_was_given(tmp_path: Path, monkeypatch):
+    """A pod is pinned by `NVIDIA_VISIBLE_DEVICES`; a card named here is a lie.
+
+    The driver directory is the one thing added to the environment, and only
+    when it exists: a GPU pod has libcuda on the default loader path and no
+    `/run/opengl-driver`.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", "1")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/somewhere/else")
+    monkeypatch.setattr(render_stage, "GPU_DRIVER_DIRECTORY", str(tmp_path))
+
+    SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    environment = processes.environments[0]
+    assert environment["NVIDIA_VISIBLE_DEVICES"] == "1"
+    assert "CUDA_VISIBLE_DEVICES" not in environment
+    assert environment["LD_LIBRARY_PATH"] == f"{tmp_path}{os.pathsep}/somewhere/else"
+
+
+def test_a_card_is_named_only_when_the_caller_asks_for_one(tmp_path: Path, monkeypatch):
+    """`--render-gpu` alone is a pin: it is how a host with no pod names a card.
+
+    The card then travels as `CUDA_VISIBLE_DEVICES`, the one the CLI reads, and
+    the pod's variable stays out of the environment because there is no pod.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    monkeypatch.delenv(render_stage.DEVICE_PIN_ENV, raising=False)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.setattr(render_stage, "GPU_DRIVER_DIRECTORY", str(tmp_path / "no-such-driver"))
+    settings = replace(weights(tmp_path / "weights"), gpu_device="1")
+
+    SdCliRenderer(CLI, settings).render(
+        CAPTION,
+        seed=1,
+        reference_photos=photos(tmp_path / "photos", "milo.jpg"),
+        destination=tmp_path / "panel.png",
+    )
+
+    environment = processes.environments[0]
+    assert environment["CUDA_VISIBLE_DEVICES"] == "1"
+    assert "LD_LIBRARY_PATH" not in environment
+
+
+def test_the_weights_are_the_named_files_under_the_directory_the_render_was_given(tmp_path: Path):
+    """The file names are the model's; the directory is the host's.
+
+    Moving the volume changes the directory and nothing else: the four names are
+    what the CLI is handed and what the placement step refuses to leave a gap in.
+    """
+    settings = SdCliSettings(tmp_path / "llama-models", report_address=REPORT_INBOX)
+
+    assert [Path(name).name for name in settings.files] == list(render_stage.WEIGHT_FILE_NAMES)
+    assert all(Path(name).is_relative_to(tmp_path / "llama-models") for name in settings.files)
+
+
+def test_settings_refuse_a_directory_nothing_named():
+    """An empty `FORECATS_MODEL_DIRECTORY` is an unset one, not a relative render."""
+    with pytest.raises(ValueError, match="weight files are read from"):
+        SdCliSettings("   ", report_address=REPORT_INBOX)
+
+
+def test_settings_refuse_a_licensed_model_with_nothing_to_report_it_to():
+    """The H3 weights are licensed to the owner, not owned, and the grant is the reason.
+
+    It permits the render only while a way to report a suspected violation of it
+    stays reachable from what is published, so a configuration naming the weights
+    and no address draws nothing — refused where the weights are named, which is
+    the one place a caller cannot forget it.
+    """
+    for blank in ("", "   "):
+        with pytest.raises(ValueError, match=REPORT_ADDRESS_ENV):
+            SdCliSettings("weights", report_address=blank)
+
+
+def test_the_timeout_covers_the_schedule_it_is_given():
+    """A timeout sized for another schedule blames the transport for arithmetic."""
+    sampling = render_stage.RENDER_STEPS * render_stage.SECONDS_PER_STEP
+
+    assert render_stage.RENDER_TIMEOUT_SECONDS > sampling
+    assert render_stage.RENDER_TIMEOUT_SECONDS < sampling * 2, "not a licence to hang forever"
