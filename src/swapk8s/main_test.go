@@ -669,12 +669,12 @@ func flockIsFree(t *testing.T, path string) bool {
 // pool the caller's own env carries must not survive into it: a pod rendered
 // with "0,1" takes both cards while claiming one.
 func TestPinChildEnvPinsTheChosenCardNotThePool(t *testing.T) {
-	got := pinChildEnv([]string{"PATH=/usr/bin", gpuEnv + "=0,1", jobCardEnv + "=stale"}, "1", "forecats-nightly")
+	got := pinChildEnv([]string{"PATH=/usr/bin", gpuEnv + "=0,1", jobNameEnv + "=stale"}, "1", "forecats-nightly")
 	if values := envValues(got, gpuEnv); len(values) != 1 || values[0] != "1" {
 		t.Errorf("%s = %v, want exactly the chosen card", gpuEnv, values)
 	}
-	if values := envValues(got, jobCardEnv); len(values) != 1 || values[0] != "forecats-nightly" {
-		t.Errorf("%s = %v, want the job name once", jobCardEnv, values)
+	if values := envValues(got, jobNameEnv); len(values) != 1 || values[0] != "forecats-nightly" {
+		t.Errorf("%s = %v, want the job name once", jobNameEnv, values)
 	}
 	if values := envValues(got, "PATH"); len(values) != 1 || values[0] != "/usr/bin" {
 		t.Errorf("the caller's environment did not survive the pin: %v", values)

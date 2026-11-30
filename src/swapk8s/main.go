@@ -104,11 +104,12 @@ const (
 	// every serve process in the pod sees the same file, and flock is the only
 	// coordination that survives a holder's death.
 	cardLockPath = "/tmp/swapk8s-cards.lock"
-	// jobCardEnv carries the chosen card to the command a claim runs, beside the
-	// pin itself. NVIDIA_VISIBLE_DEVICES is what the pod must end up carrying;
-	// this is for the caller that names the card somewhere the env is not - a Job
-	// template's own label, a log line, a file it renders.
-	jobCardEnv = "SWAPK8S_CARD"
+	// jobNameEnv carries the job name the claim was made under to the command a
+	// claim runs, beside the pin itself. NVIDIA_VISIBLE_DEVICES is what the pod
+	// must end up carrying; this names who holds the card, for the caller that
+	// records the holder somewhere the pin is not - a Job template's own label, a
+	// log line, a file it renders.
+	jobNameEnv = "SWAPK8S_JOB"
 )
 
 const (
@@ -1991,12 +1992,12 @@ func runClaimed(ctx context.Context, o *options, card string) error {
 func pinChildEnv(base []string, card, job string) []string {
 	out := make([]string, 0, len(base)+2)
 	for _, kv := range base {
-		if strings.HasPrefix(kv, gpuEnv+"=") || strings.HasPrefix(kv, jobCardEnv+"=") {
+		if strings.HasPrefix(kv, gpuEnv+"=") || strings.HasPrefix(kv, jobNameEnv+"=") {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return append(out, gpuEnv+"="+card, jobCardEnv+"="+job)
+	return append(out, gpuEnv+"="+card, jobNameEnv+"="+job)
 }
 
 // cmdReap runs at head-end startup and scales to zero every Deployment this

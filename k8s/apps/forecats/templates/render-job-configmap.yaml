@@ -3,9 +3,9 @@ The pod spec the claim turns into a Job, as text with one hole in it.
 
 This is a ConfigMap and not a Job because the card is not known when the chart is
 rendered: it is chosen at claim time, and the pod has to carry it in its spec.
-The claim substitutes ${NVIDIA_VISIBLE_DEVICES} — the shim exports the pin itself
-in its own variable, and exports SWAPK8S_CARD beside it as the job name for the
-shim's own attribution — and pipes the result to the API.
+The claim substitutes ${NVIDIA_VISIBLE_DEVICES} — the shim exports the pin under
+that same name, the one the nvidia runtime class reads — and pipes the result to
+the API.
 
 Two consequences of that, both deliberate:
 
@@ -36,9 +36,14 @@ metadata:
     {{- include "forecats.labels" . | nindent 4 }}
     app.kubernetes.io/component: nightly
 data:
-  # The one file the claim substitutes. Nothing in it may contain a `$` other
-  # than the card placeholder: envsubst runs without a shell-format argument, and
-  # -no-unset turns any other `$name` into a refusal rather than an empty string.
+  # The one file the claim substitutes. `pkgs.envsubst` is a8m/envsubst, which has
+  # no shell-format argument: the CARD_PATTERN the claim passes is taken for an
+  # input file name and ignored, so every `$name` in this document is filled from
+  # the claimer pod's own environment, and -no-unset -no-empty turn a name that
+  # environment lacks into a failed claim rather than an empty field. The
+  # placeholders below are therefore only the names the claimer carries — the card
+  # and the day it exports, plus the Secret it mounts with envFrom, which is the
+  # Secret the render pod reads here.
   render-job.yaml: |
     apiVersion: batch/v1
     kind: Job
@@ -104,13 +109,10 @@ data:
               env:
                 # The card the claim chose, in the pin the nvidia runtime class
                 # reads when the container is created — which is the whole reason
-                # the pod is created after the claim rather than before it. The
-                # shim exports it under its own name because that is the name the
-                # pin already travels under; SWAPK8S_CARD beside it is the job
-                # name the shim attributes the card to, not the card.
+                # the pod is created after the claim rather than before it. The job
+                # name the shim exports beside the pin (SWAPK8S_JOB) says who holds
+                # a card, not which card, and nothing in this spec reads that.
                 - name: NVIDIA_VISIBLE_DEVICES
-                  value: "${NVIDIA_VISIBLE_DEVICES}"
-                - name: SWAPK8S_CARD
                   value: "${NVIDIA_VISIBLE_DEVICES}"
                 # The day this run renders, exported by the run script beside the
                 # card — today for a nightly, an earlier date for a backfill. The

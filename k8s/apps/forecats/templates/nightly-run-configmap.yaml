@@ -77,27 +77,29 @@ data:
       exit 1
     fi
 
-    # The substitution names one variable on purpose. The manifest it reads also
-    # carries `$FORECATS_PLACE_LATITUDE` and friends, which are for the render pod's
-    # own shell to expand at run time; a bare `envsubst` would substitute them here,
-    # from an environment that is not the render pod's. `-no-unset -no-empty` is the
-    # pair the activation script uses for the Secret document: a placeholder with no
-    # value behind it is an error, not an empty pin, and an empty pin is a render pod
-    # with no card that says nothing.
+    # The substitution is not restricted to the names CARD_PATTERN lists:
+    # `pkgs.envsubst` is a8m/envsubst, whose only operand is an input file, so
+    # every `$name` in the manifest it reads is filled from this pod's environment
+    # — which is why the Secret this pod mounts with envFrom is the Secret the
+    # render pod reads, and `$FORECATS_PLACE_LATITUDE` and friends arrive as the
+    # values the render's own shell would have expanded. `-no-unset -no-empty` is
+    # the pair the activation script uses for the Secret document: a placeholder
+    # with no value behind it is an error, not an empty pin, and an empty pin is a
+    # render pod with no card that says nothing.
     #
     # CARD_PATTERN is passed through the environment rather than written in place
     # because the command below is already inside the single quotes of the shell the
-    # shim runs, and the pattern has to arrive at envsubst as literal text. The card
+    # shim runs, and the names have to arrive at envsubst as literal text. The card
     # the shim exports is `NVIDIA_VISIBLE_DEVICES` — the pin, the same variable the
-    # runtime class reads — and `SWAPK8S_CARD` beside it carries the job name for
-    # the shim's own attribution, which the pod spec also wants. RENDER_REF is
-    # exported for the same reason: the file the created Job's name lands in is
+    # runtime class reads, and the only one of the shim's env this manifest has a
+    # placeholder for; `SWAPK8S_JOB` beside it names who holds the card. RENDER_REF
+    # is exported for the same reason: the file the created Job's name lands in is
     # read by this script, outside those quotes.
     # FORECATS_FOR_DAY is always exported (the date fallback above guarantees a
     # non-empty value), so the substitution always has something to say and the
     # -no-empty refusal below cannot fire on it: a nightly and a backfill are
     # one code path, differing only in what the day is.
-    export CARD_PATTERN='$NVIDIA_VISIBLE_DEVICES $SWAPK8S_CARD $FORECATS_FOR_DAY'
+    export CARD_PATTERN='$NVIDIA_VISIBLE_DEVICES $FORECATS_FOR_DAY'
     export RENDER_REF="$render_ref"
 
     attempt=0
