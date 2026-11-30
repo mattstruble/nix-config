@@ -52,7 +52,7 @@ prefix match, and the alerts template asserts its own regex against names of bot
 shapes rather than trusting it to have been written correctly.
 */ -}}
 {{- define "forecats.nightlyName" -}}
-{{- required "nightly.name: the CronJob's name, which kube_cronjob_status_last_successful_time carries as cronjob_name and which the Jobs that carry kube_job_status_failed are named from" .Values.nightly.name -}}
+{{- required "nightly.name: the CronJob's name, which kube_cronjob_status_last_successful_time carries as cronjob and which the Jobs that carry kube_job_status_failed are named from" .Values.nightly.name -}}
 {{- end -}}
 
 {{- define "forecats.renderJobGenerateName" -}}

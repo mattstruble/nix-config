@@ -48,14 +48,35 @@ host today, which is the whole reason the scheme below is http.
 */ -}}
 {{- $freshnessUrl := printf "http://%s/freshness.json" (required "ingress.host" .Values.ingress.host) -}}
 {{- /*
-The series the staleness annotation asks for the day from, spelled out here
-rather than built from $labels at alert time: an annotation sees the labels of
-the series the alert fired on and not the labels the rule adds, and the
-expression below aggregates every label away so that `or vector(0)` can match
-it. Built from the same two values the expression selects on, so the two
-cannot disagree.
+The two kube-state-metrics series the staleness expression falls back through,
+spelled out here rather than built from $labels at alert time: an annotation
+sees the labels of the series the alert fired on and not the labels the rule
+adds, and the expression below aggregates every label away so that
+`or vector(0)` can match it. The annotation's query is the first of them with
+its quotes escaped for the Prometheus template it is embedded in, so the
+expression and the annotation select on one string and cannot disagree.
 */ -}}
-{{- $lastSuccessQuery := printf "kube_cronjob_status_last_successful_time{namespace=\\\"%s\\\",cronjob_name=\\\"%s\\\"}" $ns $cronjob -}}
+{{- $lastSuccessSelector := printf "kube_cronjob_status_last_successful_time{namespace=\"%s\",cronjob=\"%s\"}" $ns $cronjob -}}
+{{- $createdSelector := printf "kube_cronjob_created{namespace=\"%s\",cronjob=\"%s\"}" $ns $cronjob -}}
+{{- $lastSuccessQuery := replace "\"" "\\\"" $lastSuccessSelector -}}
+{{- /*
+kube-state-metrics v2 renamed the CronJob metric's identifying label from
+`cronjob_name` to `cronjob`, and the stack pins KSM 8.6.0. A selector still
+written with the v1 name matches no series, so both `or` fallbacks lose and
+`vector(0)` wins: `time() - 0` crosses the threshold about 30h after install
+and ForecatsPanelNotDrawn fires at critical permanently while the nightly is
+healthy. Every label matcher of every kube_cronjob_* selector this chart emits
+is asserted to be one the pinned collector actually puts on the series.
+*/ -}}
+{{- $cronjobMetricLabels := list "cronjob" "job_name" "namespace" -}}
+{{- range $selector := regexFindAll "kube_cronjob_[a-z_]+\\{[^}]*\\}" (printf "%s\n%s\n%s" $lastSuccessSelector $lastSuccessQuery $createdSelector) -1 -}}
+{{- range $matcher := regexFindAll "[a-zA-Z_][a-zA-Z0-9_]*=" $selector -1 -}}
+{{- $label := trimSuffix "=" $matcher -}}
+{{- if not (has $label $cronjobMetricLabels) -}}
+{{- fail (printf "the kube_cronjob_* selector %q matches on %q. kube-state-metrics v2 carries the CronJob's name under `cronjob` — `cronjob_name` was the v1 name and selects nothing — so a selector labelled otherwise leaves the staleness expression falling through to `vector(0)`, which pages critical forever on a healthy nightly." $selector $label) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- /*
 Prometheus anchors every `=~`, so the alternation carries its own `.*`, and each
 prefix is quoted because a name is a name and not a pattern.
@@ -178,8 +199,8 @@ spec:
             (
               time()
               - (
-                  max(kube_cronjob_status_last_successful_time{namespace="{{ $ns }}",cronjob_name="{{ $cronjob }}"})
-                  or max(kube_cronjob_created{namespace="{{ $ns }}",cronjob_name="{{ $cronjob }}"})
+                  max({{ $lastSuccessSelector }})
+                  or max({{ $createdSelector }})
                   or vector(0)
                 )
             ) > {{ mul $staleAfterHours 3600 }}
