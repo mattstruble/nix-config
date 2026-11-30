@@ -1,8 +1,11 @@
 {{- /*
-Not pruned: rbac.authorization.k8s.io Role/RoleBinding and core ServiceAccount
-are not in PRUNE_ALLOWLIST in nix/services/k3s.nix, the same as the head-end's
-RBAC in the ai chart. Taking this Role out of the chart leaves it in the cluster
-until something removes it by hand.
+Pruned, except the ServiceAccount. rbac.authorization.k8s.io/v1 Role and
+RoleBinding are in PRUNE_ALLOWLIST in nix/services/k3s.nix and this pass stamps
+them mjolnir/prune-group=forecats, so taking this Role out of the chart takes it
+out of the cluster on the next activation. core/v1/ServiceAccount is not in the
+allowlist: the service account itself stays until something removes it by hand.
+A skipped pass (FORECATS_DEPLOY=0) runs no apply and so no prune, and then even
+the Role and RoleBinding keep the state the cluster already holds.
 
 The rules list below is the whole of what this Role grants, so it is the one place
 a removal has to be argued in. What the shim really calls is Go, in another
