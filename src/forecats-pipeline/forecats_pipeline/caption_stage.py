@@ -402,8 +402,6 @@ def draft_caption(
         high=f"{weather.temperature_high_c:g}",
         low=f"{weather.temperature_low_c:g}",
         occasion=_occasion(context.occasions),
-        activity=scene.activity,
-        foreground=scene.foreground,
         background=scene.background,
         style=style,
     )
@@ -551,6 +549,12 @@ def _plays_for(summary: str, season: str) -> tuple[str, ...]:
 
 
 def _pick(options, for_day: date):
+    # Ordinals and not `day_seed`, which is not contiguous: it jumps 70 at a
+    # month boundary and 72 over a leap February, so a two-play list repeats the
+    # same play on the two days either side of every 31-day month, and a
+    # four-play list repeats at every leap year. The style rotation is keyed to
+    # the seed because a provenance file names the style a day drew in; a play is
+    # recorded nowhere, and only has to keep moving.
     return options[for_day.toordinal() % len(options)]
 
 

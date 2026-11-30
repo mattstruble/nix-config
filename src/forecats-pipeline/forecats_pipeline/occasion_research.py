@@ -46,6 +46,16 @@ RESEARCH_INSTRUCTIONS = (
 )
 
 
+# Both bounds exist because both values leave this file: a calendar title is
+# written by anyone with a slot on the shared calendar and goes into the prompt
+# as the question, and the answer is published in the panel's own prompt artefact.
+# The description's bound is the contract's — four to six concrete noun phrases,
+# so six generous phrases and their commas — and the title's is one event's name.
+# A value that reaches either bound was not what this stage asked for.
+MAX_TITLE_CHARS = 120
+MAX_DESCRIBED_CHARS = 320
+
+
 class OccasionResearcher:
     """Fills in `described_as` by asking a local model what an occasion looks like.
 
@@ -93,6 +103,10 @@ class OccasionResearcher:
 
     @staticmethod
     def _fill(occasion: Occasion, described: str) -> Occasion:
+        # The bound is applied here rather than where the answer arrives,
+        # because this is the one place `described_as` is set: a cached answer
+        # read off disk is published by the same line as one just generated.
+        described = _clamp(described, MAX_DESCRIBED_CHARS)
         return replace(occasion, described_as=described) if described else occasion
 
     def _remember(self, key: str, described: str) -> None:
@@ -106,11 +120,12 @@ class OccasionResearcher:
             pass  # an unwritable cache costs a re-ask, nothing more
 
     def _ask(self, occasion: Occasion, for_day: date) -> str:
+        asked_about = _clamp(occasion.title, MAX_TITLE_CHARS)
         body = {
             "model": self._model,
             "messages": [
                 {"role": "system", "content": RESEARCH_INSTRUCTIONS},
-                {"role": "user", "content": f"{for_day.isoformat()}: {occasion.title}"},
+                {"role": "user", "content": f"{for_day.isoformat()}: {asked_about}"},
             ],
             "max_tokens": 120,
             "temperature": 0.4,
@@ -133,11 +148,30 @@ class OccasionResearcher:
 
 
 def _usable(answer: str) -> str:
-    """The answer, if it is a description; empty if it is a refusal or noise."""
-    text = " ".join(answer.split()).strip().strip(".")
+    """The answer, if it is a description; empty if it is a refusal or noise.
+
+    Control characters become spaces before the whitespace collapses, so one
+    between two words does not weld them into one: this text is published in the
+    prompt artefact beside the panel, and an escape sequence in a published string
+    is a control character in whatever renders it.
+    """
+    readable = "".join(character if character.isprintable() else " " for character in answer)
+    text = " ".join(readable.split()).strip().strip(".").strip()
     if not text or text.upper().startswith("UNKNOWN"):
         return ""
     return text
+
+
+def _clamp(text: str, limit: int) -> str:
+    """The text, no longer than `limit` characters, without a dangling separator.
+
+    Both bounds sit above anything the four-to-six-phrase contract asks for, so a
+    text that reaches the cut was never an answer to the question; keeping its
+    head is a plainer outcome than discarding the whole of it.
+    """
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip(" ,;.")
 
 
 def _read_cache(path: Path) -> dict[str, str]:

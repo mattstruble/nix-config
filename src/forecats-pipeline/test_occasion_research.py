@@ -3,7 +3,12 @@
 import json
 
 from forecats_pipeline.contracts import Occasion
-from forecats_pipeline.occasion_research import OccasionResearcher, _usable
+from forecats_pipeline.occasion_research import (
+    MAX_DESCRIBED_CHARS,
+    MAX_TITLE_CHARS,
+    OccasionResearcher,
+    _usable,
+)
 from datetime import date
 
 DIWALI = Occasion("Diwali/Deepavali", all_day=True)
@@ -98,6 +103,53 @@ def test_usable_strips_the_trailing_period_a_model_always_adds():
     assert _usable("Unknown.") == ""
 
 
+def test_a_control_character_does_not_reach_the_published_description(monkeypatch):
+    """The answer is published beside the panel; an escape sequence is not text.
+
+    A control character becomes a space rather than nothing, so the two words it
+    sits between are still two words, and what followed the escape — `[2J` here —
+    is left behind as the inert text it always was.
+    """
+    described = research(monkeypatch, "oil\x00lamps,\x1b[2J marigold\x0bgarlands")
+
+    assert described.described_as == "oil lamps, [2J marigold garlands"
+
+
+def test_a_title_longer_than_an_event_name_is_not_asked_about_whole(monkeypatch):
+    """Anyone with a slot on the shared calendar writes the question this asks.
+
+    The title is the only noun the model is given, and the whole of what a
+    stranger can put into a prompt this stage will never get to read back.
+    """
+    gateway = Gateway("diyas")
+    monkeypatch.setattr("urllib.request.urlopen", gateway)
+    title = "Community street party planning meeting " + "with the neighbours " * 20 + "TAIL"
+
+    OccasionResearcher(api_key=FAKE_KEY).research(Occasion(title, all_day=True), date(2026, 11, 8))
+
+    asked = gateway.bodies[0]["messages"][-1]["content"]
+    assert asked.startswith("2026-11-08: Community street party")
+    assert len(asked) <= len("2026-11-08: ") + MAX_TITLE_CHARS
+    assert "TAIL" not in asked
+
+
+def test_an_answer_longer_than_the_contract_is_not_published_whole(monkeypatch):
+    """Four to six noun phrases is the contract; a paragraph is somebody else.
+
+    `described_as` is published in the prompt artefact beside the panel, so its
+    length is a promise made to a viewer and not only a prompt budget.
+    """
+    described = research(
+        monkeypatch,
+        "oil lamps set in windows, " + "marigold garlands across the doorframe, " * 40 + "TAIL",
+    )
+
+    assert described.described_as is not None
+    assert len(described.described_as) <= MAX_DESCRIBED_CHARS
+    assert described.described_as.startswith("oil lamps set in windows")
+    assert "TAIL" not in described.described_as
+
+
 class CountingGateway(Gateway):
     """Answers, and keeps a tally: not calling the model is the behaviour here."""
 
@@ -150,3 +202,28 @@ def test_a_dead_endpoint_is_not_remembered_as_an_answer(tmp_path, monkeypatch):
     recovered = cached_against(tmp_path, CountingGateway("oil lamps"), monkeypatch)
 
     assert recovered.described_as == "oil lamps"
+
+
+def test_a_cached_answer_is_cut_to_the_same_length_as_a_fresh_one(tmp_path, monkeypatch):
+    """The bound sits where the value is set, so a cache file cannot pass it.
+
+    The cache is a file on disk and outlives the version that wrote it; a bound
+    applied only to a reply as it arrives would publish an old entry whole.
+    """
+    (tmp_path / "cache.json").write_text(
+        json.dumps(
+            {
+                "2026-11-08|Diwali/Deepavali": "oil lamps, "
+                + "marigold garlands across the doorframe, " * 40
+                + "TAIL"
+            }
+        ),
+        encoding="utf-8",
+    )
+    gateway = CountingGateway("never asked")
+
+    described = cached_against(tmp_path, gateway, monkeypatch)
+
+    assert gateway.calls == 0, "the cached answer is the answer"
+    assert len(described.described_as) <= MAX_DESCRIBED_CHARS
+    assert "TAIL" not in described.described_as

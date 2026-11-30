@@ -4,7 +4,7 @@ Public interface, one callable per stage boundary so an n8n node can wrap each
 one without reaching inside:
 
   build_day_context(day, location, ...)  -> DayContext | PipelineRefusal
-  draft_caption(context, pets)           -> Caption
+  draft_caption(context, household, scene) -> Caption
   renderer.render(caption, ...)          -> Rendered | PipelineRefusal
   overlay_forecast(panel, weather, ...)  -> bytes
   publish_panel(...)                     -> Published
@@ -12,9 +12,12 @@ one without reaching inside:
 `run_nightly` is the one entry point that chains them, and it is idempotent per
 date: the second run for a date finds the panel and skips.
 
-Nothing here talks to a model or a GPU, and no stage performs a network call at
-import time. The caption stage is a deterministic stub; the renderer behind the
-`Renderer` protocol has a fake, so the whole chain runs with no GPU.
+Nothing here reaches a model or a GPU on its own, and no stage performs a
+network call at import time. The caption stage makes no model call: it renders
+the prompt from the scene it is handed, and the two stages that do ask a model —
+the occasion researcher and the activity inventor — are optional collaborators
+that `run_nightly` goes without. The renderer behind the `Renderer` protocol has
+a fake, so the whole chain runs with no GPU.
 """
 
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider

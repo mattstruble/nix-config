@@ -36,7 +36,14 @@ from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
 from forecats_pipeline.contracts import PipelineRefusal
 from forecats_pipeline.day_context_stage import PayloadLog, RecordingFetcher
 from forecats_pipeline.contracts import Published
-from forecats_pipeline.pipeline import CALENDAR_FEEDS_ENV, FOR_DAY_ENV, Skipped, main, run_nightly
+from forecats_pipeline.pipeline import (
+    CALENDAR_FEEDS_ENV,
+    FOR_DAY_ENV,
+    PANEL_FONT_ENV,
+    Skipped,
+    main,
+    run_nightly,
+)
 from forecats_pipeline.publish_stage import (
     FRESHNESS_NAME,
     GALLERY_NAME,
@@ -410,6 +417,36 @@ def test_a_malformed_pair_after_a_good_one_is_named_by_its_position(tmp_path, mo
     assert "pair 2" in printed
     assert FEED_TOKEN not in printed
     assert DAY_ICS.as_uri() not in printed
+
+
+def test_the_forecast_plate_names_the_font_variable(tmp_path, monkeypatch, capsys):
+    """`KeyError: 'FORECATS_PANEL_FONT'` names a Python detail, not the fix.
+
+    The plate is asked for by a flag and the font is a store path nix resolves:
+    whoever hits this ran the module by hand, and the line they need names which
+    of the two they left out.
+    """
+    monkeypatch.setenv(CALENDAR_FEEDS_ENV, f"home={DAY_ICS.as_uri()}")
+    monkeypatch.setenv(REPORT_ADDRESS_ENV, REPORT_INBOX)
+    monkeypatch.delenv(PANEL_FONT_ENV, raising=False)
+
+    exit_code = main(
+        nightly_argv(tmp_path / "panels")
+        + [
+            "--household-file",
+            str(household_file(tmp_path)),
+            "--weather",
+            "rain",
+            "--draw-forecast-plate",
+        ]
+    )
+
+    printed = capsys.readouterr().out
+    assert exit_code == 1
+    assert "refused at config: no forecast plate" in printed
+    assert f"--draw-forecast-plate is given and {PANEL_FONT_ENV} is not set" in printed
+    assert "KeyError" not in printed
+    assert "unhandled" not in printed
 
 
 def test_a_day_that_is_not_a_date_names_the_flag_instead_of_the_failure(tmp_path, capsys):

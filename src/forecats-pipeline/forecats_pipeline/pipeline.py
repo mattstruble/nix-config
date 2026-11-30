@@ -236,20 +236,6 @@ def run_nightly(
     )
 
 
-def parse_pets(specimens: Sequence[str]) -> tuple[Pet, ...]:
-    """`name|kind|description|photo` into pets, in the order the panel numbers them."""
-    pets = []
-    for specimen in specimens:
-        fields = specimen.split("|")
-        if len(fields) != 4:
-            raise ValueError(
-                f"a pet is name|kind|description|photo, got {specimen!r} with {len(fields)} parts"
-            )
-        name, kind, description, photo = fields
-        pets.append(Pet(name, kind, description, Path(photo)))
-    return tuple(pets)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     output_dir = Path(args.output_dir)
@@ -311,7 +297,7 @@ def _nightly(args: argparse.Namespace, output_dir: Path) -> int:
     # The font env says where a font is; only the flag says to use it. The
     # devShell exports the font unconditionally, so keying the plate off the
     # environment would re-hang the pasted-on box the owner rejected.
-    font = Path(os.environ[PANEL_FONT_ENV]) if args.draw_forecast_plate else None
+    font = _overlay_font(args)
     try:
         household = load_household(Path(args.household_file))
     except (OSError, ValueError, KeyError) as problem:
@@ -377,6 +363,27 @@ def _report_address() -> str:
             "reachable from the panel, and no panel is published until one is named"
         )
     return address
+
+
+def _overlay_font(args: argparse.Namespace) -> Path | None:
+    """The font the forecast box is drawn in, or None when the plate is off.
+
+    Raises:
+        ConfigurationError: when the flag asks for the plate and the variable is
+            unset. A bare `KeyError` is the one refusal in this file the operator
+            is left to decode, and the fix — the nix option that resolves the
+            font into a store path and exports it — is not in a traceback.
+    """
+    if not args.draw_forecast_plate:
+        return None
+    font = os.environ.get(PANEL_FONT_ENV, "").strip()
+    if not font:
+        raise ConfigurationError(
+            f"no forecast plate: --draw-forecast-plate is given and {PANEL_FONT_ENV} is not "
+            "set; the package wrapper exports the font the nix module resolves, so run "
+            "through forecats-pipeline or export the store path the plate is drawn in"
+        )
+    return Path(font)
 
 
 def _model_endpoint() -> tuple[str, str | None] | None:
