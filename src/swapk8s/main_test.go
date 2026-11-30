@@ -1307,7 +1307,6 @@ func TestClaimReleasesTheCardWhenNoPodAppearedWithinTheBudget(t *testing.T) {
 	}
 }
 
-
 // ---- taking a card from the model that holds it ----------------------------
 
 // costTable is the spec dir planEvict reads: `measured` is what each model stated
@@ -1622,7 +1621,7 @@ func TestEvictTakesTheCheapestCardAndWritesOnlyTheDelete(t *testing.T) {
 		scans:     []string{pods(loaded("gemma-4-26b-a4b", "0"), loaded("swift-qwen3-8-27b", "1"))},
 		remaining: []int{1, 0},
 		deploymentLabels: map[string]string{
-			"gemma-4-26b-a4b":    `{"ai.mestruble.dev/reclaim-cost-seconds":"110"}`,
+			"gemma-4-26b-a4b":   `{"ai.mestruble.dev/reclaim-cost-seconds":"110"}`,
 			"swift-qwen3-8-27b": `{"ai.mestruble.dev/reclaim-cost-seconds":"270"}`,
 		},
 	}
@@ -1699,7 +1698,7 @@ func TestEvictStillTakesACardBesideACorruptCostLabel(t *testing.T) {
 		remaining: []int{1, 0},
 		deploymentLabels: map[string]string{
 			// A figure that is not a number: unmeasured, taken last, not refused.
-			"gemma-4-26b-a4b":    `{"ai.mestruble.dev/reclaim-cost-seconds":"soon"}`,
+			"gemma-4-26b-a4b":   `{"ai.mestruble.dev/reclaim-cost-seconds":"soon"}`,
 			"qwen3-6-35b-iq4xs": `{"ai.mestruble.dev/reclaim-cost-seconds":"230"}`,
 		},
 	}

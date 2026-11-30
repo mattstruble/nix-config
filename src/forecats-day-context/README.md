@@ -21,17 +21,7 @@ it.
 nix build .#day-context-env --print-out-paths
 ```
 
-Check: a store path ending `python3-3.14.7-env`. Until `nix/forecats-day-context.nix`
-is tracked, flakes cannot see it and the same environment builds from the
-expression directly:
-
-```sh
-nix build --impure --no-link --print-out-paths --expr '
-  let f = builtins.getFlake "/Users/mestruble/Software/nix-config";
-      pkgs = f.inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
-      module = import ./nix/forecats-day-context.nix {};
-  in (module.perSystem { inherit pkgs; }).packages.day-context-env'
-```
+Check: a store path ending `python3-3.14.7-env`.
 
 Then run both gates with that interpreter, never with `python3` from `PATH`:
 
@@ -41,7 +31,7 @@ GATE=$(nix build .#day-context-env --print-out-paths --no-link)/bin/python
 "$GATE" -m pytest src/forecats-day-context -q
 ```
 
-Check: `100 passed`. Any `skipped` in that output is a failure of the
+Check: `120 passed`. Any `skipped` in that output is a failure of the
 environment, not of the code — read which file skipped before moving on.
 
 ```sh

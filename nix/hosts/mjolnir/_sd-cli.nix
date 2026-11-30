@@ -21,6 +21,10 @@
 # nightly PNG never makes; the server example needs the webui submodule, so it
 # is off — the only consumer is sd-cli.
 let
+  # The commit sd-cli is built from, named once so the fetch and the version
+  # derived from it cannot disagree about which commit this is.
+  rev = "532d2c15c430a785a712b2d94281f04e733008a4"; # pragma: allowlist secret (git commit id, not a secret)
+
   # The ggml submodule sd.cpp pins: leejet/ggml at the commit recorded in the
   # validated checkout. add_subdirectory(ggml) needs it as a plain source dir,
   # so the fetch is placed over the empty submodule directory in postUnpack.
@@ -44,12 +48,12 @@ let
 in
 cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   pname = "sd-cli";
-  version = "532d2c1";
+  version = builtins.substring 0 7 rev;
 
   src = fetchFromGitHub {
     owner = "leejet";
     repo = "stable-diffusion.cpp";
-    rev = "532d2c15c430a785a712b2d94281f04e733008a4"; # pragma: allowlist secret (git commit id, not a secret)
+    inherit rev;
     hash = "sha256-rNgLrALVsBVx8S1MX1GiWyfW446OpLYPUwVRbn7d6gY="; # pragma: allowlist secret
   };
 
