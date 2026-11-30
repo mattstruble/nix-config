@@ -24,7 +24,7 @@ from day_context import (
     Location,
     ProviderFailure,
 )
-from day_context.http_transport import TransportError
+from day_context.http_transport import TransportError, UrllibFetcher
 from day_context.schedule import CalendarDay
 
 FEED_URL = "https://example.invalid/private-calendar.ics"
@@ -49,6 +49,15 @@ HEALTHY_ICS = (
     "SUMMARY:Dentist\r\nEND:VEVENT\r\n"
     "END:VCALENDAR\r\n"
 )
+
+# A feed published in latin-1: the `é` is one byte above what utf-8 allows, and
+# the decode happens in the fetcher, below the only exception the provider
+# catches on the way in.
+LATIN_1_ICS = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\n"
+    "BEGIN:VEVENT\r\nUID:cafe\r\nDTSTART:20260308T090000\r\nSUMMARY:Café\r\nEND:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+).encode("latin-1")
 
 
 class TwoFeeds:
@@ -253,3 +262,17 @@ def test_a_feed_that_cannot_be_decoded_leaves_the_feed_beside_it_answering(new_y
 
     assert outcome.kind is FailureKind.MALFORMED
     assert [event.summary for event in answer.value.events] == ["Dentist"]
+
+
+def test_a_feed_that_is_not_utf8_text_fails_rather_than_raising(tmp_path, new_york):
+    """The bytes are decoded by the fetcher the pipeline ships with, so a feed in
+    someone else's encoding is this feed's failure and not a `UnicodeDecodeError`
+    through every feed of the nightly."""
+    feed = tmp_path / "latin-1.ics"
+    feed.write_bytes(LATIN_1_ICS)
+
+    provider = IcsCalendarProvider(UrllibFetcher(), feed.as_uri())
+    outcome = provider.fetch_schedule(new_york, TRANSITION_DAY)
+
+    assert isinstance(outcome, ProviderFailure)
+    assert outcome.kind is FailureKind.MALFORMED

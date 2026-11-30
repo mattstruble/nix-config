@@ -11,6 +11,11 @@ forgets them during the next refactor:
 * a failure message names the host and never the path or query, which is where
   a feed URL carries its read token (`/public-calendars/<token>`, `?key=<token>`)
   and where a message travels — the provenance sidecar and the nightly log;
+* what the client said about an address is treated as if it quoted that address,
+  because `urllib` does: a port it cannot parse becomes
+  `nonnumeric port: '<token>@host'`. Every reason is therefore scrubbed of the
+  address's own components, and an address holding a control character is
+  refused here rather than by `urllib`, whose refusal quotes the path;
 * an address is fetched over https, so a token never crosses a network that
   someone else can read; a `file:` address is the one exception, because it is
   how a fixture reaches the code a live feed goes through and it has no host to
@@ -40,6 +45,7 @@ __all__ = [
     "MalformedPayload",
     "TransportError",
     "UnsupportedScheme",
+    "UnusableAddress",
     "UrllibFetcher",
     "as_failure",
     "as_malformed_failure",
@@ -68,6 +74,30 @@ def _host_of(url: str) -> str:
     return urlsplit(url).hostname or "the configured address"
 
 
+def _scrub(url: str, text: str) -> str:
+    """Replace every component of `url` that `text` may be quoting.
+
+    A client's own error text is the one reason this module does not write, and
+    `urllib` writes the address into it: `nonnumeric port: '<token>@host'`,
+    `URL can't contain control characters. '<path>'`. Components are replaced
+    longest first so that `netloc` goes before the `username` and `password`
+    that are substrings of it; a component shorter than two characters cannot
+    carry a token and `/` is in every message, so those are left alone.
+    """
+    parts = urlsplit(url)
+    components = {
+        parts.netloc,
+        parts.path,
+        parts.query,
+        parts.fragment,
+        parts.username or "",
+        parts.password or "",
+    }
+    for component in sorted((c for c in components if len(c) > 1), key=len, reverse=True):
+        text = text.replace(component, "<redacted>")
+    return text
+
+
 def _origin(url: str) -> tuple[str, str | None, int | None]:
     """What two addresses share for a redirect to stay on the same service.
 
@@ -87,8 +117,16 @@ class HttpError(Exception):
     """Base for anything that went wrong between us and a provider.
 
     Subclasses keep the full `url` on the instance for the caller that has to
-    ask again, and keep it out of the message, which is what gets logged.
+    ask again, and keep it out of the message, which is what gets logged. This
+    is the one place a reason becomes a message, so it is the one place a reason
+    is scrubbed: a subclass cannot forget to be redacted.
     """
+
+    def __init__(self, url: str, reason: str) -> None:
+        scrubbed = _scrub(url, reason)
+        super().__init__(f"{_host_of(url)}: {scrubbed}")
+        self.url = url
+        self.reason = scrubbed
 
 
 class TransportError(HttpError):
@@ -99,19 +137,12 @@ class TransportError(HttpError):
     """
 
     def __init__(self, url: str, reason: str, status: int | None = None) -> None:
-        super().__init__(f"{_host_of(url)}: {reason}")
-        self.url = url
-        self.reason = reason
+        super().__init__(url, reason)
         self.status = status
 
 
 class MalformedPayload(HttpError):
     """Something answered, but not in the shape the provider expects."""
-
-    def __init__(self, url: str, reason: str) -> None:
-        super().__init__(f"{_host_of(url)}: {reason}")
-        self.url = url
-        self.reason = reason
 
 
 class UnsupportedScheme(HttpError):
@@ -123,10 +154,20 @@ class UnsupportedScheme(HttpError):
 
     def __init__(self, url: str, scheme: str) -> None:
         named = scheme or "scheme-less"
-        super().__init__(f"{_host_of(url)}: refused a {named} address")
-        self.url = url
+        super().__init__(url, f"refused a {named} address")
         self.scheme = scheme
         self.reason = f"a {named} address is never fetched, because the address is a credential"
+
+
+class UnusableAddress(HttpError):
+    """The configured address cannot be turned into a request at all.
+
+    `urllib` refuses a control character only once the request line exists, and
+    says so by quoting the address back — the one way a failure gets to repeat
+    the token a feed path carries. Refusing it here keeps the address out of the
+    message. Like a refused scheme this is the configuration talking and not the
+    network, so it is neither an outage nor worth retrying.
+    """
 
 
 class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
@@ -151,7 +192,7 @@ def as_failure(source: str, error: HttpError) -> ProviderFailure:
     A 401 is not worth retrying and a refused connection is; the distinction
     is only recoverable if it survives the trip into the returned value.
     """
-    if isinstance(error, UnsupportedScheme):
+    if isinstance(error, (UnsupportedScheme, UnusableAddress)):
         return ProviderFailure(source, FailureKind.UNSUPPORTED, error.reason)
     if isinstance(error, MalformedPayload):
         return ProviderFailure(source, FailureKind.MALFORMED, error.reason)
@@ -206,6 +247,9 @@ class UrllibFetcher:
         return payload
 
     def get_text(self, url: str, headers: Mapping[str, str] | None = None) -> str:
+        control = next((found for found in url if ord(found) < 0x20 or ord(found) == 0x7F), None)
+        if control is not None:
+            raise UnusableAddress(url, f"the address contains a control character ({control!r})")
         scheme = urlsplit(url).scheme.lower()
         if scheme not in FETCHED_SCHEMES:
             raise UnsupportedScheme(url, scheme)
@@ -231,4 +275,11 @@ class UrllibFetcher:
             raise TransportError(url, f"no usable response: {error}") from error
         if len(body) > MAX_RESPONSE_BYTES:
             raise MalformedPayload(url, f"body is larger than the {MAX_RESPONSE_BYTES} byte limit")
-        return body.decode("utf-8")
+        # The decode is a failure of the feed and not of the night: a body in
+        # someone else's encoding is what a calendar published in latin-1 sends,
+        # and a `UnicodeDecodeError` escaping here is raised through a provider
+        # that catches only `HttpError`, so it blanks every feed and the day.
+        try:
+            return body.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise MalformedPayload(url, "body is not utf-8 text") from error
