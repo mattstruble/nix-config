@@ -68,6 +68,8 @@ CONTROL_CHARACTER_URL = f"https://{HOST}/public-calendars/{TOKEN}/\x01priv.ics"
 # address here fails on the lookup instead of passing quietly.
 ADDRESS_PARTS = tuple(_address_components(urlsplit(FEED_URL)))
 ADDRESS_BY_PART = {
+    # The scheme is no longer one of the scrubbed parts; this shape is here for
+    # the address whose first slot holds the credential, not for the scrub.
     "scheme": f"{TOKEN}://{HOST}/feed.ics",
     "netloc": f"https://user:{TOKEN}@{HOST}/feed.ics",  # pragma: allowlist secret
     "userinfo": f"https://{TOKEN}@{HOST}/feed.ics",
@@ -262,20 +264,37 @@ def test_every_part_of_the_address_is_in_the_set_a_failure_is_scrubbed_of(part):
             assert spelling not in scrubbed, f"{part}: {scrubbed}"
 
 
-def test_a_refused_scheme_is_redacted_like_every_other_part_of_the_address():
-    """A scheme is part of the address, so the word for it goes the same way.
+def test_a_refused_scheme_that_is_not_a_scheme_name_is_refused_without_being_quoted():
+    """The first slot of an address is where a builder puts the credential.
 
-    The reason refuses the scheme it was handed and keeps the scheme itself out
-    of what it says, in whichever case the address was configured in.
+    A scheme outside the fixed vocabulary is not a scheme name but a token, so
+    there is nothing to name: the reason says a scheme was refused and the host
+    prefix names the feed.
     """
-    token_as_scheme = CLIENT_REFUSED_ADDRESSES["token_as_scheme"]
-    for url in (token_as_scheme, f"{TOKEN.upper()}://{HOST}/feed.ics"):
+    for url in (CLIENT_REFUSED_ADDRESSES["token_as_scheme"], f"{TOKEN.upper()}://{HOST}/feed.ics"):
         failure = _raised(UrllibFetcher().get_text, url)
+        reason = as_failure("ics-feed", failure).reason
 
         assert isinstance(failure, UnsupportedScheme)
-        assert failure.scheme not in failure.reason
-        assert "<redacted>" in failure.reason
-        assert as_failure("ics-feed", failure).kind is FailureKind.UNSUPPORTED
+        assert "a scheme that is not a scheme name was refused" in failure.reason
+        for spelling in TOKEN_SPELLINGS:
+            assert spelling not in str(failure), url
+            assert spelling not in reason, url
+
+
+def test_a_missing_file_address_keeps_the_words_the_operating_system_used(tmp_path):
+    """`file` is an English word, and it sits inside `No such file or directory`.
+
+    A scrub set holding the scheme redacts that sentence into nonsense on the one
+    failure whose whole job is to say which fixture path is missing. The path
+    itself still goes, because a path is where a feed carries a token.
+    """
+    failure = _raised(UrllibFetcher().get_text, (tmp_path / f"{TOKEN}.ics").as_uri())
+
+    assert isinstance(failure, TransportError)
+    assert "No such file or directory" in failure.reason
+    for spelling in TOKEN_SPELLINGS:
+        assert spelling not in failure.reason
 
 
 def test_an_address_that_cannot_be_split_is_refused_without_being_repeated():
@@ -327,12 +346,14 @@ def test_a_body_that_is_not_utf8_text_is_a_failure_and_not_a_decode_error(monkey
 
 
 def test_a_cleartext_address_is_refused_before_the_socket(monkeypatch):
+    """The refusal names `http`, because the scheme is the thing to go and fix."""
     requested = _served_by(monkeypatch, {})
 
     with pytest.raises(UnsupportedScheme) as caught:
         UrllibFetcher().get_text(CLEARTEXT_URL)
 
     assert requested == []
+    assert "a http address is never fetched" in caught.value.reason
     assert as_failure("ics-feed", caught.value).kind is FailureKind.UNSUPPORTED
 
 

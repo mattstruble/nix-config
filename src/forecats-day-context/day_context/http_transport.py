@@ -15,8 +15,10 @@ forgets them during the next refactor:
   because `urllib` does: a port it cannot parse becomes
   `nonnumeric port: '<token>@host'`. Every reason is therefore scrubbed of every
   part of the address, in both the spelling the client was handed and the one it
-  parsed, and an address holding a control character or one `urlsplit` cannot
-  split is refused here rather than by `urllib`, whose refusal quotes the path;
+  parsed — the scheme excepted, since a fetched scheme is one of a fixed few and
+  `file` is an English word in the error text about a missing fixture path. An
+  address holding a control character or one `urlsplit` cannot split is refused
+  here rather than by `urllib`, whose refusal quotes the path;
 * an address is fetched over https, so a token never crosses a network that
   someone else can read; a `file:` address is the one exception, because it is
   how a fixture reaches the code a live feed goes through and it has no host to
@@ -41,6 +43,7 @@ from .contracts import FailureKind, ProviderFailure
 __all__ = [
     "FETCHED_SCHEMES",
     "MAX_RESPONSE_BYTES",
+    "NAMED_SCHEMES",
     "HttpError",
     "HttpFetcher",
     "MalformedPayload",
@@ -64,6 +67,12 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 # opens no socket. A scheme absent from this set is refused before the request
 # is built, not tried and hoped for.
 FETCHED_SCHEMES = frozenset({"https", "file"})
+
+# The scheme names a refusal is allowed to repeat: a fixed vocabulary, so
+# naming one says which slot of the address to fix without quoting anything the
+# address supplied. `http` is here because a cleartext feed is the refusal an
+# operator has to act on.
+NAMED_SCHEMES = frozenset({"http", "https", "file"})
 
 
 def _parse(url: str) -> SplitResult:
@@ -116,7 +125,8 @@ def _address_components(parts: SplitResult) -> dict[str, str]:
     """
     userinfo, _, hostport = parts.netloc.rpartition("@")
     return {
-        "scheme": parts.scheme,
+        # No `scheme` key: only a fetched scheme reaches a client, and `file` is
+        # an English word inside the `OSError` text about a missing fixture path.
         "netloc": parts.netloc,
         "userinfo": userinfo,
         "hostport": hostport,
@@ -203,17 +213,22 @@ class UnsupportedScheme(HttpError):
     """The configured address names a transport this fetcher will not use.
 
     Neither an outage nor worth retrying: the configuration is what has to
-    change, which is why it is not folded into `TransportError`. The scheme is
-    named in the reason and redacted with the rest of the address, because a
-    scheme is where a token lands when whatever built the address put the
-    credential in the first slot.
+    change, which is why it is not folded into `TransportError`. The reason
+    names the scheme only when it is one of `NAMED_SCHEMES`; a scheme outside
+    that set is whatever the address put in its first slot, which is where a
+    token lands when whatever built the address put the credential there, so it
+    is refused without being quoted — the host prefix already names the feed.
     """
 
     def __init__(self, url: str, scheme: str) -> None:
-        named = scheme or "scheme-less"
-        super().__init__(
-            url, f"a {named} address is never fetched, because the address is a credential"
-        )
+        if scheme in NAMED_SCHEMES:
+            reason = f"a {scheme} address is never fetched, because the address is a credential"
+        else:
+            reason = (
+                "a scheme that is not a scheme name was refused, "
+                "because the address is a credential"
+            )
+        super().__init__(url, reason)
         self.scheme = scheme
 
 
