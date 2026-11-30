@@ -28,6 +28,7 @@ from datetime import date
 from pathlib import Path
 
 from forecats_pipeline.contracts import Occasion
+from forecats_pipeline.gateway import completion_content
 
 __all__ = [
     "MAX_DESCRIBED_CHARS",
@@ -104,7 +105,11 @@ class OccasionResearcher:
             return self._fill(occasion, self._cache[key])
         try:
             described = self._ask(occasion, for_day)
-        except (OSError, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError):
+        except Exception:
+            # "Never raises" is the contract, so nothing narrower than Exception
+            # keeps it: a tuple of expected types is a claim about a body this
+            # file does not write, and the type it did not list is a day with no
+            # panel.
             return occasion
         self._remember(key, described)
         return self._fill(occasion, described)
@@ -146,14 +151,10 @@ class OccasionResearcher:
         )
         with urllib.request.urlopen(request, timeout=self._timeout) as response:
             payload = json.load(response)
-        content = payload.get("choices", [{}])[0].get("message", {}).get("content")
-        if not isinstance(content, str):
-            # A gateway that filtered its own completion answers `{"choices": []}`
-            # and a reasoning-only one answers `content: null`. Neither is a
-            # refusal: an empty string here would be cached as "this occasion has
-            # no look" and never asked again, so it leaves as the error it is.
-            raise TypeError(f"the gateway answered with {type(content).__name__}")
-        return _usable(content)
+        # A body with no text in it is not a refusal: an empty string here would
+        # be cached as "this occasion has no look" and never asked again, so it
+        # leaves as the error it is, which is one the cache never sees.
+        return _usable(completion_content(payload))
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}

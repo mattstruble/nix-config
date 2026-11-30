@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, date, datetime
 
+import pytest
 from forecats_pipeline.activity_stage import ACTIVITY_INSTRUCTIONS, ActivityGenerator
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday
 from conftest import two_pets
@@ -36,6 +37,23 @@ class Gateway:
                 return json.dumps(payload).encode()
 
         return Response()
+
+
+def dead_gateway(body: object):
+    """An endpoint that is up and answers this body: a 200 with what it chose."""
+    payload = json.dumps(body).encode()
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return payload
+
+    return lambda request, timeout=None: Response()
 
 
 def day(summary="snow", on=date(2026, 1, 14), occasions=()) -> DayContext:
@@ -92,6 +110,24 @@ def test_a_model_that_cannot_be_reached_yields_no_scene(tmp_path, monkeypatch):
     researcher = ActivityGenerator(endpoint="http://model.test/v1/chat/completions")
 
     assert researcher.scene_for(day(), two_pets()) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"choices": []}, {"choices": [{"message": {"content": None}}]}],
+    ids=["no-choice-to-offer", "content-is-null"],
+)
+def test_a_gateway_that_sent_no_text_yields_no_scene(tmp_path, monkeypatch, body):
+    """A 200 whose body carries no brief is the same night as a refused socket.
+
+    `scene_for` answers None and the caller falls back to the table, which is
+    what a day without a model is drawn from; an `IndexError` out of a response
+    body is this pipeline's bug rather than the gateway's, and it would take the
+    whole render with it.
+    """
+    scene = generator(tmp_path, dead_gateway(body), monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
 
 
 def test_yesterday_is_shown_so_today_is_not_the_same(tmp_path, monkeypatch):

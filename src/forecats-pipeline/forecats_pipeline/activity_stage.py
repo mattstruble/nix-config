@@ -19,12 +19,12 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.error
 import urllib.request
 from datetime import date
 from pathlib import Path
 
 from forecats_pipeline.contracts import DayContext, Household, Scene
+from forecats_pipeline.gateway import completion_content
 
 __all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS"]
 
@@ -205,8 +205,13 @@ class ActivityGenerator:
                 timeout=self._timeout,
             ) as response:
                 payload = json.load(response)
-            answer = payload["choices"][0]["message"]["content"]
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError):
+            answer = completion_content(payload)
+        except Exception:
+            # `None` is the answer scene_for promises and the caller's table is
+            # the fallback that answers for it, so no body the gateway can send
+            # — a filtered `{"choices": []}`, a reasoning-only `content: null`,
+            # its own error document where the completion should have been —
+            # may escape here.
             return None
         return _parse(answer)
 

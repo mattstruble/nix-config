@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from forecats_pipeline.contracts import Occasion
 from forecats_pipeline.occasion_research import (
     MAX_DESCRIBED_CHARS,
@@ -18,7 +19,7 @@ DIWALI = Occasion("Diwali/Deepavali", all_day=True)
 FAKE_KEY = "sk-test"  # pragma: allowlist secret
 
 
-def response(payload: dict):
+def response(payload: object):
     """A gateway's body, as the object `urlopen` hands back."""
     body = json.dumps(payload).encode()
 
@@ -35,8 +36,8 @@ def response(payload: dict):
     return Response()
 
 
-def dead_gateway(payload: dict):
-    """An endpoint that is up and answers this body: a 200 with nothing in it."""
+def dead_gateway(payload: object):
+    """An endpoint that is up and answers this body: a 200 with what it chose."""
     return lambda request, timeout=None: response(payload)
 
 
@@ -92,6 +93,43 @@ def test_a_gateway_with_no_choice_to_offer_still_renders_the_day(monkeypatch):
     this pipeline's bug rather than the calendar's.
     """
     monkeypatch.setattr("urllib.request.urlopen", dead_gateway({"choices": []}))
+
+    assert OccasionResearcher(api_key=FAKE_KEY).research(DIWALI, date(2026, 11, 8)).described_as is None
+
+
+# Every body a reviewer reproduced, none of them an object shaped like an
+# answer. The empty choice list and the null `content` are named tests on either
+# side of this one, because what those must not do is be remembered as a refusal.
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"choices": "x"},
+        ["a"],
+        None,
+        {},
+        {"choices": [None]},
+        {"choices": [{"message": "s"}]},
+        {"choices": [{"message": {}}]},
+    ],
+    ids=[
+        "choices-is-a-string",
+        "body-is-a-list",
+        "body-is-nothing",
+        "body-has-no-choices",
+        "choice-is-nothing",
+        "message-is-a-string",
+        "message-has-no-content",
+    ],
+)
+def test_a_body_that_is_not_shaped_like_an_answer_still_renders_the_day(monkeypatch, body):
+    """A proxy answering 200 with its own error document is a day without props.
+
+    Nothing about the day changed. The stage cannot know which shape a gateway
+    will send, so the navigation holds for all of them rather than for the types
+    someone thought of, and an `AttributeError` out of a response body is this
+    pipeline's bug rather than the calendar's.
+    """
+    monkeypatch.setattr("urllib.request.urlopen", dead_gateway(body))
 
     assert OccasionResearcher(api_key=FAKE_KEY).research(DIWALI, date(2026, 11, 8)).described_as is None
 
