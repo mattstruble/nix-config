@@ -484,6 +484,11 @@ in
       # monitoring, gpu, kube-system and wiki deployed. FORECATS_DEPLOY gates
       # the forecats pass instead; the pass is skipped whole, never applied
       # half-built (see the note beside the pass).
+      #
+      # A secret that is not there to read is the same blast radius: nixpkgs runs
+      # every unit `script` under `set -e`, so a bare `cat` of a path sops-nix has
+      # not materialised — or has materialised unreadable — aborts the oneshot at
+      # the read, which is why each read sits behind `-r`.
       forecatsSecretReads = ''
         FORECATS_DEPLOY=1
         # A gap is named where it is found — the apply chain runs much later and
@@ -497,6 +502,7 @@ in
         let
           sopsName = forecatsSopsName key;
           env = forecatsEnvName key;
+          secretPath = config.sops.secrets."${sopsName}".path;
           # `ref` is the shell's own reference to the variable the line below
           # reads — `$FORECATS_CALENDAR_FEEDS` — so each test judges the
           # decrypted value and not the literal text of its name. Built by
@@ -506,9 +512,14 @@ in
           ref = "$" + env;
         in
         ''
-          ${env}="$(cat ${config.sops.secrets."${sopsName}".path})"
-          [ -n "${ref}" ] || forecats_skip "sops secret ${sopsName} is empty"
-          [ "${ref}" = "unset" ] && echo "forecats: ${sopsName} is still the 'unset' placeholder; the render pod will refuse the nightly run until nix/services/homelab/homelab-forecats-secrets.yaml holds the real value" >&2 || true
+          ${env}=""
+          if [ -r ${secretPath} ]; then
+            ${env}="$(cat ${secretPath})"
+            [ -n "${ref}" ] || forecats_skip "sops secret ${sopsName} is empty"
+            [ "${ref}" = "unset" ] && echo "forecats: ${sopsName} is still the 'unset' placeholder; the render pod will refuse the nightly run until nix/services/homelab/homelab-forecats-secrets.yaml holds the real value" >&2 || true
+          else
+            forecats_skip "sops secret ${sopsName} is not readable at ${secretPath}"
+          fi
           export ${env}_B64="$(printf '%s' "${ref}" | $OPENSSL base64 -A)"
         ''
       ) forecatsSecret.keys;
@@ -1374,12 +1385,17 @@ in
             # no CRs, so the monitoring.coreos.com kinds must be listed. Nor a
             # CronJob: a kind missing here is never pruned, so a CronJob deleted
             # from a chart keeps firing from the cluster with nothing left in the
-            # repo that owns it.
+            # repo that owns it. Role and RoleBinding are the same class, and the
+            # claimer pair is why lingering is not an acceptable state: the
+            # binding reaches across namespaces at a ServiceAccount nix renders,
+            # so once the claimer stops being rendered the cluster keeps a delete
+            # on the fleet's Deployments that no later generation can revoke.
             PRUNE_ALLOWLIST=(
               core/v1/ConfigMap core/v1/Secret core/v1/Service core/v1/PersistentVolumeClaim core/v1/Pod core/v1/Endpoints
               apps/v1/Deployment apps/v1/DaemonSet apps/v1/StatefulSet apps/v1/ReplicaSet
               batch/v1/Job batch/v1/CronJob networking.k8s.io/v1/Ingress networking.k8s.io/v1/NetworkPolicy
               rbac.authorization.k8s.io/v1/ClusterRole rbac.authorization.k8s.io/v1/ClusterRoleBinding
+              rbac.authorization.k8s.io/v1/Role rbac.authorization.k8s.io/v1/RoleBinding
               admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration admissionregistration.k8s.io/v1/MutatingWebhookConfiguration
               monitoring.coreos.com/v1/PrometheusRule monitoring.coreos.com/v1/ServiceMonitor monitoring.coreos.com/v1/Prometheus monitoring.coreos.com/v1/Alertmanager monitoring.coreos.com/v1/PodMonitor
             )
