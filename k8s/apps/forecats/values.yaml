@@ -164,12 +164,16 @@ nightly:
     jobGenerateName: forecats-render-
     # The panel is drawn at the e-ink display's aspect; the pipeline owns the
     # size, the plate and the seed, so nothing here restates them.
+    # sd-cli holds the 9.8 GB H3 weights in memfd shmem, which the cgroup
+    # cannot reclaim; 12 Gi left no headroom and the nightly died twice on
+    # 2026-11-30 with the weights at 10.8 GiB shmem. 16 Gi is the same load
+    # with room for the Python stage and the page cache of the mounts.
     resources:
       requests:
         cpu: 500m
         memory: 2Gi
       limits:
-        memory: 12Gi
+        memory: 16Gi
   # The forecast box is drawn by Pillow from the forecast the source reported,
   # not painted by the model: a number the model invented is a wrong number on
   # the wall of the house. Turning this off is a decision about the picture, not
