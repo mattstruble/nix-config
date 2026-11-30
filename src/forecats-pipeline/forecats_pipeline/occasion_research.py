@@ -27,7 +27,7 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-from forecats_pipeline.contracts import Occasion
+from forecats_pipeline.contracts import Occasion, printable_text
 from forecats_pipeline.gateway import completion_content
 
 __all__ = [
@@ -91,6 +91,11 @@ class OccasionResearcher:
     def research(self, occasion: Occasion, for_day: date) -> Occasion:
         """Return the occasion with `described_as` filled, and its title scrubbed.
 
+        The title pass is idempotent: `day_context_stage` scrubs a calendar
+        title at the moment it builds the `Occasion`, so an occasion that came
+        from a day context arrives clean. This pass is what holds for an
+        occasion handed here from anywhere else.
+
         Never raises. A research failure is a panel without festival props, not
         a day with no panel — the same rule the weather providers follow.
 
@@ -99,7 +104,7 @@ class OccasionResearcher:
         """
         # Scrubbed before the ask and before the cache key, so the title the model
         # was shown is the title this returns, on the failure path too.
-        occasion = replace(occasion, title=_readable(occasion.title))
+        occasion = replace(occasion, title=printable_text(occasion.title))
         key = f"{for_day.isoformat()}|{occasion.title}"
         if key in self._cache:
             return self._fill(occasion, self._cache[key])
@@ -163,21 +168,9 @@ class OccasionResearcher:
         return headers
 
 
-def _readable(text: str) -> str:
-    """The text with every non-printable character replaced by a space.
-
-    A space rather than nothing, so two words a control character sits between
-    stay two words. Both texts this is applied to leave the file: the answer is
-    published in the prompt artefact beside the panel, and the calendar title is
-    published there too and interpolated into the caption, so an escape sequence
-    in either is a control character in whatever renders them.
-    """
-    return "".join(character if character.isprintable() else " " for character in text)
-
-
 def _usable(answer: str) -> str:
     """The answer, if it is a description; empty if it is a refusal or noise."""
-    text = " ".join(_readable(answer).split()).strip().strip(".").strip()
+    text = " ".join(printable_text(answer).split()).strip().strip(".").strip()
     if not text or text.upper().startswith("UNKNOWN"):
         return ""
     return text

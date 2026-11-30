@@ -142,6 +142,31 @@ def test_a_dead_feed_leaves_the_day_renderable_and_names_the_feed_that_died(new_
     )
 
 
+def test_a_calendar_title_is_scrubbed_with_no_researcher_to_scrub_it(new_york: Location):
+    """The research stage is optional; a clean title is not.
+
+    `pipeline._researcher` answers None when no gateway key is configured, and
+    the day context is then the only place a raw escape in a SUMMARY can be
+    removed before the title is put in the image prompt, drawn on the panel and
+    written to the provenance sidecar.
+    """
+    escaped = DAY_ICS.read_text(encoding="utf-8").replace(
+        "SUMMARY:Overlap A", "SUMMARY:Overlap\x1b[2JA"
+    )
+
+    context = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[sky()],
+        calendar_provider=IcsCalendarProvider(StubFeed(text=escaped), FEED_URL),
+        assembled_at=MORNING,
+    )
+
+    titles = [occasion.title for occasion in context.occasions]
+    assert "Overlap [2JA" in titles
+    assert [title for title in titles if not title.isprintable()] == []
+
+
 def test_the_payload_log_holds_the_body_each_source_answered(new_york: Location):
     """Provenance records what was said, not what was understood from it."""
     log = PayloadLog({FEED_URL: "day feed"})

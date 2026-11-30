@@ -31,6 +31,7 @@ from forecats_pipeline.contracts import (
     Occasion,
     PipelineRefusal,
     WeatherToday,
+    printable_text,
 )
 
 __all__ = ["PayloadLog", "RecordingFetcher", "build_day_context"]
@@ -254,6 +255,13 @@ def _occasions(calendar_day: CalendarDay) -> tuple[Occasion, ...]:
     # described_as stays None: the research stage has not run, and None is the
     # only honest record of "nobody asked" — False would read as "asked, means
     # nothing".
+    #
+    # The title is scrubbed here, where a calendar title becomes an Occasion,
+    # and not only by the research stage: that stage is optional and absent
+    # whenever no gateway key is configured, and a raw escape in a SUMMARY then
+    # reaches the image prompt, the text drawn on the panel and the provenance
+    # sidecar.
     return tuple(
-        Occasion(title=event.summary, all_day=event.all_day) for event in calendar_day.events
+        Occasion(title=printable_text(event.summary), all_day=event.all_day)
+        for event in calendar_day.events
     )

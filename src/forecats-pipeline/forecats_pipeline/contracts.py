@@ -4,9 +4,12 @@ Every stage returns either a value or a PipelineRefusal. A refusal is data, not
 an exception, because "the weather service was down" and "today has nothing in
 it" must not look the same to the thing that decides whether to publish.
 
-One rule about a day is stated here as well, because two stages derive from it.
-A second copy of that rule is how a re-rendered date would draw the same picture
-in a different style and stop matching the sidecar written beside it.
+Two rules are stated here as well, because more than one stage derives from
+each: the seed a date is drawn by, and the printable-character rule a text
+carries. A second copy of either is how two stages drift — a re-rendered date
+drawing the same picture in a different style and no longer matching the
+sidecar written beside it, or a title scrubbed on the one path and left raw on
+the other.
 '''
 
 from dataclasses import dataclass, field
@@ -24,6 +27,7 @@ __all__ = [
     "WeatherToday",
     "Household",
     "day_seed",
+    "printable_text",
 ]
 
 
@@ -35,6 +39,22 @@ def day_seed(for_day: date) -> int:
     the day's place in the household's list of art styles are this one number.
     """
     return int(for_day.strftime("%Y%m%d"))
+
+
+def printable_text(text: str) -> str:
+    """The text with every non-printable character replaced by a space.
+
+    A calendar title is written by anyone with a slot on the shared calendar,
+    and a model's answer is whatever the model emitted. Both reach the image
+    prompt, the text drawn on the panel and the artefact published beside it, so
+    an escape sequence in either is a control character in whatever renders
+    them. Every text built from a source outside this repo passes through here,
+    at the stage that admits it.
+
+    A space rather than nothing keeps two words a control character sat between
+    two words, and leaves what followed the escape the inert text it always was.
+    """
+    return "".join(character if character.isprintable() else " " for character in text)
 
 
 @dataclass(frozen=True)
