@@ -80,12 +80,14 @@ data:
     # The substitution is not restricted to the names CARD_PATTERN lists:
     # `pkgs.envsubst` is a8m/envsubst, whose only operand is an input file, so
     # every `$name` in the manifest it reads is filled from this pod's environment
-    # — which is why the Secret this pod mounts with envFrom is the Secret the
-    # render pod reads, and `$FORECATS_PLACE_LATITUDE` and friends arrive as the
-    # values the render's own shell would have expanded. `-no-unset -no-empty` is
-    # the pair the activation script uses for the Secret document: a placeholder
-    # with no value behind it is an error, not an empty pin, and an empty pin is a
-    # render pod with no card that says nothing.
+    # — and this pod holds one key of the Secret, the timezone the date test above
+    # asks. That is why the manifest names only the two variables exported below and
+    # reads the place from the render pod's own Secret with `printenv`, at
+    # templates/render-job-configmap.yaml: a `$FORECATS_PLACE_LATITUDE` written there
+    # is a name this claim would refuse for want of it.
+    # `-no-unset -no-empty` is the pair the activation script uses for the Secret
+    # document: a placeholder with no value behind it is an error, not an empty pin,
+    # and an empty pin is a render pod with no card that says nothing.
     #
     # CARD_PATTERN is passed through the environment rather than written in place
     # because the command below is already inside the single quotes of the shell the

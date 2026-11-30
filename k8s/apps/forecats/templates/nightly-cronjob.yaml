@@ -105,7 +105,7 @@ spec:
           # The claimer is the API client: it creates the render Job, so it is the
           # one pod in this chart that mounts a token, and the Role below is what
           # limits it.
-          serviceAccountName: forecats-nightly
+          serviceAccountName: {{ required "claim.serviceAccount: the ServiceAccount a claim runs as. templates/rbac.yaml names the ServiceAccount, the Role and its binding from this same value, because a rename that moved those and left this line a literal runs every claim as `default` and the nightly 403s on a card it was allowed to name." .Values.claim.serviceAccount }}
           automountServiceAccountToken: true
           restartPolicy: Never
           terminationGracePeriodSeconds: 30
@@ -129,12 +129,15 @@ spec:
                 # unset HOME would make it depend on the image's user record.
                 - name: HOME
                   value: /tmp
-              envFrom:
-                # Only for the timezone the run script's date test needs; the claim
-                # itself reads no secret, and the render pod is the one that gets the
-                # rest.
-                - secretRef:
-                    name: {{ required "secret.name: the Secret nix builds from forecatsSecret.keys" .Values.secret.name }}
+                # The date test in templates/nightly-run-configmap.yaml is this
+                # pod's only use for a Secret. The render manifest the claim
+                # substitutes asks this pod's environment for no key of it, so the
+                # gateway key and the calendar feeds stay with the render pod.
+                - name: FORECATS_PLACE_TIMEZONE
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ required "secret.name: the Secret nix builds from forecatsSecret.keys" .Values.secret.name }}
+                      key: FORECATS_PLACE_TIMEZONE
               securityContext:
                 {{- include "forecats.containerSecurityContext" . | nindent 16 }}
               resources:

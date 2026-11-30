@@ -40,10 +40,9 @@ data:
   # no shell-format argument: the CARD_PATTERN the claim passes is taken for an
   # input file name and ignored, so every `$name` in this document is filled from
   # the claimer pod's own environment, and -no-unset -no-empty turn a name that
-  # environment lacks into a failed claim rather than an empty field. The
-  # placeholders below are therefore only the names the claimer carries — the card
-  # and the day it exports, plus the Secret it mounts with envFrom, which is the
-  # Secret the render pod reads here.
+  # environment lacks into a failed claim rather than an empty field. The only
+  # `$name`s below are the two the claimer exports — the card and the day — and
+  # every other value this pod reads comes from its own Secret at run time.
   render-job.yaml: |
     apiVersion: batch/v1
     kind: Job
@@ -96,11 +95,14 @@ data:
                   # The place is read from the environment into the flags the
                   # pipeline requires, so the coordinates reach argv at run time
                   # and never appear in this file, in a values file, or in a
-                  # rendered manifest.
+                  # rendered manifest. `printenv` rather than the dollar form of a
+                  # variable, because this document is what the claim's envsubst
+                  # reads and the claimer holds one key of this Secret, not five: a
+                  # reference it cannot fill is a claim that dies on the refusal.
                   exec {{ $pipeline }}/bin/forecats-pipeline \
-                    --timezone "$FORECATS_PLACE_TIMEZONE" \
-                    --latitude "$FORECATS_PLACE_LATITUDE" \
-                    --longitude "$FORECATS_PLACE_LONGITUDE" \
+                    --timezone "$(printenv FORECATS_PLACE_TIMEZONE)" \
+                    --latitude "$(printenv FORECATS_PLACE_LATITUDE)" \
+                    --longitude "$(printenv FORECATS_PLACE_LONGITUDE)" \
                     --output-dir '{{ $panels.mountPath }}' \
                     --renderer sd-cli{{ if .Values.nightly.drawForecastPlate }} \
                     --draw-forecast-plate{{ end }}{{ with .Values.render.sdCliBinary }} \
