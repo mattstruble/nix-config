@@ -264,22 +264,40 @@ def test_every_part_of_the_address_is_in_the_set_a_failure_is_scrubbed_of(part):
             assert spelling not in scrubbed, f"{part}: {scrubbed}"
 
 
-def test_a_refused_scheme_that_is_not_a_scheme_name_is_refused_without_being_quoted():
-    """The first slot of an address is where a builder puts the credential.
+@pytest.mark.parametrize(
+    ("scheme", "url"),
+    [
+        pytest.param("ftp", f"ftp://{HOST}/feed.ics", id="a-real-scheme"),
+        pytest.param("ws", f"ws://{HOST}/feed.ics", id="a-nearly-real-scheme"),
+        pytest.param("httos", f"httos://{HOST}/feed.ics", id="a-typo-for-https"),
+        pytest.param(
+            TOKEN,
+            CLIENT_REFUSED_ADDRESSES["token_as_scheme"],
+            id="the-credential-in-scheme-position",
+        ),
+        pytest.param(
+            TOKEN.upper(), f"{TOKEN.upper()}://{HOST}/feed.ics", id="the-credential-uppercased"
+        ),
+    ],
+)
+def test_a_scheme_outside_the_named_set_is_refused_by_naming_what_is_fetched(scheme, url):
+    """A scheme the fetcher has no name for is refused without being classified.
 
-    A scheme outside the fixed vocabulary is not a scheme name but a token, so
-    there is nothing to name: the reason says a scheme was refused and the host
-    prefix names the feed.
+    `ftp`, `ws` and a typo are scheme names and a token matches the scheme
+    grammar too, so no test on the text separates them and the refusal states
+    only what is true of all of them: https is what this fetcher opens. The host
+    prefix still names the feed, and the scheme-position text reaches no reason.
     """
-    for url in (CLIENT_REFUSED_ADDRESSES["token_as_scheme"], f"{TOKEN.upper()}://{HOST}/feed.ics"):
-        failure = _raised(UrllibFetcher().get_text, url)
-        reason = as_failure("ics-feed", failure).reason
+    failure = _raised(UrllibFetcher().get_text, url)
+    reason = as_failure("ics-feed", failure).reason
 
-        assert isinstance(failure, UnsupportedScheme)
-        assert "a scheme that is not a scheme name was refused" in failure.reason
-        for spelling in TOKEN_SPELLINGS:
-            assert spelling not in str(failure), url
-            assert spelling not in reason, url
+    assert isinstance(failure, UnsupportedScheme)
+    assert "https" in failure.reason
+    assert scheme not in failure.reason
+    assert scheme not in reason
+    for spelling in TOKEN_SPELLINGS:
+        assert spelling not in str(failure), url
+        assert spelling not in reason, url
 
 
 def test_a_missing_file_address_keeps_the_words_the_operating_system_used(tmp_path):

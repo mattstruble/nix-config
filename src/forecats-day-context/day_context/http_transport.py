@@ -214,10 +214,11 @@ class UnsupportedScheme(HttpError):
 
     Neither an outage nor worth retrying: the configuration is what has to
     change, which is why it is not folded into `TransportError`. The reason
-    names the scheme only when it is one of `NAMED_SCHEMES`; a scheme outside
-    that set is whatever the address put in its first slot, which is where a
-    token lands when whatever built the address put the credential there, so it
-    is refused without being quoted — the host prefix already names the feed.
+    names the scheme only when it is one of `NAMED_SCHEMES`; outside that set
+    the scheme's text is not repeated at all, because quoting arbitrary
+    scheme-position text is how a credential would reach the reason — the host
+    prefix already names the feed. What such a refusal says instead is what the
+    fetcher accepts, the one thing true of every scheme outside the set.
     """
 
     def __init__(self, url: str, scheme: str) -> None:
@@ -225,8 +226,8 @@ class UnsupportedScheme(HttpError):
             reason = f"a {scheme} address is never fetched, because the address is a credential"
         else:
             reason = (
-                "a scheme that is not a scheme name was refused, "
-                "because the address is a credential"
+                "the address's scheme is not one this fetcher opens; "
+                "https is the only scheme it fetches"
             )
         super().__init__(url, reason)
         self.scheme = scheme
