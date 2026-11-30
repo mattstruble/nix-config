@@ -65,10 +65,13 @@ kube-state-metrics v2 renamed the CronJob metric's identifying label from
 written with the v1 name matches no series, so both `or` fallbacks lose and
 `vector(0)` wins: `time() - 0` crosses the threshold about 30h after install
 and ForecatsPanelNotDrawn fires at critical permanently while the nightly is
-healthy. Every label matcher of every kube_cronjob_* selector this chart emits
-is asserted to be one the pinned collector actually puts on the series.
+healthy. The list below is exactly the labels the pinned collector puts on its
+kube_cronjob_* series, and every label matcher of every kube_cronjob_* selector
+this chart emits is asserted to be one of them; `job_name` is the identifying
+label of the kube_job_* series and is not among these, so a CronJob selector
+written with it matches nothing and must not render green.
 */ -}}
-{{- $cronjobMetricLabels := list "cronjob" "job_name" "namespace" -}}
+{{- $cronjobMetricLabels := list "cronjob" "namespace" -}}
 {{- range $selector := regexFindAll "kube_cronjob_[a-z_]+\\{[^}]*\\}" (printf "%s\n%s\n%s" $lastSuccessSelector $lastSuccessQuery $createdSelector) -1 -}}
 {{- range $matcher := regexFindAll "[a-zA-Z_][a-zA-Z0-9_]*=" $selector -1 -}}
 {{- $label := trimSuffix "=" $matcher -}}
