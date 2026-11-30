@@ -18,6 +18,28 @@ DIWALI = Occasion("Diwali/Deepavali", all_day=True)
 FAKE_KEY = "sk-test"  # pragma: allowlist secret
 
 
+def response(payload: dict):
+    """A gateway's body, as the object `urlopen` hands back."""
+    body = json.dumps(payload).encode()
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return body
+
+    return Response()
+
+
+def dead_gateway(payload: dict):
+    """An endpoint that is up and answers this body: a 200 with nothing in it."""
+    return lambda request, timeout=None: response(payload)
+
+
 class Gateway:
     def __init__(self, content: str) -> None:
         self._content = content
@@ -25,19 +47,7 @@ class Gateway:
 
     def __call__(self, request, timeout=None):
         self.bodies.append(json.loads(request.data))
-        payload = {"choices": [{"message": {"content": self._content}}]}
-
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def read(self):
-                return json.dumps(payload).encode()
-
-        return Response()
+        return response({"choices": [{"message": {"content": self._content}}]})
 
 
 def research(monkeypatch, content: str) -> Occasion:
@@ -70,6 +80,31 @@ def test_a_gateway_that_is_down_still_renders_the_day(monkeypatch):
         raise OSError("connection refused")
 
     monkeypatch.setattr("urllib.request.urlopen", refuse)
+
+    assert OccasionResearcher(api_key=FAKE_KEY).research(DIWALI, date(2026, 11, 8)).described_as is None
+
+
+def test_a_gateway_with_no_choice_to_offer_still_renders_the_day(monkeypatch):
+    """A gateway that filtered its own completion back answers `{"choices": []}`.
+
+    Nothing about the day changed: an empty choice list is a panel without
+    festival props, exactly like a connection refused, and an IndexError here is
+    this pipeline's bug rather than the calendar's.
+    """
+    monkeypatch.setattr("urllib.request.urlopen", dead_gateway({"choices": []}))
+
+    assert OccasionResearcher(api_key=FAKE_KEY).research(DIWALI, date(2026, 11, 8)).described_as is None
+
+
+def test_a_reasoning_only_answer_is_not_a_description(monkeypatch):
+    """A reasoning-only gateway answers `{"content": null}`: no text, no props.
+
+    A non-string `content` is not a thing to publish, however the gateway chose
+    to spell its silence.
+    """
+    monkeypatch.setattr(
+        "urllib.request.urlopen", dead_gateway({"choices": [{"message": {"content": None}}]})
+    )
 
     assert OccasionResearcher(api_key=FAKE_KEY).research(DIWALI, date(2026, 11, 8)).described_as is None
 
@@ -113,6 +148,44 @@ def test_a_control_character_does_not_reach_the_published_description(monkeypatc
     described = research(monkeypatch, "oil\x00lamps,\x1b[2J marigold\x0bgarlands")
 
     assert described.described_as == "oil lamps, [2J marigold garlands"
+
+
+def test_a_control_character_does_not_reach_the_published_title(monkeypatch):
+    """The title is published in the prompt artefact and named in the caption.
+
+    Clamping its length kept the question short, not clean. The scrub runs before
+    the ask, so the text the model was shown is the text that gets published, and
+    the escape sequence arrives there as the inert text it always was.
+    """
+    gateway = Gateway("diyas")
+    monkeypatch.setattr("urllib.request.urlopen", gateway)
+
+    researched = OccasionResearcher(api_key=FAKE_KEY).research(
+        Occasion("Diwali\x1b[2JDeepavali", all_day=True), date(2026, 11, 8)
+    )
+
+    assert researched.title == "Diwali [2JDeepavali"
+    assert gateway.bodies[0]["messages"][-1]["content"] == "2026-11-08: Diwali [2JDeepavali"
+
+
+def test_a_title_is_scrubbed_even_when_nothing_answered(monkeypatch):
+    """The failure path still hands the occasion back to be published.
+
+    Returning the occasion unchanged is the whole of the failure path, and
+    unchanged may not mean unscrubbed: the artefact writes the title of whatever
+    comes back, whether or not a model ever answered it.
+    """
+    def down(*args, **kwargs):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr("urllib.request.urlopen", down)
+
+    researched = OccasionResearcher(api_key=FAKE_KEY).research(
+        Occasion("Deepavali\x00Eve", all_day=True), date(2026, 11, 8)
+    )
+
+    assert researched.described_as is None
+    assert researched.title == "Deepavali Eve"
 
 
 def test_a_title_longer_than_an_event_name_is_not_asked_about_whole(monkeypatch):
@@ -198,6 +271,23 @@ def test_a_dead_endpoint_is_not_remembered_as_an_answer(tmp_path, monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", down)
     unreachable = OccasionResearcher(api_key=FAKE_KEY, cache_path=tmp_path / "cache.json")
     assert unreachable.research(DIWALI, date(2026, 11, 8)).described_as is None
+
+    recovered = cached_against(tmp_path, CountingGateway("oil lamps"), monkeypatch)
+
+    assert recovered.described_as == "oil lamps"
+
+
+def test_a_gateway_that_produced_nothing_is_not_remembered_as_a_refusal(tmp_path, monkeypatch):
+    """An empty completion is not evidence that a festival has no look.
+
+    A refusal is an answer and is never re-asked; a gateway that returned no text
+    is not an answer, so the cache stays empty and the next render asks again.
+    """
+    monkeypatch.setattr(
+        "urllib.request.urlopen", dead_gateway({"choices": [{"message": {"content": None}}]})
+    )
+    silent = OccasionResearcher(api_key=FAKE_KEY, cache_path=tmp_path / "cache.json")
+    assert silent.research(DIWALI, date(2026, 11, 8)).described_as is None
 
     recovered = cached_against(tmp_path, CountingGateway("oil lamps"), monkeypatch)
 

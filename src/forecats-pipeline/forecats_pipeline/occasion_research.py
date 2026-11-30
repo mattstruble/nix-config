@@ -29,7 +29,12 @@ from pathlib import Path
 
 from forecats_pipeline.contracts import Occasion
 
-__all__ = ["OccasionResearcher", "RESEARCH_INSTRUCTIONS"]
+__all__ = [
+    "MAX_DESCRIBED_CHARS",
+    "MAX_TITLE_CHARS",
+    "OccasionResearcher",
+    "RESEARCH_INSTRUCTIONS",
+]
 
 # What to ask for, and what to refuse to guess. The refusal matters: a festival
 # this model has never heard of should come back empty and render as an ordinary
@@ -83,7 +88,7 @@ class OccasionResearcher:
         self._cache = _read_cache(cache_path) if cache_path else {}
 
     def research(self, occasion: Occasion, for_day: date) -> Occasion:
-        """Return the occasion with `described_as` filled, or unchanged.
+        """Return the occasion with `described_as` filled, and its title scrubbed.
 
         Never raises. A research failure is a panel without festival props, not
         a day with no panel — the same rule the weather providers follow.
@@ -91,12 +96,15 @@ class OccasionResearcher:
         A refusal is remembered as the empty string and not re-asked; an error
         is not an answer, so it is not remembered.
         """
+        # Scrubbed before the ask and before the cache key, so the title the model
+        # was shown is the title this returns, on the failure path too.
+        occasion = replace(occasion, title=_readable(occasion.title))
         key = f"{for_day.isoformat()}|{occasion.title}"
         if key in self._cache:
             return self._fill(occasion, self._cache[key])
         try:
             described = self._ask(occasion, for_day)
-        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+        except (OSError, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError):
             return occasion
         self._remember(key, described)
         return self._fill(occasion, described)
@@ -138,7 +146,14 @@ class OccasionResearcher:
         )
         with urllib.request.urlopen(request, timeout=self._timeout) as response:
             payload = json.load(response)
-        return _usable(payload["choices"][0]["message"]["content"])
+        content = payload.get("choices", [{}])[0].get("message", {}).get("content")
+        if not isinstance(content, str):
+            # A gateway that filtered its own completion answers `{"choices": []}`
+            # and a reasoning-only one answers `content: null`. Neither is a
+            # refusal: an empty string here would be cached as "this occasion has
+            # no look" and never asked again, so it leaves as the error it is.
+            raise TypeError(f"the gateway answered with {type(content).__name__}")
+        return _usable(content)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -147,16 +162,21 @@ class OccasionResearcher:
         return headers
 
 
-def _usable(answer: str) -> str:
-    """The answer, if it is a description; empty if it is a refusal or noise.
+def _readable(text: str) -> str:
+    """The text with every non-printable character replaced by a space.
 
-    Control characters become spaces before the whitespace collapses, so one
-    between two words does not weld them into one: this text is published in the
-    prompt artefact beside the panel, and an escape sequence in a published string
-    is a control character in whatever renders it.
+    A space rather than nothing, so two words a control character sits between
+    stay two words. Both texts this is applied to leave the file: the answer is
+    published in the prompt artefact beside the panel, and the calendar title is
+    published there too and interpolated into the caption, so an escape sequence
+    in either is a control character in whatever renders them.
     """
-    readable = "".join(character if character.isprintable() else " " for character in answer)
-    text = " ".join(readable.split()).strip().strip(".").strip()
+    return "".join(character if character.isprintable() else " " for character in text)
+
+
+def _usable(answer: str) -> str:
+    """The answer, if it is a description; empty if it is a refusal or noise."""
+    text = " ".join(_readable(answer).split()).strip().strip(".").strip()
     if not text or text.upper().startswith("UNKNOWN"):
         return ""
     return text
