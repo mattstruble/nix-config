@@ -133,7 +133,7 @@ gateway:
   # The gateway always uses the master key + Postgres key store + per-source
   # api_key_alias label; clients must present a minted key (just mint-key
   # <name>). There is no keyless mode.
-  postgresImage: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+  postgresImage: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
   postgresDataSize: 1Gi
   # Base image for the chart's own processes: the head-end's validate-config and
   # reap init containers, the llama-swap container (whose binary is mounted from

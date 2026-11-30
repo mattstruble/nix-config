@@ -192,6 +192,9 @@ jobs:
           cat > "$RUNNER_TEMP/probe.yaml" <<YAML
           headEnd:
             bundle: /nix/store/placeholder-swap-head-end
+            cardClaimer:
+              namespace: ai
+              serviceAccount: probe-claimer
           models:
             probe-model:
               enable: true
@@ -271,6 +274,8 @@ jobs:
               --set global.hostDataRoot=/tmp \
               --set strataBundle=/nix/store/placeholder-strata \
               --set headEnd.bundle=/nix/store/placeholder-swap-head-end \
+              --set headEnd.cardClaimer.namespace=ai \
+              --set headEnd.cardClaimer.serviceAccount=probe-claimer \
               "${F[@]}" --show-only templates/head-end-configmap.yaml "$@"
           }
           out=$(render)
