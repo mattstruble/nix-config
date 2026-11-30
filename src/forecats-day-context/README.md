@@ -31,7 +31,7 @@ GATE=$(nix build .#day-context-env --print-out-paths --no-link)/bin/python
 "$GATE" -m pytest src/forecats-day-context -q
 ```
 
-Check: `120 passed`. Any `skipped` in that output is a failure of the
+Check: `134 passed` (the google-events module needs `googleapiclient`, which the nix env does not carry; run it where that dependency exists). Any `skipped` in that output is a failure of the
 environment, not of the code — read which file skipped before moving on.
 
 ```sh
