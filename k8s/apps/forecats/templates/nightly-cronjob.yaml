@@ -57,6 +57,29 @@ schedule itself states.
 {{- if lt $interval (add $starting $runDeadline) -}}
 {{- fail (printf "nightly.startingDeadlineSeconds (%d) plus nightly.run.deadlineSeconds (%d) is %d, and the schedule only comes round every %d. concurrencyPolicy: Forbid would then skip the next line rather than queue it, and one skipped line is a day with no panel. Lower the missed-start bound or the run deadline." $starting $runDeadline (add $starting $runDeadline) $interval) -}}
 {{- end -}}
+{{- /*
+The claimer's zone database, mounted where its C library looks a zone name up.
+The base image ships none, and a `TZ` name musl cannot find is answered as UTC
+with no error; what that costs the nightly is the day test's comment in
+templates/nightly-run-configmap.yaml. The database is therefore the store's, and
+it travels the way every other store path in this chart travels — through the
+nix-store volume nix declares, at a subPath of the store path nix names — so the
+pod installs no package, opens no connection, and needs no second image built to
+hold one.
+
+The subPath is derived rather than written: it is that store path read relative to
+the mount point of the volume which carries it, so a store that moved moves this
+with it and the two cannot disagree about where the store is.
+*/ -}}
+{{- $nixStore := fromYaml (include "forecats.volumeFor" (dict "ctx" $ "name" "nix-store")) -}}
+{{- $tzdata := required "tools.tzdata: nix supplies pkgs.tzdata; the claimer's image carries no zone database and its day test asks the clock in the place's zone" (.Values.tools).tzdata -}}
+{{- $storeRoot := required "persistence.volumes[].mountPath is the host path forecatsStorage declares, and the mount point of the store volume" $nixStore.mountPath -}}
+{{- $storePrefix := printf "%s/" $storeRoot -}}
+{{- $zoneinfo := printf "%s/share/zoneinfo" $tzdata -}}
+{{- if not (hasPrefix $storePrefix $zoneinfo) -}}
+{{- fail (printf "tools.tzdata (%s) is not under the nix-store volume's mount point (%s), so the claimer cannot reach it through the volume every other store path in this chart reaches." $tzdata $storeRoot) -}}
+{{- end -}}
+{{- $zoneinfoSubPath := trimPrefix $storePrefix $zoneinfo -}}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -144,6 +167,14 @@ spec:
                 {{- toYaml .Values.nightly.claimer.resources | nindent 16 }}
               volumeMounts:
                 {{- include "forecats.volumeMounts" (dict "ctx" $ "names" (list "nix-store" "panels") "readOnly" true) | nindent 16 }}
+                # The store's zone database, at the path musl searches for a TZ
+                # name. This pod is the one that names the day the whole nightly is
+                # arranged around; the render pod is handed it (see the day test in
+                # templates/nightly-run-configmap.yaml).
+                - name: zoneinfo
+                  mountPath: {{ include "forecats.zoneinfoDir" . }}
+                  subPath: {{ $zoneinfoSubPath }}
+                  readOnly: true
                 # Two ConfigMaps, in two sibling directories: the script the claimer
                 # runs, and the manifest the claim substitutes the card into. The
                 # manifest is read by `envsubst` and the script is not, which is the
@@ -157,6 +188,11 @@ spec:
                   readOnly: true
           volumes:
             {{- include "forecats.volumes" . | nindent 12 }}
+            # The same claim the store volume above is, for the one directory of it
+            # this pod has to find by a name the image does not carry.
+            - name: zoneinfo
+              persistentVolumeClaim:
+                claimName: {{ required "persistence.volumes[].claimName is generated from forecatsStorage.volumes in nix/services/k3s.nix" $nixStore.claimName }}
             - name: run-script
               configMap:
                 name: forecats-nightly-run

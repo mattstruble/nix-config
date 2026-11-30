@@ -171,6 +171,14 @@
       system.extraDependencies = [
         config.system.build.strata
         config.system.build.swapHeadEnd
+        # The zone database the forecats claimer mounts at the path its C library
+        # searches for a zone name (`tools.tzdata` in the forecats values above, same
+        # discarded string context as the two bundles). The host already carries a
+        # tzdata — `time.timeZone` puts it behind /etc/localtime — but that is the
+        # tzdata of the system config, not a dependency of the manifest that names
+        # one; naming it here is what makes the path in the manifest a path the
+        # deploy ships.
+        pkgs.tzdata
         # The CUDA diffusion CLI the nightly renders with. nixpkgs'
         # stable-diffusion-cpp refuses the image-pruned H3 GGUF (its version
         # detector wants the audio tensors the pruned file does not carry), so

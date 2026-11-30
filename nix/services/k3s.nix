@@ -630,8 +630,8 @@ in
         # name that lives here.
         prometheus:
           ruleReleaseLabel: "${kpsRelease}"
-        # The four binaries a claim is made of, as store paths the store volume
-        # mounts read-only: the shim that chooses the card, the API client that
+        # What a claim is made of, as store paths the store volume mounts
+        # read-only: the shim that chooses the card, the API client that
         # creates the pod carrying it, and the substitution that puts the chosen
         # card into that pod's spec. Each is already in this system's closure for a
         # reason of its own — `system.build.swapHeadEnd` is a toplevel build product,
@@ -649,6 +649,20 @@ in
           # 128Mi claimer before the kubectl help text renders. kubectl from nixpkgs
           # reads the in-cluster ServiceAccount config natively, which is the only
           # config a pod has.
+          # The zone database, and not a binary. The claimer's base is
+          # python:3.12-alpine; musl resolves a `TZ` name only against
+          # `/usr/share/zoneinfo` and answers a name it cannot find with UTC and no
+          # error — at the scheduled 03:00 local of a place ahead of UTC that is
+          # yesterday, and yesterday's published panel is a dedup hit that exits 0
+          # and leaves the day undrawn. The chart mounts this path's
+          # `share/zoneinfo` where musl looks, through the same store volume the
+          # binaries above are read through, so the pod installs no package and opens
+          # no connection; an `apk add tzdata` at the top of the loop is the
+          # alternative, and it makes knowing what day it is a network dependency.
+          # `system.extraDependencies` in nix/hosts/mjolnir/default.nix is what puts
+          # this path in the deploy's closure — being reachable through the store
+          # volume is not that.
+          tzdata: ${builtins.unsafeDiscardStringContext pkgs.tzdata}
         claim:
           podClaimWindowSeconds: ${toString forecatsPodClaimWindowSeconds}
           serviceAccount: ${forecatsClaimerServiceAccount}

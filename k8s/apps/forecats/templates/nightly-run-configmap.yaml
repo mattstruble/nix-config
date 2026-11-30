@@ -64,6 +64,7 @@ data:
     set -eu
 
     panels_dir='{{ $panels.mountPath }}'
+    zoneinfo_dir='{{ include "forecats.zoneinfoDir" . }}'
     render_ref=/tmp/render-job.ref
     deadline=$(( $(date +%s) + {{ $runDeadline }} ))
 
@@ -74,6 +75,20 @@ data:
     # ask spends a card, and possibly a model's warm slot, to say nothing.
     if [ ! -x "$panels_dir" ]; then
       echo "forecats-nightly: $panels_dir is absent or not searchable by this pod's uid; cannot look for a panel" >&2
+      exit 1
+    fi
+
+    # The place's zone has to be a file this pod can read, for the same reason the
+    # directory above does: the day test below asks the clock in it, and a zone this
+    # pod cannot resolve is answered as UTC with no error at all. At the scheduled
+    # 03:00 local, UTC is yesterday for every place ahead of the prime meridian, and
+    # yesterday's panel is a dedup hit — the run exits 0, the Job reports Complete,
+    # and the wall keeps yesterday's picture. Nothing on the night says so: the only
+    # thing that notices is ForecatsPanelNotDrawn, a day and a stale threshold later.
+    # The database is the store's, mounted at $zoneinfo_dir by
+    # templates/nightly-cronjob.yaml; a name it does not hold fails here, named.
+    if [ ! -r "$zoneinfo_dir/$FORECATS_PLACE_TIMEZONE" ]; then
+      echo "forecats-nightly: $FORECATS_PLACE_TIMEZONE is not a zone this pod can read under $zoneinfo_dir; the day cannot be named in it" >&2
       exit 1
     fi
 
@@ -106,16 +121,20 @@ data:
 
     attempt=0
     while :; do
-      # The day the pipeline would render, from the place's own timezone, because
-      # the panel is named by that date and a second render of a date would
-      # overwrite the only panel it has. Asking again per attempt rather than once
-      # is what keeps a run that starts at the end of a day from drawing the wrong
-      # one. A claimer whose image has no zone database falls back to UTC, which
-      # makes this test miss for a few hours around midnight and never makes it
-      # wrong: the render pod then finds the panel and exits 0, the same answer one
-      # attempt later.
-      # The day this run is for. The zone clock answers for a nightly; the
-      # override is what a backfill sets on its manual job, and the export below
+      # The day this run is for, in the place's own zone, because the panel is named
+      # by that date and a second render of a date would overwrite the only panel it
+      # has. Asking again per attempt rather than once is what keeps a run that
+      # starts at the end of a day from drawing the wrong one.
+      #
+      # The zone clock, and not `date -u`: the panel of a place ahead of UTC carries
+      # that place's calendar day, and at 03:00 local the UTC clock is still on the
+      # day before it. A UTC answer here is not a late dedup — it is yesterday's
+      # panel name, which exists, so the test below exits 0 and today is never
+      # drawn. The precondition above is what keeps the answer from being UTC: the
+      # image ships no zone database, and the one it reads is mounted by
+      # templates/nightly-cronjob.yaml.
+      #
+      # The override is what a backfill sets on its manual job, and the export below
       # is what carries it to the render pod beside the card — through the same
       # substitution, so a run for a day that is not today needs no second path
       # through the claim.

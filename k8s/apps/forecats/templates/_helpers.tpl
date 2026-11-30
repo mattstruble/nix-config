@@ -205,6 +205,18 @@ less than the pod needs.
 {{- end -}}
 
 {{- /*
+Where a container's C library looks a zone name up. It is compiled into musl, so
+it is a fact about the base image rather than a choice here, and it is the one
+path two templates have to agree on: templates/nightly-cronjob.yaml mounts the
+store's zone database there and templates/nightly-run-configmap.yaml refuses a
+run whose place zone is not a readable file under it. A name the directory does
+not hold is answered as UTC with no error, which is why neither side may guess.
+*/ -}}
+{{- define "forecats.zoneinfoDir" -}}
+/usr/share/zoneinfo
+{{- end -}}
+
+{{- /*
 The address a viewer reports a suspected violation of the MiniMax H3 grant to.
 It is required by the render and by the pipeline's publish stage, and it is the
 one value in this chart that an obligation, rather than a preference, put there.

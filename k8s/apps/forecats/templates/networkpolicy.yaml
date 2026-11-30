@@ -46,10 +46,13 @@ spec:
               kubernetes.io/metadata.name: kube-system
           podSelector:
             matchLabels:
-              # k3s labels its own traefik pod this; the wiki's policy names the
-              # same peer for the same reason, and a wrong label here is a panel
-              # that times out with a green Ingress.
-              k8s-app: traefik
+              # The peer is the edge in kube-system, named the way the wiki chart
+              # names it in its own templates/networkpolicy.yaml: the traefik chart
+              # labels its pod `app.kubernetes.io/name: traefik`, and a key chosen
+              # here that the edge does not carry is a panel that times out with a
+              # green Ingress — a NetworkPolicy whose selector matches nothing
+              # reports nothing.
+              app.kubernetes.io/name: traefik
       ports:
         - protocol: TCP
           port: {{ .Values.viewer.port }}
