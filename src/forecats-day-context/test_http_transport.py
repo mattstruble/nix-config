@@ -36,8 +36,10 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
+from day_context import http_transport
 from day_context.contracts import FailureKind
 from day_context.http_transport import (
+    FETCHED_SCHEMES,
     MAX_RESPONSE_BYTES,
     HttpError,
     MalformedPayload,
@@ -285,19 +287,40 @@ def test_a_scheme_outside_the_named_set_is_refused_by_naming_what_is_fetched(sch
 
     `ftp`, `ws` and a typo are scheme names and a token matches the scheme
     grammar too, so no test on the text separates them and the refusal states
-    only what is true of all of them: https is what this fetcher opens. The host
+    only what is true of all of them: the set this fetcher opens. The host
     prefix still names the feed, and the scheme-position text reaches no reason.
     """
     failure = _raised(UrllibFetcher().get_text, url)
     reason = as_failure("ics-feed", failure).reason
 
     assert isinstance(failure, UnsupportedScheme)
-    assert "https" in failure.reason
+    assert failure.reason == (
+        "the address's scheme is not one this fetcher opens; it opens "
+        + " and ".join(sorted(FETCHED_SCHEMES))
+    )
     assert scheme not in failure.reason
     assert scheme not in reason
     for spelling in TOKEN_SPELLINGS:
         assert spelling not in str(failure), url
         assert spelling not in reason, url
+
+
+def test_the_refusal_of_an_unnamed_scheme_follows_the_fetched_set(monkeypatch):
+    """The sentence is read off `FETCHED_SCHEMES`, not written down beside it.
+
+    The literal this replaces named `https` as the only fetched scheme at the
+    same time as `file:` was being read, and no assertion on a substring of it
+    could see that. Growing the set here and watching the sentence grow with it
+    is the one check that separates a derived message from a second copy.
+    """
+    refused = f"ftp://{HOST}/feed.ics"
+    refused_before = _raised(UrllibFetcher().get_text, refused).reason
+    monkeypatch.setattr(http_transport, "FETCHED_SCHEMES", FETCHED_SCHEMES | {"gopher"})
+
+    refused_after = _raised(UrllibFetcher().get_text, refused).reason
+
+    assert refused_after != refused_before
+    assert "gopher" in refused_after
 
 
 def test_a_missing_file_address_keeps_the_words_the_operating_system_used(tmp_path):

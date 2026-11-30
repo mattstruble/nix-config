@@ -217,18 +217,18 @@ class UnsupportedScheme(HttpError):
     names the scheme only when it is one of `NAMED_SCHEMES`; outside that set
     the scheme's text is not repeated at all, because quoting arbitrary
     scheme-position text is how a credential would reach the reason — the host
-    prefix already names the feed. What such a refusal says instead is what the
-    fetcher accepts, the one thing true of every scheme outside the set.
+    prefix already names the feed. What such a refusal says instead is the set
+    this fetcher opens, spelled from `FETCHED_SCHEMES` itself: the one thing
+    true of every scheme outside the set, and a sentence naming the members by
+    hand is a second copy of it that goes stale the day the set changes.
     """
 
     def __init__(self, url: str, scheme: str) -> None:
         if scheme in NAMED_SCHEMES:
             reason = f"a {scheme} address is never fetched, because the address is a credential"
         else:
-            reason = (
-                "the address's scheme is not one this fetcher opens; "
-                "https is the only scheme it fetches"
-            )
+            opened = " and ".join(sorted(FETCHED_SCHEMES))
+            reason = f"the address's scheme is not one this fetcher opens; it opens {opened}"
         super().__init__(url, reason)
         self.scheme = scheme
 
