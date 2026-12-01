@@ -44,6 +44,8 @@ spec:
                   operator: In
                   values:
                     - {{ required "server.nodeLabel: the node this pod and its PV are welded to" .Values.server.nodeLabel }}
+      tolerations:
+        {{- toYaml .Values.server.tolerations | nindent 8 }}
       containers:
         - name: server
           image: {{ required "server.image is required" .Values.server.image }}

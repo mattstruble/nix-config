@@ -4,13 +4,14 @@
 
   # Files prefixed with _ are excluded from import-tree auto-discovery
   flake.modules.nixos.roque =
-    { pkgs, ... }:
+    { pkgs, config, ... }:
     {
       imports =
         (with inputs.self.modules.nixos; [
           tier-server
           intel-hardware
           homelab
+          k3s
           autoaspm
         ])
         ++ [
@@ -25,6 +26,35 @@
 
       networking.hostName = "roque";
       system.stateVersion = "25.05";
+
+      # ── k3s agent (the cluster's second node) ───────────────────────────
+      # The roborock server is the workload that made the join worth doing:
+      # it needs a node that is up when mjolnir is not (driver bumps,
+      # reboots), and it needs nothing mjolnir is good at (no GPU, one small
+      # stateful pod). The taint keeps everything else off this node —
+      # unpinned pods would otherwise be free to land here the moment it
+      # joins — and the roborock chart is the only workload that carries the
+      # matching toleration.
+      services.k3s.enable = true;
+      services.k3s.role = "agent";
+      services.k3s.serverAddr = "https://10.0.0.4:6443";
+      services.k3s.tokenFile = config.sops.secrets."services/k3s/agent-token".path;
+      # The stable `storage` label, the same scheme mjolnir's PVs select on:
+      # the roborock PV and its pod both select on it, so a node rename
+      # strands both together instead of either alone.
+      services.k3s.nodeLabel = [ "storage=roque" ];
+      services.k3s.extraFlags = [ "--node-taint" "dedicated=roborock:NoSchedule" ];
+
+      # Flannel VXLAN between the nodes (UDP 8472, node IP to node IP), and
+      # the kubelet port from the pod CIDR for the kube-prometheus-stack's
+      # cluster-wide kubelet scrape. 10.0.0.4 is mjolnir; 10.42.0.0/16 is
+      # k3s' default cluster-cidr (services.k3s cluster-cidr is not exposed
+      # by the nix k3s module — the same constant the server's oneshot
+      # asserts against).
+      networking.firewall.extraInputRules = ''
+        udp dport 8472 ip saddr 10.0.0.4 accept
+        tcp dport 10250 ip saddr 10.42.0.0/16 accept
+      '';
 
       environment.systemPackages = with pkgs; [
         pciutils

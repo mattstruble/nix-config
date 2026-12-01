@@ -1231,14 +1231,30 @@ in
         # account anyway: `forecats-stage-inputs`, the other half of the same
         # package, is the runbook step that places the weights and the reference
         # photos, and it runs on this host by hand.
-        environment.systemPackages = [ cfg.forecats.pipelinePackage ];
+        # The environment.systemPackages, sops, chart-render, oneshot and
+        # firewall definitions below are guarded on role == "server" where
+        # inline: this module is imported by the agent host (roque) too, and
+        # the wiki/forecats sops files are deliberately not decryptable
+        # there — an unguarded declaration would fail roque's whole
+        # activation, not just the parts that never run on it.
+        environment.systemPackages =
+          lib.mkIf (cfg.role == "server") [ cfg.forecats.pipelinePackage ];
 
-        # Host dir for the Postgres static PV (LiteLLM key store). Pre-owned by
-        # uid 999 (the postgres image user) so the non-root pod can write it —
-        # the cluster's non-root policy forbids a root chown initContainer, and
-        # local-path PVs are root-owned. See k8s/manifests/local-pvs.yaml.
-        systemd.tmpfiles.rules = [
-          "d /var/lib/postgres-data 0700 999 999 -"
+        # One assignment, two layers: the roborock rule applies on every k3s
+        # host (the PV binds on roque, storage=roque; the rule is harmless on
+        # mjolnir and keeps the shared module as the directory's owner), the
+        # rest only on the server.
+        systemd.tmpfiles.rules = lib.mkMerge [
+          [
+            "d ${roborockStorage.hostPath} 0770 ${toString roborockStorage.serverUid} ${toString roborockStorage.serverGid} -"
+          ]
+          (lib.mkIf (cfg.role == "server") ([
+            # Host dir for the Postgres static PV (LiteLLM key store).
+            # Pre-owned by uid 999 (the postgres image user) so the non-root
+            # pod can write it — the cluster's non-root policy forbids a root
+            # chown initContainer, and local-path PVs are root-owned. See
+            # k8s/manifests/local-pvs.yaml.
+            "d /var/lib/postgres-data 0700 999 999 -"
           # The wiki's PV is one host directory mounted into both workloads by
           # subPath, so both subdirectories are pre-owned here. Same reason as
           # postgres above: these pods cannot chown for themselves, and
@@ -1247,10 +1263,6 @@ in
           "d ${wikiStorage.hostPath} 0755 root root -"
           "d ${wikiStorage.hostPath}/mysql 0750 ${toString wikiStorage.databaseUid} ${toString wikiStorage.databaseGid} -"
           "d ${wikiStorage.hostPath}/bookstack 0770 ${toString wikiStorage.bookstackUid} ${toString wikiStorage.bookstackGid} -"
-          # The roborock PV binds on roque (storage=roque), not here; the rule
-          # is harmless on mjolnir and means the shared module owns the
-          # directory on whichever host the PV eventually binds to.
-          "d ${roborockStorage.hostPath} 0770 ${toString roborockStorage.serverUid} ${toString roborockStorage.serverGid} -"
           # Each forecats volume points at one of these: a local PV whose host path
           # is absent leaves its pod in ContainerCreating saying only that the host
           # directory does not exist. The mode and owner of each come from
@@ -1265,11 +1277,12 @@ in
           v = forecatsVolume name;
           d = forecatsVolumeDirectory name;
         in "d ${v.hostPath} ${d.mode} ${toString d.uid} ${toString d.gid} -")
-        (builtins.filter (name: (forecatsVolume name).createDirectory) forecatsVolumeNames);
+        (builtins.filter (name: (forecatsVolume name).createDirectory) forecatsVolumeNames)))
+        ];
 
         # Monitoring secrets (mjolnir-decryptable). Consumed by the rendered
         # kps values (telegram) + the grafana admin Secret (grafanaPw) above.
-        sops.secrets = {
+        sops.secrets = lib.mkIf (cfg.role == "server") {
           "services/monitoring/grafana-admin-password" = {
             sopsFile = ./homelab/homelab-secrets.yaml;
           };
@@ -1379,14 +1392,18 @@ in
         # Materialise secrets in the activation script (setupSecrets) instead of
         # a systemd oneshot at boot — the aiChart activation script below reads
         # them and must run after they exist.
-        sops.useSystemdActivation = false;
+        sops.useSystemdActivation = lib.mkIf (cfg.role == "server") false;
 
         services.k3s = {
-          role = "server";
-          appChartValues = chartBuildValuesText;
-          # Lean: no metrics-server (model pods expose their own --metrics later).
-          # traefik + coredns kept (LAN-name ingress).
-          disable = [ "metrics-server" ];
+          # mkDefault so an agent host can override it: two plain assignments
+          # to this option are a module-system conflict, not an override.
+          role = lib.mkDefault "server";
+          # The chart values are a server concern: they feed the render the
+          # activation applies. Lean: no metrics-server (model pods expose
+          # their own --metrics later); traefik + coredns kept (LAN-name
+          # ingress).
+          appChartValues = lib.mkIf (cfg.role == "server") chartBuildValuesText;
+          disable = lib.mkIf (cfg.role == "server") [ "metrics-server" ];
 
           # Stable label for the local PVs' nodeAffinity
           # (k8s/manifests/local-pvs.yaml): selecting on kubernetes.io/hostname
@@ -1396,7 +1413,7 @@ in
           # nvidia-container-toolkit only sets nixos-nvidia-cdi=enabled, which
           # the chart doesn't know about — without this label DCGM schedules 0
           # replicas). Set here so it's stable and under our control.
-          nodeLabel = [
+          nodeLabel = lib.mkIf (cfg.role == "server") [
             "storage=mjolnir"
             "nvidia.com/gpu.present=true"
           ];
@@ -1404,7 +1421,7 @@ in
           # containerd nvidia runtime: pods set runtimeClassName: nvidia +
           # env NVIDIA_VISIBLE_DEVICES=<gpu> to get a SPECIFIC GPU (the runtime
           # injects the nix-store driver libs).
-          containerdConfigTemplate = ''
+          containerdConfigTemplate = lib.mkIf (cfg.role == "server") ''
             {{ template "base" . }}
 
             [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.nvidia]
@@ -1440,8 +1457,8 @@ in
         # inside strings, which Nix does NOT track as a dependency on its own —
         # without this the paths are never built and the apply fails at deploy
         # time.
-        system.build =
-          {
+        system.build = lib.mkIf (cfg.role == "server")
+          ({
             # kps chart (fetched .tgz) — rendered at activation, not build time.
             kpsChart = kpsChart;
             # Applied only from inside the oneshot's script string below, so
@@ -1453,7 +1470,7 @@ in
           }
           // lib.mapAttrs' (
             name: chart: lib.nameValuePair "${name}ChartRendered" chart
-          ) (appChartRenders // monitoringChartRendered);
+          ) (appChartRenders // monitoringChartRendered));
 
         # Apply the rendered loki/alloy/ai/dcgm charts, and render + apply kps,
         # as a systemd oneshot AFTER k3s is up. Runs as root, `k3s kubectl` picks
@@ -1473,7 +1490,7 @@ in
         # changes the rendered charts (the script embeds them), so charts are
         # applied exactly when they change. The retry loop below covers k3s
         # taking a few seconds to become ready after (re)start.
-        systemd.services.ai-chart-apply = {
+        systemd.services.ai-chart-apply = lib.mkIf (cfg.role == "server") {
           description = "Apply k8s charts to k3s after k3s is ready";
           after = [ "k3s.service" ];
           requires = [ "k3s.service" ];
@@ -2267,12 +2284,17 @@ in
         # explicit nftables rule scoped to the pod CIDR (clusterCidr above;
         # the activation script fails the apply if the running cluster
         # diverges from it) instead.
-        networking.firewall.allowedTCPPorts = [ 6443 ];
+        networking.firewall.allowedTCPPorts = lib.mkIf (cfg.role == "server") [ 6443 ];
         # extraInputRules is appended to the input-allow chain (nftables
-        # backend; extraCommands is iptables-only and asserts here).
-        networking.firewall.extraInputRules = ''
-          tcp dport { 9100, 10250 } ip saddr ${clusterCidr} accept
-        '';
+        # backend; extraCommands is iptables-only and asserts here). The VXLAN
+        # allow is what flannel needs the moment a second node joins: without
+        # it, roque's pods are unreachable from here and mjolnir's from there,
+        # and the failure is a routing timeout, not a firewall log.
+        networking.firewall.extraInputRules =
+          lib.mkIf (cfg.role == "server") ''
+            tcp dport { 9100, 10250 } ip saddr ${clusterCidr} accept
+            udp dport 8472 ip saddr 10.0.0.6 accept
+          '';
         # NOTE: the LiteLLM gateway's hostPort 8000 is NOT covered by the
         # firewall above — hostPort traffic is DNAT'd via PREROUTING to the
         # pod CNI interface and never traverses the INPUT chain that

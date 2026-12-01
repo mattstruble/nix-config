@@ -53,6 +53,16 @@ server:
   # "the node is not joined yet".
   nodeLabel: roque
 
+  tolerations:
+    # roque carries the taint `dedicated=roborock:NoSchedule` (set at join,
+    # nix/hosts/roque), which is what keeps every other workload off it. This
+    # is the one toleration: if a second workload ever needs roque, it gets
+    # its own taint+toleration pair, not this one.
+    - key: dedicated
+      operator: Equal
+      value: roborock
+      effect: NoSchedule
+
   resources:
     requests:
       # Upstream's own requirement: >=1 CPU and 1 GB while onboarding runs its
