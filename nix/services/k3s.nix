@@ -1251,7 +1251,6 @@ in
           # is harmless on mjolnir and means the shared module owns the
           # directory on whichever host the PV eventually binds to.
           "d ${roborockStorage.hostPath} 0770 ${toString roborockStorage.serverUid} ${toString roborockStorage.serverGid} -"
-        ];
           # Each forecats volume points at one of these: a local PV whose host path
           # is absent leaves its pod in ContainerCreating saying only that the host
           # directory does not exist. The mode and owner of each come from
