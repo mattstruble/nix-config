@@ -86,9 +86,14 @@ jobs:
                       found.add((f, d.get("packageName"), d.get("currentValue")))
 
           def count(pattern, path):
-              out = subprocess.run(["grep", "-rhoE", pattern, path],
+              # Distinct (file, digest) pairs, matching renovate's own
+              # identity granularity: the same image pinned twice in one file
+              # is one dependency to renovate and one identity here, so the
+              # sides can agree on a file that carries an image for two
+              # resources without either side dropping the pin.
+              out = subprocess.run(["grep", "-rHoE", pattern, path],
                                    capture_output=True, text=True).stdout
-              return len([l for l in out.splitlines() if l.strip()])
+              return len({l.strip() for l in out.splitlines() if l.strip()})
 
           # Deliberately key-agnostic. Counting `@sha256:<64hex>` occurrences says
           # "a digest pin exists here" without restating the manager's pattern: if
