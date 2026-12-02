@@ -36,7 +36,10 @@ spec:
       automountServiceAccountToken: false
       affinity:
         nodeAffinity:
-          required:
+          # Pod-spec spelling: requiredDuringSchedulingIgnoredDuringExecution.
+          # The short `required` form exists only on PV nodeAffinity — I had
+          # copied it from the PV manifest and the API server rejected it.
+          requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
                   # The stable `storage` label, not kubernetes.io/hostname: a node
