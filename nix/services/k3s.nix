@@ -2254,8 +2254,8 @@ in
                     ) \
                     && $KCTL create secret generic roborock-config \
                         --namespace roborock \
-                        --from-file=config.toml="$T/roborock-config.toml" \
-                        --from-file=cloudflare-token="$T/roborock-cloudflare-token" \
+                        --from-file=CONFIG_TOML="$T/roborock-config.toml" \
+                        --from-file=CLOUDFLARE_TOKEN="$T/roborock-cloudflare-token" \
                         --dry-run=client -o yaml | label_all roborock "true" > "$T/roborock-secret.json" \
                     && nonempty "$T/roborock-secret.json" "create secret generic" \
                     && cat "$T/roborock-secret.json" "$T/roborock-chart.json" > "$T/roborock.yaml" \
