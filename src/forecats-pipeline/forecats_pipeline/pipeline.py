@@ -188,7 +188,17 @@ def run_nightly(
         generator.scene_for(context, household, upcoming=upcoming)
         if generator
         else None
-    ) or table_scene(context, household)
+    )
+    if scene is None:
+        # A fallback panel is honest about itself: the published line names it,
+        # so two days of "the table answered" in a log reads as the model call
+        # being down, which is what two identical panels look like from the
+        # couch.
+        why = "no model is configured" if generator is None else (
+            "the model call failed or timed out"
+        )
+        print(f"scene: table fallback ({why})")
+        scene = table_scene(context, household)
     caption = draft_caption(context, household, scene, location=location.name)
     # The seed is the date: re-running a date would reproduce the same picture,
     # and a provenance file that names a seed names the day it belongs to. The
@@ -419,6 +429,12 @@ def _researcher(output_dir: Path) -> OccasionResearcher | None:
         api_key=key,
         model=os.environ.get(RESEARCH_MODEL_ENV, "gemma-4-26b-a4b"),
         cache_path=output_dir / "research-cache.json",
+        # The 03:00 model is asleep: a wake is a card claim plus a cold MTP
+        # load, ~150 s measured. The stage default of 60 s expired mid-wake,
+        # and the brief that followed timed out against a model still
+        # loading — two silent fallbacks a night. The run deadline is 7200 s;
+        # two 300 s calls fit inside one attempt with the render to spare.
+        timeout=300.0,
     )
 
 
@@ -440,6 +456,9 @@ def _generator(output_dir: Path) -> ActivityGenerator | None:
         model=os.environ.get(RESEARCH_MODEL_ENV, "gemma-4-26b-a4b"),
         history_path=output_dir / "activity-history.json",
         cache_path=output_dir / "activity-cache.json",
+        # Same wake path, same reasoning: the brief may be the call that
+        # pays the cold start when the research cache answered without one.
+        timeout=300.0,
     )
 
 
