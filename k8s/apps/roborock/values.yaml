@@ -1,0 +1,95 @@
+# Values for the roborock chart (local_roborock_server, on roque).
+#
+# The namespace deliberately carries NO PSS enforce label — the same pattern
+# as the default namespace whose gateway pod uses hostPort 8000 — because
+# k3s 1.36's PSS forbids hostPort at both restricted and baseline, and the
+# hostPorts (555 HTTPS, 8881 MQTT/TLS) are this workload's whole ingestion
+# path — the vacuum, the app and Home Assistant enter through them. The
+# container itself meets restricted-grade settings everywhere else
+# (deployment.yaml below); what bounds the pod is the NetworkPolicy plus the
+# UniFi firewall policies it mirrors (RUNBOOK.md).
+#
+# `namespace`, `server.timezone`/`uid`/`gid`, the listener ports, everything
+# under `persistence:` and `ingress.cidrs` are deliberately absent: nix
+# supplies them at render (`roborockStorage`, `clusterTimeZone` and
+# `roborockIngressCidrs` in nix/services/k3s.nix), because the namespace the
+# apply pass uses, the uid the host directory is owned by, the PV capacity,
+# the ports the config and the hostPort must agree on, and the LAN/VLAN
+# ranges allowed to reach the vacuum's server are the same facts read by
+# other software (tmpfiles, the static PV, the config skeleton, the kubectl
+# create secret). `just k8s-render` and the CI preview pass the same file; a
+# bare `helm template` fails the `required` guards rather than rendering
+# defaults.
+#
+# No template emits `metadata.namespace`; the apply's `-n roborock` fixes it.
+# The one namespace written into a manifest is the PV's `claimRef`, because a
+# PV whose `claimRef` names the wrong namespace stays `Available` forever and
+# says nothing.
+#
+# There is deliberately no Service and no Ingress: the vacuum, the phone and
+# Home Assistant enter through the pod's hostPorts on roque (555 HTTPS, 8881
+# MQTT/TLS), and TLS termination happens inside the container. A Service would
+# be a second address for the same listener that nothing uses.
+
+secret:
+  # Created by the chart apply pass in nix/services/k3s.nix from sops material;
+  # this chart only references it. The keys are the chart's own
+  # (CONFIG_TOML/CLOUDFLARE_TOKEN, matching the items block below) and the
+  # activation mints them with the same --from-file prefixes — the name and
+  # the keys are two halves of one convention, so SECRETS.md is where the
+  # pairing is documented.
+  name: roborock-config
+
+server:
+  # ghcr publishes version tags (1.2.0 is the latest stable at the time of
+  # pinning); a versioned tag is what lets Renovate's regex manager read and
+  # bump the pin. The digest is the index digest (scripts/resolve-digest.sh).
+  image: ghcr.io/python-roborock/local_roborock_server:1.2.0@sha256:3441a7cbde8119388d49392aac5e8c21523b25f71e226fbaf637a505d1ac8b6e
+
+  # The ports are nix's (roborockStorage): the config skeleton's listener
+  # ports and these containerPort/hostPort values are one fact, and a hostPort
+  # mapped to a container listening on a different port is a pod that starts
+  # and serves nothing.
+
+  # Where the pod may be scheduled. The local PV is pinned to the same node
+  # label, so a pod that lost its node would also lose its data - this
+  # affinity is what keeps them together, not what pins a busy workload.
+  # `storage=roque` is set by the k3s agent config when roque joins the
+  # cluster (the same stable label scheme mjolnir's PVs select on); until
+  # that label exists the pod stays Pending, which is the correct answer to
+  # "the node is not joined yet".
+  nodeLabel: roque
+
+  tolerations:
+    # roque carries the taint `dedicated=roborock:NoSchedule` (set at join,
+    # nix/hosts/roque), which is what keeps every other workload off it. This
+    # is the one toleration: if a second workload ever needs roque, it gets
+    # its own taint+toleration pair, not this one.
+    - key: dedicated
+      operator: Equal
+      value: roborock
+      effect: NoSchedule
+
+  resources:
+    requests:
+      # Upstream's own requirement: >=1 CPU and 1 GB while onboarding runs its
+      # key-generation step; the docs say the handshake silently stalls under
+      # starvation.
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+  probes:
+    # The exec form, not httpGet: the listener is HTTPS with a real
+    # certificate for api-rr.local.struble.app, and a kubelet probe hitting
+    # https://<podIP>:555/admin would fail hostname verification. curl is in
+    # the image (upstream's own compose healthcheck uses it, with the same
+    # -k). `/admin` is the dashboard route upstream probes too.
+    startup:
+      period: 10
+      failureThreshold: 30
+    readiness:
+      period: 30
+      failureThreshold: 3

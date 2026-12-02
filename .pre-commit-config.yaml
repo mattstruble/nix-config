@@ -40,6 +40,12 @@ repos:
     rev: v2.2.6
     hooks:
       - id: codespell
+        # Sops-encrypted files are ciphertext: any two-letter pair can appear
+        # in the base64, a -w "fix" would rewrite the blob, and every
+        # re-encryption re-rolls the dice. detect-secrets excludes the same
+        # set already (anchored to the two directories that hold sops
+        # ciphertext).
+        exclude: ^nix/(services/homelab|users)/.*secrets\.yaml$
         # 'mane' is the ruff of fur on a cat's neck, which the forecats household
         # file has to describe accurately; codespell reads it as a typo for 'main'.
         args: [-w, --ignore-words-list=mane]

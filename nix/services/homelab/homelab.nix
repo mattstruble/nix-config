@@ -12,6 +12,18 @@ in
     }:
     {
       sops.secrets = {
+        # The token an agent host uses to join the k3s cluster (read off
+        # mjolnir's /var/lib/rancher/k3s/server/token — k3s' cluster token,
+        # which authorizes a join as a server member too: k3s 1.36's `k3s
+        # token create` has no role-restricted form, so this credential is
+        # full-join and the name must not promise otherwise). Declared here —
+        # not in nix/services/k3s.nix — because the agent host is the reader,
+        # and this file's recipient list (human + mjolnir + roque) is the one
+        # set that includes it; the k3s module's own sops files are
+        # deliberately mjolnir-only.
+        "services/k3s/agent-token" = {
+          sopsFile = ./homelab-secrets.yaml;
+        };
         "services/karakeep/env" = {
           sopsFile = ./homelab-secrets.yaml;
         };

@@ -158,6 +158,10 @@ in
       # option, so this literal is the single source of truth for both the
       # nftables rule below and the activation script's divergence check.
       clusterCidr = "10.42.0.0/16";
+      # roque's LAN address (UniFi DHCP reservation), the VXLAN + kubelet
+      # peer in the server firewall rule below. 10.0.0.4 (mjolnir) is named
+      # in roque's config beside its own consumers.
+      roqueLanIp = "10.0.0.6";
       # nvidia-container-runtime in CDI mode: reads the host's nvidia CDI spec
       # (which carries the nix-store driver-lib mounts + the nvidia-cdi-hook) and
       # injects the GPU selected by NVIDIA_VISIBLE_DEVICES. The hook-mode runtime
@@ -252,6 +256,7 @@ in
         # no --namespace, so .Release.Namespace would answer "default" and the
         # alert would watch a namespace the CronJob never runs in.
         namespace: ${wikiStorage.claimNamespace}
+        timezone: ${clusterTimeZone}
         bookstack:
           uid: ${toString wikiStorage.bookstackUid}
           gid: ${toString wikiStorage.bookstackGid}
@@ -270,6 +275,147 @@ in
           egressCidrs:
         ${lib.concatMapStringsSep "\n" (c: "    - ${c}") cfg.wikiOidcEgressCidrs}
       '';
+
+      # ── roborock (local_roborock_server, on roque) ────────────────────
+      #
+      # The one app whose PV is welded to a node that is NOT the one this
+      # module runs on: the pod and its PV select on `storage=roque`, the label
+      # the k3s agent config sets when roque joins the cluster (the same
+      # stable label scheme the wiki's PV selects on). Until that join lands,
+      # the pod stays Pending — which is the correct answer to "the node is
+      # not there yet".
+      # The one timezone for everything cluster-side: vacuum schedules, cron
+      # jobs, container TZ envs all read the host's own `time.timeZone`
+      # (nix/system/nix-settings.nix), so there is exactly one place a zone
+      # change touches. A null zone would silently schedule by UTC.
+      clusterTimeZone = lib.throwIf (config.time.timeZone == null)
+        "services.k3s: chart timezone values are read from time.timeZone and this host leaves it null — set it rather than letting workloads schedule by UTC"
+        config.time.timeZone;
+      roborockStorage = {
+        hostPath = "/var/lib/roborock";
+        # 984 is unassigned on roque the way 983 is on mjolnir; the server
+        # runs as this uid and the host directory is pre-owned by the
+        # tmpfiles rule below.
+        serverUid = 984;
+        serverGid = 984;
+        size = "5Gi";
+        storageClass = "roborock-data";
+        claimName = "roborock-data";
+        claimNamespace = "roborock";
+        nodeLabel = "roque";
+        # The listener ports, interpolated into the config skeleton above and
+        # the chart's containerPort/hostPort/NetworkPolicy below: one source,
+        # because a hostPort mapped to a container listening on a different
+        # port is a pod that starts and serves nothing.
+        httpsPort = 555;
+        mqttTlsPort = 8881;
+        # What the vacuum's world calls the server. Consumed by
+        # roborockConfigText below and by nothing else — no chart template
+        # reads it, so it lives here and not in values.yaml, where it would
+        # be a second thing that can drift.
+        stackFqdn = "api-rr.local.struble.app";
+        region = "us";
+      };
+      # The `roborock-config` Secret: what the chart's secret volume mounts
+      # (key names hardcoded in the chart, matching --from-file=CONFIG_TOML/
+      # =CLOUDFLARE_TOKEN below). The sops values that feed them are
+      # roborockSopsKeys; see
+      # k8s/apps/roborock/SECRETS.md for why the whole config.toml is one
+      # Secret (the app accepts file references only for the Cloudflare
+      # token, so the password hashes and session secret must be inline in
+      # the assembled file).
+      roborockSopsKeys = [
+        "admin-password-hash"
+        "session-secret"
+        "protocol-login-email"
+        "protocol-pin-hash"
+        "acme-email"
+        "cloudflare-token"
+      ];
+      roborockSopsVar = k: "ROBOROCK_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] k)}";
+      roborockSecretReads = lib.concatMapStringsSep "\n"
+        (k: ''${roborockSopsVar k}="$(cat ${config.sops.secrets."services/roborock/${k}".path})"'')
+        roborockSopsKeys;
+      roborockSecretSentinelPairs = lib.concatMapStringsSep " "
+        (k: "\"${k}:${"$" + roborockSopsVar k}\"")
+        roborockSopsKeys;
+      # The config skeleton the apply pass assembles. The `''${ROBOROCK_*}`
+      # placeholders are filled by envsubst from sops in the oneshot; a value
+      # containing `$` (a pbkdf2 hash is full of them) is inserted verbatim
+      # by envsubst, which is why this is envsubst and not sed — sed's
+      # replacement text treats `$` and `&` specially.
+      roborockConfigText = ''
+        [network]
+        stack_fqdn = "${roborockStorage.stackFqdn}"
+        bind_host = "0.0.0.0"
+        https_port = ${toString roborockStorage.httpsPort}
+        mqtt_tls_port = ${toString roborockStorage.mqttTlsPort}
+        # The host's zone (nix/system/nix-settings.nix), the same single source
+        # the forecats nightly's CronJob schedules in — the vacuum's clock and
+        # schedules ride it too.
+        timezone = "${clusterTimeZone}"
+        region = "${roborockStorage.region}"
+
+        [broker]
+        # Embedded: the image ships mosquitto, and the broker is a subprocess
+        # of the server, not a peer workload.
+        mode = "embedded"
+        mosquitto_binary = "mosquitto"
+        enable_topic_bridge = true
+
+        [storage]
+        data_dir = "/data"
+
+        [logging]
+        max_size_mb = 10
+        backup_count = 3
+
+        [tls]
+        mode = "cloudflare_acme"
+        # The app issues base_domain + *.<base_domain>. Its own FQDN sits two
+        # labels under the apex on purpose (so the public `*.struble.app`
+        # wildcard at Cloudflare cannot see it), and a one-level wildcard does
+        # not cover a two-level name — base_domain is local.struble.app so
+        # the issued wildcard does.
+        base_domain = "local.struble.app"
+        email = "''${ROBOROCK_ACME_EMAIL}"
+        cloudflare_token_file = "/run/secrets/cloudflare-token"
+        renew_days_before = 30
+        renew_check_seconds = 43200
+        acme_server = "zerossl"
+
+        [admin]
+        password_hash = "''${ROBOROCK_ADMIN_PASSWORD_HASH}"
+        session_secret = "''${ROBOROCK_SESSION_SECRET}"
+        session_ttl_seconds = 86400
+        protocol_auth_enabled = true
+        new_connections_enabled = true
+        protocol_login_email = "''${ROBOROCK_PROTOCOL_LOGIN_EMAIL}"
+        protocol_login_pin_hash = "''${ROBOROCK_PROTOCOL_PIN_HASH}"
+
+        [turn]
+        # Disabled for v1: the camera feature is deliberately deferred (it
+        # needs its own short hostname, coturn and go2rtc).
+        mode = "disabled"
+      '';
+      roborockValuesText = ''
+        namespace: ${roborockStorage.claimNamespace}
+        server:
+          timezone: ${clusterTimeZone}
+          httpsPort: ${toString roborockStorage.httpsPort}
+          mqttTlsPort: ${toString roborockStorage.mqttTlsPort}
+          uid: ${toString roborockStorage.serverUid}
+          gid: ${toString roborockStorage.serverGid}
+        persistence:
+          size: ${roborockStorage.size}
+          claimName: ${roborockStorage.claimName}
+          storageClass: ${roborockStorage.storageClass}
+        ingress:
+          cidrs:
+        ${lib.concatMapStringsSep "\n" (c: "    - ${c}") cfg.roborockIngressCidrs}
+      '';
+      # The skeleton as a file for the oneshot's envsubst to read.
+      roborockConfigSkeleton = pkgs.writeText "roborock-config-skeleton.toml" roborockConfigText;
       # The PV is generated rather than checked against the claim: it is
       # pre-bound by claimRef, so a capacity below the claim's request never
       # binds and never errors.
@@ -320,6 +466,48 @@ in
                       operator: In
                       values:
                         - mjolnir
+      '';
+      roborockPvManifest = pkgs.writeText "roborock-local-pv.yaml" ''
+        # Generated from `roborockStorage` in nix/services/k3s.nix, which also
+        # owns the host directory (tmpfiles below) and the claim this volume
+        # binds to. Local, not NFS: the server writes device snapshots and
+        # ACME state continuously, and nothing about the vacuum's data wants a
+        # network filesystem. Not a hostPath in the pod: that would break the
+        # namespace's Pod Security posture.
+        apiVersion: v1
+        kind: PersistentVolume
+        metadata:
+          name: ${roborockStorage.claimName}
+          labels:
+            app.kubernetes.io/part-of: roborock
+        spec:
+          capacity:
+            storage: ${roborockStorage.size}
+          accessModes:
+            - ReadWriteOnce
+          # The device keys and onboarding state live here: a deleted claim
+          # means re-onboarding the vacuum, so the data outlives the claim.
+          persistentVolumeReclaimPolicy: Retain
+          storageClassName: ${roborockStorage.storageClass}
+          # Pre-bound to the roborock claim: while this PV sat Available, any
+          # claim in any namespace asking for this storage class could have
+          # won it, and a node-affinity-only PV on the wrong node never
+          # refuses anything.
+          claimRef:
+            namespace: ${roborockStorage.claimNamespace}
+            name: ${roborockStorage.claimName}
+          local:
+            path: ${roborockStorage.hostPath}
+          nodeAffinity:
+            required:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    # The stable `storage` label, not kubernetes.io/hostname:
+                    # a node rename would otherwise orphan the volume.
+                    - key: storage
+                      operator: In
+                      values:
+                        - ${roborockStorage.nodeLabel}
       '';
       forecatsVolumeNames = builtins.attrNames forecatsStorage.volumes;
       forecatsVolume = name: forecatsStorage.volumes.${name};
@@ -765,6 +953,7 @@ in
         # strataBundleValuesText above for why that link is the whole design.
         ai = strataBundleValuesText + headEndValuesText;
         wiki = wikiValuesText;
+        roborock = roborockValuesText;
         forecats = forecatsValuesText;
       };
 
@@ -935,6 +1124,22 @@ in
         '';
       };
 
+      options.services.k3s.roborockIngressCidrs = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          IPv4 CIDRs allowed to reach the roborock server's hostPorts (555
+          HTTPS, 8881 MQTT/TLS) through the NetworkPolicy: the main LAN, plus
+          the vacuum's deadzone VLAN and the HA zone before onboarding. The
+          UniFi firewall policies (k8s/apps/roborock/RUNBOOK.md) govern
+          the same boundary from outside the cluster — a client one list
+          blocks the other must too, so grow both together.
+
+          The chart fails the render on an empty list: an empty ingress list
+          is not "no restriction", it is a server no LAN client can reach.
+        '';
+      };
+
       options.services.k3s.aiChart = {
         strataBundle = lib.mkOption {
           type = lib.types.str;
@@ -1048,14 +1253,30 @@ in
         # account anyway: `forecats-stage-inputs`, the other half of the same
         # package, is the runbook step that places the weights and the reference
         # photos, and it runs on this host by hand.
-        environment.systemPackages = [ cfg.forecats.pipelinePackage ];
+        # The environment.systemPackages, sops, chart-render, oneshot and
+        # firewall definitions below are guarded on role == "server" where
+        # inline: this module is imported by the agent host (roque) too, and
+        # the wiki/forecats sops files are deliberately not decryptable
+        # there — an unguarded declaration would fail roque's whole
+        # activation, not just the parts that never run on it.
+        environment.systemPackages =
+          lib.mkIf (cfg.role == "server") [ cfg.forecats.pipelinePackage ];
 
-        # Host dir for the Postgres static PV (LiteLLM key store). Pre-owned by
-        # uid 999 (the postgres image user) so the non-root pod can write it —
-        # the cluster's non-root policy forbids a root chown initContainer, and
-        # local-path PVs are root-owned. See k8s/manifests/local-pvs.yaml.
-        systemd.tmpfiles.rules = [
-          "d /var/lib/postgres-data 0700 999 999 -"
+        # One assignment, two layers: the roborock rule applies on every k3s
+        # host (the PV binds on roque, storage=roque; the rule is harmless on
+        # mjolnir and keeps the shared module as the directory's owner), the
+        # rest only on the server.
+        systemd.tmpfiles.rules = lib.mkMerge [
+          [
+            "d ${roborockStorage.hostPath} 0770 ${toString roborockStorage.serverUid} ${toString roborockStorage.serverGid} -"
+          ]
+          (lib.mkIf (cfg.role == "server") ([
+            # Host dir for the Postgres static PV (LiteLLM key store).
+            # Pre-owned by uid 999 (the postgres image user) so the non-root
+            # pod can write it — the cluster's non-root policy forbids a root
+            # chown initContainer, and local-path PVs are root-owned. See
+            # k8s/manifests/local-pvs.yaml.
+            "d /var/lib/postgres-data 0700 999 999 -"
           # The wiki's PV is one host directory mounted into both workloads by
           # subPath, so both subdirectories are pre-owned here. Same reason as
           # postgres above: these pods cannot chown for themselves, and
@@ -1078,11 +1299,12 @@ in
           v = forecatsVolume name;
           d = forecatsVolumeDirectory name;
         in "d ${v.hostPath} ${d.mode} ${toString d.uid} ${toString d.gid} -")
-        (builtins.filter (name: (forecatsVolume name).createDirectory) forecatsVolumeNames);
+        (builtins.filter (name: (forecatsVolume name).createDirectory) forecatsVolumeNames)))
+        ];
 
         # Monitoring secrets (mjolnir-decryptable). Consumed by the rendered
         # kps values (telegram) + the grafana admin Secret (grafanaPw) above.
-        sops.secrets = {
+        sops.secrets = lib.mkIf (cfg.role == "server") {
           "services/monitoring/grafana-admin-password" = {
             sopsFile = ./homelab/homelab-secrets.yaml;
           };
@@ -1131,6 +1353,30 @@ in
           "services/wiki/oidc-client-secret" = {
             sopsFile = ./homelab/homelab-wiki-secrets.yaml;
           };
+          # Roborock (local_roborock_server). Same recipient shape as the
+          # wiki's file — the human and mjolnir, NOT roque — because the
+          # oneshot that assembles the config runs on mjolnir; roque only
+          # sees the resulting Secret through etcd. Separate file so the
+          # vacuum's credentials are not decryptable alongside every other
+          # homelab secret, and can be rotated alone.
+          "services/roborock/admin-password-hash" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+          };
+          "services/roborock/session-secret" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+          };
+          "services/roborock/protocol-login-email" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+          };
+          "services/roborock/protocol-pin-hash" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+          };
+          "services/roborock/acme-email" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+          };
+          "services/roborock/cloudflare-token" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+          };
           # The forecats place and its private calendar address. A fourth file
           # rather than more keys in homelab-secrets.yaml: sops re-encrypts a
           # whole file at once, so the household's coordinates and calendar
@@ -1168,14 +1414,18 @@ in
         # Materialise secrets in the activation script (setupSecrets) instead of
         # a systemd oneshot at boot — the aiChart activation script below reads
         # them and must run after they exist.
-        sops.useSystemdActivation = false;
+        sops.useSystemdActivation = lib.mkIf (cfg.role == "server") false;
 
         services.k3s = {
-          role = "server";
-          appChartValues = chartBuildValuesText;
-          # Lean: no metrics-server (model pods expose their own --metrics later).
-          # traefik + coredns kept (LAN-name ingress).
-          disable = [ "metrics-server" ];
+          # mkDefault so an agent host can override it: two plain assignments
+          # to this option are a module-system conflict, not an override.
+          role = lib.mkDefault "server";
+          # The chart values are a server concern: they feed the render the
+          # activation applies. Lean: no metrics-server (model pods expose
+          # their own --metrics later); traefik + coredns kept (LAN-name
+          # ingress).
+          appChartValues = lib.mkIf (cfg.role == "server") chartBuildValuesText;
+          disable = lib.mkIf (cfg.role == "server") [ "metrics-server" ];
 
           # Stable label for the local PVs' nodeAffinity
           # (k8s/manifests/local-pvs.yaml): selecting on kubernetes.io/hostname
@@ -1185,7 +1435,7 @@ in
           # nvidia-container-toolkit only sets nixos-nvidia-cdi=enabled, which
           # the chart doesn't know about — without this label DCGM schedules 0
           # replicas). Set here so it's stable and under our control.
-          nodeLabel = [
+          nodeLabel = lib.mkIf (cfg.role == "server") [
             "storage=mjolnir"
             "nvidia.com/gpu.present=true"
           ];
@@ -1193,7 +1443,7 @@ in
           # containerd nvidia runtime: pods set runtimeClassName: nvidia +
           # env NVIDIA_VISIBLE_DEVICES=<gpu> to get a SPECIFIC GPU (the runtime
           # injects the nix-store driver libs).
-          containerdConfigTemplate = ''
+          containerdConfigTemplate = lib.mkIf (cfg.role == "server") ''
             {{ template "base" . }}
 
             [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.nvidia]
@@ -1215,6 +1465,9 @@ in
             wiki-pvs = {
               source = wikiPvManifest;
             };
+            roborock-pvs = {
+              source = roborockPvManifest;
+            };
             forecats-pvs = {
               source = forecatsPvManifest;
             };
@@ -1226,8 +1479,8 @@ in
         # inside strings, which Nix does NOT track as a dependency on its own —
         # without this the paths are never built and the apply fails at deploy
         # time.
-        system.build =
-          {
+        system.build = lib.mkIf (cfg.role == "server")
+          ({
             # kps chart (fetched .tgz) — rendered at activation, not build time.
             kpsChart = kpsChart;
             # Applied only from inside the oneshot's script string below, so
@@ -1239,7 +1492,7 @@ in
           }
           // lib.mapAttrs' (
             name: chart: lib.nameValuePair "${name}ChartRendered" chart
-          ) (appChartRenders // monitoringChartRendered);
+          ) (appChartRenders // monitoringChartRendered));
 
         # Apply the rendered loki/alloy/ai/dcgm charts, and render + apply kps,
         # as a systemd oneshot AFTER k3s is up. Runs as root, `k3s kubectl` picks
@@ -1259,7 +1512,7 @@ in
         # changes the rendered charts (the script embeds them), so charts are
         # applied exactly when they change. The retry loop below covers k3s
         # taking a few seconds to become ready after (re)start.
-        systemd.services.ai-chart-apply = {
+        systemd.services.ai-chart-apply = lib.mkIf (cfg.role == "server") {
           description = "Apply k8s charts to k3s after k3s is ready";
           after = [ "k3s.service" ];
           requires = [ "k3s.service" ];
@@ -1361,6 +1614,19 @@ in
               [ "''${wv#*:}" = "unset" ] && [ "$WIKI_UNSET_SEEN" = "0" ] && { WIKI_DEPLOY=0; WIKI_UNSET_SEEN=1; WIKI_SKIP_REASON="''${WIKI_SKIP_REASON:+''$WIKI_SKIP_REASON; }OIDC client values are still the 'unset' sentinel; create the Pocket ID client, put its id and secret into nix/services/homelab/homelab-wiki-secrets.yaml, and re-activate"; }
             done
 
+            # Roborock secrets, judged the same way as the wiki's: empty is a
+            # mistake, all-'unset' means "not configured yet" (the RUNBOOK's
+            # step 2 has the hash-generation commands), and either state
+            # skips the roborock pass loudly while the unit stays green.
+            ${roborockSecretReads}
+            ROBOROCK_DEPLOY=1
+            ROBOROCK_SKIP_REASON=""
+            ROBOROCK_UNSET_SEEN=0
+            for rv in ${roborockSecretSentinelPairs}; do
+              [ -n "''${rv#*:}" ] || { echo "roborock: error: services/roborock sops secret ''${rv%%:*} is empty; skipping the roborock pass" >&2; ROBOROCK_DEPLOY=0; ROBOROCK_SKIP_REASON="''${ROBOROCK_SKIP_REASON:+''$ROBOROCK_SKIP_REASON; }sops secret ''${rv%%:*} is empty"; }
+              [ "''${rv#*:}" = "unset" ] && [ "$ROBOROCK_UNSET_SEEN" = "0" ] && { ROBOROCK_DEPLOY=0; ROBOROCK_UNSET_SEEN=1; ROBOROCK_SKIP_REASON="''${ROBOROCK_SKIP_REASON:+''$ROBOROCK_SKIP_REASON; }sops values are still the 'unset' sentinel; fill nix/services/homelab/homelab-roborock-secrets.yaml (k8s/apps/roborock/RUNBOOK.md step 2) and re-activate"; }
+            done
+
             # Every resource this script applies carries the managed-by label,
             # and each `kubectl apply --prune` pass is scoped to it, so a prune
             # can never delete anything outside our charts (k3s built-ins,
@@ -1380,6 +1646,7 @@ in
             SEL_KUBE_SYSTEM="$MANAGED,mjolnir/prune-group=kube-system"
             SEL_GPU="$MANAGED,mjolnir/prune-group=gpu"
             SEL_WIKI="$MANAGED,mjolnir/prune-group=wiki"
+            SEL_ROBOROCK="$MANAGED,mjolnir/prune-group=roborock"
             SEL_FORECATS="$MANAGED,mjolnir/prune-group=forecats"
             # Kinds a prune pass may delete. kubectl's default allowlist has
             # no CRs, so the monitoring.coreos.com kinds must be listed. Nor a
@@ -1565,6 +1832,7 @@ in
             # namespace, and the SM must live in gpu/ to select the pod).
             label_all gpu "true" ${monitoringChartRendered.dcgm}/rendered.yaml ${k8sDir}/manifests/dcgm-networkpolicy.yaml ${k8sDir}/manifests/dcgm-servicemonitor.yaml > "$T/gpu-charts.json"
             label_all wiki "true" ${appChartRenders.wiki}/rendered.yaml > "$T/wiki-chart.json"
+            label_all roborock "true" ${appChartRenders.roborock}/rendered.yaml > "$T/roborock-chart.json"
             # The forecats Secret: the placeholder document built by nix, with
             # the base64 sops values substituted in. -no-unset makes a
             # placeholder with no exported variable an error rather than an
@@ -1604,6 +1872,11 @@ in
               forecats_skip "rendered forecats.json is empty"
             fi
             [ -s "$T/wiki-chart.json" ] || { echo "wiki: error: rendered wiki-chart.json is empty; skipping the wiki pass" >&2; WIKI_DEPLOY=0; WIKI_SKIP_REASON="''${WIKI_SKIP_REASON:+''$WIKI_SKIP_REASON; }rendered wiki-chart.json is empty"; }
+            # Same posture as the wiki: an empty render skips the pass loudly
+            # rather than failing the generation — a server that has never
+            # onboarded a vacuum is not worth the monitoring stack behind it
+            # in the chain.
+            [ -s "$T/roborock-chart.json" ] || { echo "roborock: error: rendered roborock-chart.json is empty; skipping the roborock pass" >&2; ROBOROCK_DEPLOY=0; ROBOROCK_SKIP_REASON="''${ROBOROCK_SKIP_REASON:+''$ROBOROCK_SKIP_REASON; }rendered roborock-chart.json is empty"; }
             set +e
 
             # CIDR containment: is $2 (net/prefix) a subnet of $1? The node's
@@ -1634,6 +1907,7 @@ in
               $KCTL get namespace monitoring >/dev/null 2>&1 || $KCTL create namespace monitoring
               $KCTL get namespace gpu >/dev/null 2>&1 || $KCTL create namespace gpu
               $KCTL get namespace wiki >/dev/null 2>&1 || $KCTL create namespace wiki
+              $KCTL get namespace roborock >/dev/null 2>&1 || $KCTL create namespace roborock
               $KCTL get namespace ${forecatsNamespace} >/dev/null 2>&1 || $KCTL create namespace ${forecatsNamespace}
               # The one signal in this stack that tells a wiped wiki from a
               # fresh one: the install record present, the datadir marker absent.
@@ -1707,6 +1981,29 @@ in
               # including with no_new_privs). See the header of
               # k8s/apps/wiki/templates/bookstack-deployment.yaml.
               $KCTL label namespace wiki pod-security.kubernetes.io/enforce=baseline --overwrite
+              # The roborock namespace deliberately carries NO PSS enforce
+              # label, same as the default namespace whose gateway pod uses
+              # hostPort 8000: k3s 1.36's PodSecurity admission refuses
+              # hostPort at BOTH restricted and baseline — even with
+              # hostPort equal to containerPort, the upstream baseline
+              # allowance this build does not implement:
+              #   violates PodSecurity "baseline:latest": hostPort
+              #   (container "server" uses hostPorts 555, 8881)
+              # and hostPorts 555/8881 ARE this workload's whole ingestion
+              # path. warn/audit stay at restricted so any future pod that
+              # could run there announces itself. The container meets
+              # restricted-grade settings everywhere else: explicit uid
+              # (984), runAsNonRoot, seccomp, no SA token, drop ALL, no
+              # privilege escalation, read-only root filesystem (all server
+              # writes go to /data or /tmp) — see the header of
+              # k8s/apps/roborock/templates/deployment.yaml. What bounds the
+              # pod beyond that is the NetworkPolicy and the UniFi firewall
+              # policies it mirrors. Removing an enforce label an older
+              # deploy set keeps the namespace honest after this change.
+              $KCTL label namespace roborock \
+                  pod-security.kubernetes.io/warn=restricted \
+                  pod-security.kubernetes.io/audit=restricted --overwrite
+              $KCTL label namespace roborock pod-security.kubernetes.io/enforce- >/dev/null 2>&1 || true
               # forecats is `restricted`, and the volumes above exist so that is
               # achievable: `restricted` refuses a hostPath volume outright and
               # allows a PVC. A namespace no policy selects is DEFAULT ALLOW, so
@@ -1967,6 +2264,64 @@ in
                         fi
                       fi
                     } \
+                && { if [ "$ROBOROCK_DEPLOY" = "1" ]; then
+                  if ! {
+                    # Assemble config.toml from the skeleton + sops values.
+                    # -no-unset -no-empty turn a stray placeholder in the
+                    # skeleton (including one that names an ambient variable —
+                    # TELEGRAM_BOT_TOKEN is exported here) into a hard failure
+                    # instead of a silently empty or leak-filled value; the
+                    # values themselves (pbkdf2 hashes, base64 session
+                    # secret) are inserted verbatim. 0600 files: the config
+                    # carries the password hashes and the token; nothing
+                    # reaches kubectl's argv.
+                    #
+                    # Annotating the rendered deployment afterwards needs a
+                    # SINGLE-doc file: yq's in-place round-trip merges
+                    # multi-doc YAML into one object (a failed patch that
+                    # mixed the Secret's data into the Deployment proved it)
+                    # and a bare select drops every non-matching document,
+                    # so the Deployment is extracted to its own file, that
+                    # one doc is annotated, and the rest is kept as-is.
+                    ( umask 077
+                      export ROBOROCK_ADMIN_PASSWORD_HASH ROBOROCK_SESSION_SECRET \
+                             ROBOROCK_PROTOCOL_LOGIN_EMAIL ROBOROCK_PROTOCOL_PIN_HASH \
+                             ROBOROCK_ACME_EMAIL
+                      printf '%s' "$ROBOROCK_CLOUDFLARE_TOKEN" > "$T/roborock-cloudflare-token"
+                      $ENVSUBST -no-unset -no-empty \
+                          < ${roborockConfigSkeleton} > "$T/roborock-config.toml"
+                      [ -s "$T/roborock-config.toml" ] || { echo "error: roborock config assembly produced an empty config.toml" >&2; exit 1; }
+                      # The config's sha256 rides the pod template as an
+                      # annotation (set outside this subshell, below): the
+                      # config.toml mount is a subPath mount kubelet never
+                      # updates, so a Secret change is invisible to the pod —
+                      # the annotation change is what makes the apply's
+                      # rollout restart the deployment, and a rotated value
+                      # land.
+                    ) \
+                    && ROBOROCK_CHECKSUM="$(sha256sum "$T/roborock-config.toml" | cut -d' ' -f1)" \
+                    && export ROBOROCK_CHECKSUM \
+                    && $KCTL create secret generic roborock-config \
+                        --namespace roborock \
+                        --from-file=CONFIG_TOML="$T/roborock-config.toml" \
+                        --from-file=CLOUDFLARE_TOKEN="$T/roborock-cloudflare-token" \
+                        --dry-run=client -o yaml | label_all roborock "true" > "$T/roborock-secret.json" \
+                    && nonempty "$T/roborock-secret.json" "create secret generic" \
+                    && $YQ -y 'select(.kind == "Deployment")' "$T/roborock-chart.json" > "$T/roborock-deploy.yaml" \
+                    && $YQ -y 'select(.kind != "Deployment")' "$T/roborock-chart.json" > "$T/roborock-rest.yaml" \
+                    && $YQ -yi '.spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": env.ROBOROCK_CHECKSUM})' "$T/roborock-deploy.yaml" \
+                    && cat "$T/roborock-secret.json" "$T/roborock-rest.yaml" "$T/roborock-deploy.yaml" > "$T/roborock.yaml" \
+                    && apply_pruned "$SEL_ROBOROCK" "roborock" "$T/roborock.yaml"
+                  }; then
+                    echo "roborock: error: roborock apply pass failed (see output above); the server stays at its previous state and the rest of the activation continues" >&2
+                  fi
+                else
+                  if [ -n "$ROBOROCK_SKIP_REASON" ]; then
+                    echo "roborock: $ROBOROCK_SKIP_REASON" >&2
+                  else
+                    echo "roborock: roborock pass skipped (no reason recorded)" >&2
+                  fi
+                fi } \
                 && { if [ "$CRDS_NEW" -eq 1 ]; then
                     $KCTL rollout restart deploy/kps-kube-prometheus-stack-operator --namespace monitoring
                   fi
@@ -1986,12 +2341,17 @@ in
         # explicit nftables rule scoped to the pod CIDR (clusterCidr above;
         # the activation script fails the apply if the running cluster
         # diverges from it) instead.
-        networking.firewall.allowedTCPPorts = [ 6443 ];
+        networking.firewall.allowedTCPPorts = lib.mkIf (cfg.role == "server") [ 6443 ];
         # extraInputRules is appended to the input-allow chain (nftables
-        # backend; extraCommands is iptables-only and asserts here).
-        networking.firewall.extraInputRules = ''
-          tcp dport { 9100, 10250 } ip saddr ${clusterCidr} accept
-        '';
+        # backend; extraCommands is iptables-only and asserts here). The VXLAN
+        # allow is what flannel needs the moment a second node joins: without
+        # it, roque's pods are unreachable from here and mjolnir's from there,
+        # and the failure is a routing timeout, not a firewall log.
+        networking.firewall.extraInputRules =
+          lib.mkIf (cfg.role == "server") ''
+            tcp dport { 9100, 10250 } ip saddr ${clusterCidr} accept
+            udp dport 8472 ip saddr ${roqueLanIp} accept
+          '';
         # NOTE: the LiteLLM gateway's hostPort 8000 is NOT covered by the
         # firewall above — hostPort traffic is DNAT'd via PREROUTING to the
         # pod CNI interface and never traverses the INPUT chain that
