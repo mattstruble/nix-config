@@ -252,6 +252,7 @@ in
         # no --namespace, so .Release.Namespace would answer "default" and the
         # alert would watch a namespace the CronJob never runs in.
         namespace: ${wikiStorage.claimNamespace}
+        timezone: ${clusterTimeZone}
         bookstack:
           uid: ${toString wikiStorage.bookstackUid}
           gid: ${toString wikiStorage.bookstackGid}
@@ -279,6 +280,13 @@ in
       # stable label scheme the wiki's PV selects on). Until that join lands,
       # the pod stays Pending — which is the correct answer to "the node is
       # not there yet".
+      # The one timezone for everything cluster-side: vacuum schedules, cron
+      # jobs, container TZ envs all read the host's own `time.timeZone`
+      # (nix/system/nix-settings.nix), so there is exactly one place a zone
+      # change touches. A null zone would silently schedule by UTC.
+      clusterTimeZone = lib.throwIf (config.time.timeZone == null)
+        "services.k3s: chart timezone values are read from time.timeZone and this host leaves it null — set it rather than letting workloads schedule by UTC"
+        config.time.timeZone;
       roborockStorage = {
         hostPath = "/var/lib/roborock";
         # 984 is unassigned on roque the way 983 is on mjolnir; the server
@@ -334,9 +342,10 @@ in
         bind_host = "0.0.0.0"
         https_port = 555
         mqtt_tls_port = 8881
-        # Region default is America/New_York; uncomment and set if the
-        # vacuum's schedules fire at the wrong hour.
-        # timezone = "America/New_York"
+        # The host's zone (nix/system/nix-settings.nix), the same single source
+        # the forecats nightly's CronJob schedules in — the vacuum's clock and
+        # schedules ride it too.
+        timezone = "${clusterTimeZone}"
         region = "${roborockStorage.region}"
 
         [broker]
@@ -358,10 +367,8 @@ in
         # The app issues base_domain + *.<base_domain>. Its own FQDN sits two
         # labels under the apex on purpose (so the public `*.struble.app`
         # wildcard at Cloudflare cannot see it), and a one-level wildcard does
-        # not cover a two-level name — the first issuance was struble.app +
-        # *.struble.app and the strict curl to api-rr.local.struble.app
-        # failed hostname verification. base_domain = local.struble.app
-        # issues local.struble.app + *.local.struble.app, which covers it.
+        # not cover a two-level name — base_domain is local.struble.app so
+        # the issued wildcard does.
         base_domain = "local.struble.app"
         email = "''${ROBOROCK_ACME_EMAIL}"
         cloudflare_token_file = "/run/secrets/cloudflare-token"
@@ -386,6 +393,7 @@ in
       roborockValuesText = ''
         namespace: ${roborockStorage.claimNamespace}
         server:
+          timezone: ${clusterTimeZone}
           uid: ${toString roborockStorage.serverUid}
           gid: ${toString roborockStorage.serverGid}
         persistence:
@@ -1968,11 +1976,9 @@ in
               $KCTL label namespace wiki pod-security.kubernetes.io/enforce=baseline --overwrite
               # The roborock namespace deliberately carries NO PSS enforce
               # label, same as the default namespace whose gateway pod uses
-              # hostPort 8000: this k3s (1.36) forbids hostPort at BOTH
-              # restricted and baseline (the ReplicaSet was refused twice —
-              # "violates PodSecurity restricted: hostPort", then the same
-              # under baseline after the label changed), and hostPorts
-              # 555/8881 ARE this workload's whole ingestion path. The
+              # hostPort 8000: k3s 1.36's PSS forbids hostPort at BOTH
+              # restricted and baseline, and hostPorts 555/8881 ARE this
+              # workload's whole ingestion path. The
               # container meets restricted-grade settings everywhere else:
               # explicit uid (984), runAsNonRoot, seccomp, no SA token,
               # drop ALL, no privilege escalation, read-only root filesystem

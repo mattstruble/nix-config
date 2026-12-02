@@ -37,8 +37,7 @@ spec:
       affinity:
         nodeAffinity:
           # Pod-spec spelling: requiredDuringSchedulingIgnoredDuringExecution.
-          # The short `required` form exists only on PV nodeAffinity — I had
-          # copied it from the PV manifest and the API server rejected it.
+          # The short `required` form exists only on PV nodeAffinity, not here.
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
@@ -75,7 +74,7 @@ spec:
               hostPort: {{ required "server.mqttTlsPort is required" .Values.server.mqttTlsPort }}
           env:
             - name: TZ
-              value: Etc/UTC
+              value: {{ required "server.timezone: set by roborockScheduleTimeZone in nix/services/k3s.nix, read from the host's time.timeZone" .Values.server.timezone }}
           volumeMounts:
             - name: data
               mountPath: /data

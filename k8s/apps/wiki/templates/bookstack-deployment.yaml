@@ -72,7 +72,7 @@ spec:
             - name: PGID
               value: {{ required "bookstack.gid: set by wikiStorage in nix/services/k3s.nix, which also owns the host directory" .Values.bookstack.gid | quote }}
             - name: TZ
-              value: Etc/UTC
+              value: {{ required "timezone: set by wikiValuesText in nix/services/k3s.nix, read from the host's time.timeZone" .Values.timezone }}
             - name: APP_URL
               value: {{ .Values.bookstack.appUrl | quote }}
             - name: APP_KEY
