@@ -355,7 +355,14 @@ in
 
         [tls]
         mode = "cloudflare_acme"
-        base_domain = "struble.app"
+        # The app issues base_domain + *.<base_domain>. Its own FQDN sits two
+        # labels under the apex on purpose (so the public `*.struble.app`
+        # wildcard at Cloudflare cannot see it), and a one-level wildcard does
+        # not cover a two-level name — the first issuance was struble.app +
+        # *.struble.app and the strict curl to api-rr.local.struble.app
+        # failed hostname verification. base_domain = local.struble.app
+        # issues local.struble.app + *.local.struble.app, which covers it.
+        base_domain = "local.struble.app"
         email = "''${ROBOROCK_ACME_EMAIL}"
         cloudflare_token_file = "/run/secrets/cloudflare-token"
         renew_days_before = 30
