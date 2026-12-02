@@ -1959,17 +1959,20 @@ in
               # including with no_new_privs). See the header of
               # k8s/apps/wiki/templates/bookstack-deployment.yaml.
               $KCTL label namespace wiki pod-security.kubernetes.io/enforce=baseline --overwrite
-              # The roborock namespace is restricted, and that is a claim
-              # about the server container: explicit uid (984),
-              # runAsNonRoot, seccomp, no SA token, drop ALL, no privilege
-              # escalation, read-only root filesystem (all server writes go
-              # to /data or /tmp), all of which the chart's deployment
-              # declares. Unlike the wiki's exception this one is unmeasured
-              # against the running image so far — if the first deploy
-              # proves the container needs more, the fix is the measured
-              # wiki-style exception recorded in the chart, not a wider
-              # namespace label.
-              $KCTL label namespace roborock pod-security.kubernetes.io/enforce=restricted --overwrite
+              # The roborock namespace is baseline, not restricted, and that
+              # is a claim about the platform rather than the container:
+              # restricted forbids hostPort outright (the ReplicaSet could
+              # not create the pod — "violates PodSecurity restricted:
+              # hostPort"), and hostPorts 555/8881 ARE this workload's whole
+              # ingestion path. The container itself meets restricted-grade
+              # settings everywhere else: explicit uid (984), runAsNonRoot,
+              # seccomp, no SA token, drop ALL, no privilege escalation,
+              # read-only root filesystem (all server writes go to /data or
+              # /tmp) — see the header of
+              # k8s/apps/roborock/templates/deployment.yaml. What bounds it
+              # beyond the pod is the NetworkPolicy and the UniFi firewall
+              # policies it mirrors.
+              $KCTL label namespace roborock pod-security.kubernetes.io/enforce=baseline --overwrite
               # forecats is `restricted`, and the volumes above exist so that is
               # achievable: `restricted` refuses a hostPath volume outright and
               # allows a PVC. A namespace no policy selects is DEFAULT ALLOW, so

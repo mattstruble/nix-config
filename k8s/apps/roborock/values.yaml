@@ -1,5 +1,14 @@
 # Values for the roborock chart (local_roborock_server, on roque).
 #
+# The namespace runs PSS `baseline`, not `restricted`, and that is a claim
+# about the platform rather than the container: restricted forbids hostPort
+# outright, and the hostPorts (555 HTTPS, 8881 MQTT/TLS) are this workload's
+# whole ingestion path — the vacuum, the app and Home Assistant enter through
+# them. The container itself meets restricted-grade settings everywhere else
+# (deployment.yaml below); the exception is the namespace label in
+# nix/services/k3s.nix, and what bounds the pod is the NetworkPolicy plus the
+# UniFi firewall policies it mirrors (RUNBOOK.md).
+#
 # `namespace`, `server.uid`/`server.gid`, everything under `persistence:`,
 # `secret.keys` and `ingress.cidrs` are deliberately absent: nix supplies them
 # at render (`roborockStorage`, `roborockSecretKeys` and
