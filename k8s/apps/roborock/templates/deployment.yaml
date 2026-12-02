@@ -118,7 +118,13 @@ spec:
         - name: config
           secret:
             secretName: {{ required "secret.name: set by roborockSecretKeys in nix/services/k3s.nix" .Values.secret.name }}
-            defaultMode: 0400
+            # 0444, not 0400: there is no fsGroup on the pod (the wiki's shared-
+            # PV warning applies here too, and the /data directory is already
+            # pre-owned by tmpfiles), so 0400 left the projection root-owned
+            # and the server read EACCES from /app/config.toml. The mode is
+            # inside the container's mount namespace only — the Secret still
+            # materialises 0600 on the node.
+            defaultMode: 0444
             items:
               - key: CONFIG_TOML
                 path: config.toml
