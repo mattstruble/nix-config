@@ -82,15 +82,26 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # TCP/443 anywhere: the two egress calls the server makes are certificate
-    # renewal (acme.sh -> the ZeroSSL ACME endpoint) and the DNS-01 updates
-    # (Cloudflare API). Both are anycast services whose addresses change and
-    # whose hostnames kube-router cannot express in a policy, so a /32 list
-    # would rot silently exactly when a renewal is due. Port-scope is the
-    # containment, not destination: everything else this pod does is listen.
+    # TCP/443 anywhere EXCEPT private space: the two egress calls the server
+    # makes are certificate renewal (acme.sh -> the ZeroSSL ACME endpoint) and
+    # the DNS-01 updates (Cloudflare API). Both are anycast services whose
+    # addresses change and whose hostnames kube-router cannot express in a
+    # policy, so a /32 list would rot silently exactly when a renewal is due.
+    # The except clauses keep a compromised server (which listens on two
+    # hostPorts for untrusted IoT clients) out of the internal 443 estate —
+    # the UniFi controller, the NAS, every dashboard — where the UniFi edge
+    # policy never applies. 10.42.0.0/16 is the pod CIDR, 10.43.0.0/16 the
+    # service CIDR.
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 10.42.0.0/16
+              - 10.43.0.0/16
       ports:
         - protocol: TCP
           port: 443

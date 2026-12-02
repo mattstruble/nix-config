@@ -5,6 +5,14 @@
   # Files prefixed with _ are excluded from import-tree auto-discovery
   flake.modules.nixos.roque =
     { pkgs, config, ... }:
+    let
+      # mjolnir's LAN address (UniFi reservation, also this host's k3s join
+      # URL): one name for the fact the firewall rule and the agent config
+      # both consume. roque's own address is DHCP-assigned — 10.0.0.6 today,
+      # pinned in the UniFi client list — and lives where the rule that
+      # needs it lives (mjolnir's VXLAN peer).
+      mjolnirLanIp = "10.0.0.4";
+    in
     {
       imports =
         (with inputs.self.modules.nixos; [
@@ -37,22 +45,28 @@
       # matching toleration.
       services.k3s.enable = true;
       services.k3s.role = "agent";
-      services.k3s.serverAddr = "https://10.0.0.4:6443";
+      services.k3s.serverAddr = "https://${mjolnirLanIp}:6443";
       services.k3s.tokenFile = config.sops.secrets."services/k3s/agent-token".path;
       # The stable `storage` label, the same scheme mjolnir's PVs select on:
       # the roborock PV and its pod both select on it, so a node rename
       # strands both together instead of either alone.
       services.k3s.nodeLabel = [ "storage=roque" ];
+      # roque's LAN address (10.0.0.6), a DHCP reservation, consumed by the
+      # UniFi DNS record and mjolnir's VXLAN peer rule.
       services.k3s.extraFlags = [ "--node-taint" "dedicated=roborock:NoSchedule" ];
 
       # Flannel VXLAN between the nodes (UDP 8472, node IP to node IP), and
-      # the kubelet port from the pod CIDR for the kube-prometheus-stack's
-      # cluster-wide kubelet scrape. 10.0.0.4 is mjolnir; 10.42.0.0/16 is
-      # k3s' default cluster-cidr (services.k3s cluster-cidr is not exposed
-      # by the nix k3s module — the same constant the server's oneshot
-      # asserts against).
+      # the kubelet port: the kube-prometheus-stack's cluster-wide scrape
+      # arrives from the pod CIDR, but apiserver→kubelet traffic (`kubectl
+      # logs`, `exec`, `port-forward`) arrives from mjolnir's NODE address —
+      # the server is hostNetwork — and without that rule the one command an
+      # operator reaches for when a pod misbehaves hangs until it times out.
+      # 10.0.0.4 is mjolnir; 10.42.0.0/16 is k3s' default cluster-cidr
+      # (services.k3s cluster-cidr is not exposed by the nix k3s module — the
+      # same constant the server's oneshot asserts against).
       networking.firewall.extraInputRules = ''
-        udp dport 8472 ip saddr 10.0.0.4 accept
+        udp dport 8472 ip saddr ${mjolnirLanIp} accept
+        tcp dport 10250 ip saddr ${mjolnirLanIp} accept
         tcp dport 10250 ip saddr 10.42.0.0/16 accept
       '';
 

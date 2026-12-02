@@ -158,6 +158,10 @@ in
       # option, so this literal is the single source of truth for both the
       # nftables rule below and the activation script's divergence check.
       clusterCidr = "10.42.0.0/16";
+      # roque's LAN address (UniFi DHCP reservation), the VXLAN + kubelet
+      # peer in the server firewall rule below. 10.0.0.4 (mjolnir) is named
+      # in roque's config beside its own consumers.
+      roqueLanIp = "10.0.0.6";
       # nvidia-container-runtime in CDI mode: reads the host's nvidia CDI spec
       # (which carries the nix-store driver-lib mounts + the nvidia-cdi-hook) and
       # injects the GPU selected by NVIDIA_VISIBLE_DEVICES. The hook-mode runtime
@@ -299,6 +303,12 @@ in
         claimName = "roborock-data";
         claimNamespace = "roborock";
         nodeLabel = "roque";
+        # The listener ports, interpolated into the config skeleton above and
+        # the chart's containerPort/hostPort/NetworkPolicy below: one source,
+        # because a hostPort mapped to a container listening on a different
+        # port is a pod that starts and serves nothing.
+        httpsPort = 555;
+        mqttTlsPort = 8881;
         # What the vacuum's world calls the server. Consumed by
         # roborockConfigText below and by nothing else — no chart template
         # reads it, so it lives here and not in values.yaml, where it would
@@ -306,16 +316,14 @@ in
         stackFqdn = "api-rr.local.struble.app";
         region = "us";
       };
-      # The `roborock-config` Secret's keys — what the chart's secret volume
-      # mounts. The sops values that feed them are roborockSopsKeys; see
-      # k8s/apps/home/roborock/SECRETS.md for why the whole config.toml is one
+      # The `roborock-config` Secret: what the chart's secret volume mounts
+      # (key names hardcoded in the chart, matching --from-file=CONFIG_TOML/
+      # =CLOUDFLARE_TOKEN below). The sops values that feed them are
+      # roborockSopsKeys; see
+      # k8s/apps/roborock/SECRETS.md for why the whole config.toml is one
       # Secret (the app accepts file references only for the Cloudflare
       # token, so the password hashes and session secret must be inline in
       # the assembled file).
-      roborockSecretKeys = [
-        "CONFIG_TOML"
-        "CLOUDFLARE_TOKEN"
-      ];
       roborockSopsKeys = [
         "admin-password-hash"
         "session-secret"
@@ -340,8 +348,8 @@ in
         [network]
         stack_fqdn = "${roborockStorage.stackFqdn}"
         bind_host = "0.0.0.0"
-        https_port = 555
-        mqtt_tls_port = 8881
+        https_port = ${toString roborockStorage.httpsPort}
+        mqtt_tls_port = ${toString roborockStorage.mqttTlsPort}
         # The host's zone (nix/system/nix-settings.nix), the same single source
         # the forecats nightly's CronJob schedules in — the vacuum's clock and
         # schedules ride it too.
@@ -394,15 +402,14 @@ in
         namespace: ${roborockStorage.claimNamespace}
         server:
           timezone: ${clusterTimeZone}
+          httpsPort: ${toString roborockStorage.httpsPort}
+          mqttTlsPort: ${toString roborockStorage.mqttTlsPort}
           uid: ${toString roborockStorage.serverUid}
           gid: ${toString roborockStorage.serverGid}
         persistence:
           size: ${roborockStorage.size}
           claimName: ${roborockStorage.claimName}
           storageClass: ${roborockStorage.storageClass}
-        secret:
-          keys:
-        ${lib.concatMapStringsSep "\n" (k: "    - ${k}") roborockSecretKeys}
         ingress:
           cidrs:
         ${lib.concatMapStringsSep "\n" (c: "    - ${c}") cfg.roborockIngressCidrs}
@@ -1124,7 +1131,7 @@ in
           IPv4 CIDRs allowed to reach the roborock server's hostPorts (555
           HTTPS, 8881 MQTT/TLS) through the NetworkPolicy: the main LAN, plus
           the vacuum's deadzone VLAN and the HA zone before onboarding. The
-          UniFi firewall policies (k8s/apps/home/roborock/RUNBOOK.md) govern
+          UniFi firewall policies (k8s/apps/roborock/RUNBOOK.md) govern
           the same boundary from outside the cluster — a client one list
           blocks the other must too, so grow both together.
 
@@ -1976,17 +1983,26 @@ in
               $KCTL label namespace wiki pod-security.kubernetes.io/enforce=baseline --overwrite
               # The roborock namespace deliberately carries NO PSS enforce
               # label, same as the default namespace whose gateway pod uses
-              # hostPort 8000: k3s 1.36's PSS forbids hostPort at BOTH
-              # restricted and baseline, and hostPorts 555/8881 ARE this
-              # workload's whole ingestion path. The
-              # container meets restricted-grade settings everywhere else:
-              # explicit uid (984), runAsNonRoot, seccomp, no SA token,
-              # drop ALL, no privilege escalation, read-only root filesystem
-              # (all server writes go to /data or /tmp) — see the header of
+              # hostPort 8000: k3s 1.36's PodSecurity admission refuses
+              # hostPort at BOTH restricted and baseline — even with
+              # hostPort equal to containerPort, the upstream baseline
+              # allowance this build does not implement:
+              #   violates PodSecurity "baseline:latest": hostPort
+              #   (container "server" uses hostPorts 555, 8881)
+              # and hostPorts 555/8881 ARE this workload's whole ingestion
+              # path. warn/audit stay at restricted so any future pod that
+              # could run there announces itself. The container meets
+              # restricted-grade settings everywhere else: explicit uid
+              # (984), runAsNonRoot, seccomp, no SA token, drop ALL, no
+              # privilege escalation, read-only root filesystem (all server
+              # writes go to /data or /tmp) — see the header of
               # k8s/apps/roborock/templates/deployment.yaml. What bounds the
               # pod beyond that is the NetworkPolicy and the UniFi firewall
-              # policies it mirrors. Removing a label an older deploy set
-              # keeps the namespace honest after this change.
+              # policies it mirrors. Removing an enforce label an older
+              # deploy set keeps the namespace honest after this change.
+              $KCTL label namespace roborock \
+                  pod-security.kubernetes.io/warn=restricted \
+                  pod-security.kubernetes.io/audit=restricted --overwrite
               $KCTL label namespace roborock pod-security.kubernetes.io/enforce- >/dev/null 2>&1 || true
               # forecats is `restricted`, and the volumes above exist so that is
               # achievable: `restricted` refuses a hostPath volume outright and
@@ -2251,19 +2267,29 @@ in
                 && { if [ "$ROBOROCK_DEPLOY" = "1" ]; then
                   if ! {
                     # Assemble config.toml from the skeleton + sops values.
-                    # envsubst's explicit var list keeps any other `$` in the
-                    # skeleton untouched; the values themselves (pbkdf2
-                    # hashes, base64 session secret) are inserted verbatim.
-                    # 0600 files: the config carries the password hashes and
-                    # the token; nothing reaches kubectl's argv.
+                    # -no-unset -no-empty turn a stray placeholder in the
+                    # skeleton (including one that names an ambient variable —
+                    # TELEGRAM_BOT_TOKEN is exported here) into a hard failure
+                    # instead of a silently empty or leak-filled value; the
+                    # values themselves (pbkdf2 hashes, base64 session
+                    # secret) are inserted verbatim. 0600 files: the config
+                    # carries the password hashes and the token; nothing
+                    # reaches kubectl's argv.
                     ( umask 077
                       export ROBOROCK_ADMIN_PASSWORD_HASH ROBOROCK_SESSION_SECRET \
                              ROBOROCK_PROTOCOL_LOGIN_EMAIL ROBOROCK_PROTOCOL_PIN_HASH \
                              ROBOROCK_ACME_EMAIL
                       printf '%s' "$ROBOROCK_CLOUDFLARE_TOKEN" > "$T/roborock-cloudflare-token"
-                      $ENVSUBST "''${ROBOROCK_ADMIN_PASSWORD_HASH} ''${ROBOROCK_SESSION_SECRET} ''${ROBOROCK_PROTOCOL_LOGIN_EMAIL} ''${ROBOROCK_PROTOCOL_PIN_HASH} ''${ROBOROCK_ACME_EMAIL}" \
+                      $ENVSUBST -no-unset -no-empty \
                           < ${roborockConfigSkeleton} > "$T/roborock-config.toml"
                       [ -s "$T/roborock-config.toml" ] || { echo "error: roborock config assembly produced an empty config.toml" >&2; exit 1; }
+                      ROBOROCK_CHECKSUM="$(sha256sum "$T/roborock-config.toml" | cut -d' ' -f1)"
+                      export ROBOROCK_CHECKSUM
+                      # The checksum rides the pod template as an annotation:
+                      # the config.toml mount is a subPath mount kubelet never
+                      # updates, so a Secret change is invisible to the pod —
+                      # the annotation change is what makes the apply's rollout
+                      # restart the deployment, and a rotated value land.
                     ) \
                     && $KCTL create secret generic roborock-config \
                         --namespace roborock \
@@ -2271,6 +2297,7 @@ in
                         --from-file=CLOUDFLARE_TOKEN="$T/roborock-cloudflare-token" \
                         --dry-run=client -o yaml | label_all roborock "true" > "$T/roborock-secret.json" \
                     && nonempty "$T/roborock-secret.json" "create secret generic" \
+                    && $YQ -i 'select(.kind == "Deployment") | .spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": strenv(ROBOROCK_CHECKSUM)})' "$T/roborock-chart.json" \
                     && cat "$T/roborock-secret.json" "$T/roborock-chart.json" > "$T/roborock.yaml" \
                     && apply_pruned "$SEL_ROBOROCK" "roborock" "$T/roborock.yaml"
                   }; then
@@ -2311,7 +2338,7 @@ in
         networking.firewall.extraInputRules =
           lib.mkIf (cfg.role == "server") ''
             tcp dport { 9100, 10250 } ip saddr ${clusterCidr} accept
-            udp dport 8472 ip saddr 10.0.0.6 accept
+            udp dport 8472 ip saddr ${roqueLanIp} accept
           '';
         # NOTE: the LiteLLM gateway's hostPort 8000 is NOT covered by the
         # firewall above — hostPort traffic is DNAT'd via PREROUTING to the

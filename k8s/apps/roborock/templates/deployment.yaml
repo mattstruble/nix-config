@@ -67,11 +67,11 @@ spec:
                 - ALL
           ports:
             - name: https
-              containerPort: {{ required "server.httpsPort is required" .Values.server.httpsPort }}
-              hostPort: {{ required "server.httpsPort is required" .Values.server.httpsPort }}
+              containerPort: {{ required "server.httpsPort: set by roborockStorage in nix/services/k3s.nix" .Values.server.httpsPort }}
+              hostPort: {{ required "server.httpsPort: set by roborockStorage in nix/services/k3s.nix" .Values.server.httpsPort }}
             - name: mqtt-tls
-              containerPort: {{ required "server.mqttTlsPort is required" .Values.server.mqttTlsPort }}
-              hostPort: {{ required "server.mqttTlsPort is required" .Values.server.mqttTlsPort }}
+              containerPort: {{ required "server.mqttTlsPort: set by roborockStorage in nix/services/k3s.nix" .Values.server.mqttTlsPort }}
+              hostPort: {{ required "server.mqttTlsPort: set by roborockStorage in nix/services/k3s.nix" .Values.server.mqttTlsPort }}
           env:
             - name: TZ
               value: {{ required "server.timezone: set by roborockScheduleTimeZone in nix/services/k3s.nix, read from the host's time.timeZone" .Values.server.timezone }}
@@ -91,16 +91,24 @@ spec:
             exec:
               command:
                 - curl
-                - -skf
-                - https://127.0.0.1:{{ .Values.server.httpsPort }}/admin
+                - -sf
+                - --resolve
+                # The real name, not the IP: with -k a probe could never
+                # observe the one failure mode that hard-breaks this
+                # deployment — a wrong/expired/untrusted certificate chain,
+                # which the RUNBOOK flags as the risk to watch.
+                - api-rr.local.struble.app:{{ .Values.server.httpsPort }}:127.0.0.1
+                - https://api-rr.local.struble.app:{{ .Values.server.httpsPort }}/admin
             periodSeconds: {{ .Values.server.probes.startup.period }}
             failureThreshold: {{ .Values.server.probes.startup.failureThreshold }}
           readinessProbe:
             exec:
               command:
                 - curl
-                - -skf
-                - https://127.0.0.1:{{ .Values.server.httpsPort }}/admin
+                - -sf
+                - --resolve
+                - api-rr.local.struble.app:{{ .Values.server.httpsPort }}:127.0.0.1
+                - https://api-rr.local.struble.app:{{ .Values.server.httpsPort }}/admin
             periodSeconds: {{ .Values.server.probes.readiness.period }}
             failureThreshold: {{ .Values.server.probes.readiness.failureThreshold }}
           resources:

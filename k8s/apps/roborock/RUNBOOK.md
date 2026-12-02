@@ -39,7 +39,7 @@ that VLAN's CIDR — they must agree, and this curl is the check that says so.
 
 ## 2. Secrets: fill `homelab-roborock-secrets.yaml`
 
-Five sops values, all currently the literal string `unset`:
+Six sops values, all currently the literal string `unset`:
 
 | key | what | generate with |
 |---|---|---|
@@ -47,6 +47,7 @@ Five sops values, all currently the literal string `unset`:
 | `protocol-pin-hash` | app/HA login (the "code") | the snippet below, option `pin` |
 | `session-secret` | admin session HMAC key | `openssl rand -base64 32` |
 | `protocol-login-email` | the local login's "email" | any address you will type into LocalRock/HA |
+| `acme-email` | the mailbox ZeroSSL registers the certificate account to | a real inbox you watch |
 | `cloudflare-token` | DNS-01 renewal | scoped: Zone → DNS → Edit, `struble.app` only |
 
 The hashes are the app's own scheme (`pbkdf2_sha256$600000$<b64 salt>$<b64
@@ -96,6 +97,11 @@ server. It never talks to Roborock's cloud at any step.
 6. Verify a daily/weekly schedule fires from the server side (upstream flags
    schedules as experimental; the flag is worth one deliberate test before
    you trust it with a routine).
+7. Close the door: set `new_connections_enabled = false` in the config
+   skeleton (nix/services/k3s.nix) and deploy — the checksum annotation in
+   the apply pass rolls the pod for you. While it is true, any client the
+   NetworkPolicy admits can pair an additional device; false keeps the
+   already-paired ones working.
 
 **If onboarding fails on certificate trust**: the pinned path is ZeroSSL.
 Before switching anything, check upstream's tested-vacuums entry for the

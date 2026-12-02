@@ -29,7 +29,7 @@ template reads any of it.
 
 ## What the `unset` sentinel does
 
-A fresh scope ships all five sops values as the literal string `unset`. That
+A fresh scope ships all six sops values as the literal string `unset`. That
 is a configuration, not an error: the roborock pass skips loudly and the
 unit stays green, because deploying a server that cannot issue its own
 certificate would produce a pod stuck NotReady — which reads as a broken
@@ -48,16 +48,22 @@ re-encrypting, and re-deploying. What changes, per value:
   login.
 - `protocol-pin-hash` — LocalRock and Home Assistant logins; both must
   sign in again with the new PIN. HA's integration entry keeps its server
-  URL; only the PIN step repeats.
+  URL; only the PIN step repeats. Note for the operator: upstream has NO
+  rate limiting on the protocol login path — a wrong PIN returns
+  `invalid_login_pin` immediately, as often as asked, from any client the
+  NetworkPolicy admits — so the 6-digit PIN is brute-forceable in principle
+  and the ingress CIDR list is what bounds that.
 - `cloudflare-token` — the *running* certificate keeps working; the next
   renewal (`renew_check_seconds` = every 12 h) fails until the new token is
   deployed. A stale token surfaces as renewal failures in the server logs,
   not as an outage.
 
-Nothing restarts a pod when a Secret changes (no checksum annotation, no
-reloader), and the `config.toml` mount is a subPath mount, which kubelet
-never updates in place: a rotation is complete only after
-`kubectl rollout restart deployment/roborock-server -n roborock`. Restarting
-is safe at any time the vacuum is not mid-job — the vacuum tolerates a
-brief server absence the same way it tolerates any restart, and a restart
-never loses onboarding state (the device keys live in `/data`, on the PV).
+The apply pass carries the assembled config's sha256 as a
+`roborock/secret-checksum` pod-template annotation, so a rotated value that
+changes the config rolls the pod on the next activation by itself — no
+manual step, no remembered restart. (Before that annotation existed, a
+rotation was complete only after a manual `kubectl rollout restart`, which
+made revoking a leaked PIN a bet on someone remembering.) Restarting is
+safe at any time the vacuum is not mid-job — the vacuum tolerates a brief
+server absence the same way it tolerates any restart, and a restart never
+loses onboarding state (the device keys live in `/data`, on the PV).

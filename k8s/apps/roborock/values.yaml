@@ -9,16 +9,17 @@
 # (deployment.yaml below); what bounds the pod is the NetworkPolicy plus the
 # UniFi firewall policies it mirrors (RUNBOOK.md).
 #
-# `namespace`, `server.uid`/`server.gid`, everything under `persistence:`,
-# `secret.keys` and `ingress.cidrs` are deliberately absent: nix supplies them
-# at render (`roborockStorage`, `roborockSecretKeys` and
+# `namespace`, `server.timezone`/`uid`/`gid`, the listener ports, everything
+# under `persistence:` and `ingress.cidrs` are deliberately absent: nix
+# supplies them at render (`roborockStorage`, `clusterTimeZone` and
 # `roborockIngressCidrs` in nix/services/k3s.nix), because the namespace the
 # apply pass uses, the uid the host directory is owned by, the PV capacity,
-# the Secret's key list and the LAN/VLAN ranges allowed to reach the vacuum's
-# server are the same facts read by other software (tmpfiles, the static PV,
-# the kubectl create secret). `just k8s-render` and the CI preview pass the
-# same file; a bare `helm template` fails the `required` guards rather than
-# rendering defaults.
+# the ports the config and the hostPort must agree on, and the LAN/VLAN
+# ranges allowed to reach the vacuum's server are the same facts read by
+# other software (tmpfiles, the static PV, the config skeleton, the kubectl
+# create secret). `just k8s-render` and the CI preview pass the same file; a
+# bare `helm template` fails the `required` guards rather than rendering
+# defaults.
 #
 # No template emits `metadata.namespace`; the apply's `-n roborock` fixes it.
 # The one namespace written into a manifest is the PV's `claimRef`, because a
@@ -32,13 +33,11 @@
 
 secret:
   # Created by the chart apply pass in nix/services/k3s.nix from sops material;
-  # this chart only references it. The keys carry the assembled config.toml and
-  # the Cloudflare token the config points at by path. See SECRETS.md.
-  #
-  # `name` is the chart's own, hardcoded here and in the apply pass the way the
-  # wiki's `bookstack` Secret is; the key LIST is nix's (`roborockSecretKeys`),
-  # because it is the contract between what this chart mounts and what the
-  # activation creates.
+  # this chart only references it. The keys are the chart's own
+  # (CONFIG_TOML/CLOUDFLARE_TOKEN, matching the items block below) and the
+  # activation mints them with the same --from-file prefixes — the name and
+  # the keys are two halves of one convention, so SECRETS.md is where the
+  # pairing is documented.
   name: roborock-config
 
 server:
@@ -47,11 +46,10 @@ server:
   # bump the pin. The digest is the index digest (scripts/resolve-digest.sh).
   image: ghcr.io/python-roborock/local_roborock_server:1.2.0@sha256:3441a7cbde8119388d49392aac5e8c21523b25f71e226fbaf637a505d1ac8b6e
 
-  # The ports the container listens on. The vacuum, the app and HA reach them
-  # through hostPorts on roque; the advertised ports ARE these listener ports
-  # (no reverse proxy, so no advertised_* overrides).
-  httpsPort: 555
-  mqttTlsPort: 8881
+  # The ports are nix's (roborockStorage): the config skeleton's listener
+  # ports and these containerPort/hostPort values are one fact, and a hostPort
+  # mapped to a container listening on a different port is a pod that starts
+  # and serves nothing.
 
   # Where the pod may be scheduled. The local PV is pinned to the same node
   # label, so a pod that lost its node would also lose its data - this
