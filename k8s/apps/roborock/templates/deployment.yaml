@@ -34,16 +34,17 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
-      nodeAffinity:
-        required:
-          nodeSelectorTerms:
-            - matchExpressions:
-                # The stable `storage` label, not kubernetes.io/hostname: a node
-                # rename would otherwise strand the pod away from its volume.
-                - key: storage
-                  operator: In
-                  values:
-                    - {{ required "server.nodeLabel: the node this pod and its PV are welded to" .Values.server.nodeLabel }}
+      affinity:
+        nodeAffinity:
+          required:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  # The stable `storage` label, not kubernetes.io/hostname: a node
+                  # rename would otherwise strand the pod away from its volume.
+                  - key: storage
+                    operator: In
+                    values:
+                      - {{ required "server.nodeLabel: the node this pod and its PV are welded to" .Values.server.nodeLabel }}
       tolerations:
         {{- toYaml .Values.server.tolerations | nindent 8 }}
       containers:
