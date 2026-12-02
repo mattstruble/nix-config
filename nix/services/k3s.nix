@@ -2297,7 +2297,7 @@ in
                         --from-file=CLOUDFLARE_TOKEN="$T/roborock-cloudflare-token" \
                         --dry-run=client -o yaml | label_all roborock "true" > "$T/roborock-secret.json" \
                     && nonempty "$T/roborock-secret.json" "create secret generic" \
-                    && $YQ -i 'select(.kind == "Deployment") | .spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": strenv(ROBOROCK_CHECKSUM)})' "$T/roborock-chart.json" \
+                    && $YQ -yi 'select(.kind == "Deployment") | .spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": strenv(ROBOROCK_CHECKSUM)})' "$T/roborock-chart.json" \
                     && cat "$T/roborock-secret.json" "$T/roborock-chart.json" > "$T/roborock.yaml" \
                     && apply_pruned "$SEL_ROBOROCK" "roborock" "$T/roborock.yaml"
                   }; then
