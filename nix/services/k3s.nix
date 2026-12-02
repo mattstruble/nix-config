@@ -1959,20 +1959,22 @@ in
               # including with no_new_privs). See the header of
               # k8s/apps/wiki/templates/bookstack-deployment.yaml.
               $KCTL label namespace wiki pod-security.kubernetes.io/enforce=baseline --overwrite
-              # The roborock namespace is baseline, not restricted, and that
-              # is a claim about the platform rather than the container:
-              # restricted forbids hostPort outright (the ReplicaSet could
-              # not create the pod — "violates PodSecurity restricted:
-              # hostPort"), and hostPorts 555/8881 ARE this workload's whole
-              # ingestion path. The container itself meets restricted-grade
-              # settings everywhere else: explicit uid (984), runAsNonRoot,
-              # seccomp, no SA token, drop ALL, no privilege escalation,
-              # read-only root filesystem (all server writes go to /data or
-              # /tmp) — see the header of
-              # k8s/apps/roborock/templates/deployment.yaml. What bounds it
-              # beyond the pod is the NetworkPolicy and the UniFi firewall
-              # policies it mirrors.
-              $KCTL label namespace roborock pod-security.kubernetes.io/enforce=baseline --overwrite
+              # The roborock namespace deliberately carries NO PSS enforce
+              # label, same as the default namespace whose gateway pod uses
+              # hostPort 8000: this k3s (1.36) forbids hostPort at BOTH
+              # restricted and baseline (the ReplicaSet was refused twice —
+              # "violates PodSecurity restricted: hostPort", then the same
+              # under baseline after the label changed), and hostPorts
+              # 555/8881 ARE this workload's whole ingestion path. The
+              # container meets restricted-grade settings everywhere else:
+              # explicit uid (984), runAsNonRoot, seccomp, no SA token,
+              # drop ALL, no privilege escalation, read-only root filesystem
+              # (all server writes go to /data or /tmp) — see the header of
+              # k8s/apps/roborock/templates/deployment.yaml. What bounds the
+              # pod beyond that is the NetworkPolicy and the UniFi firewall
+              # policies it mirrors. Removing a label an older deploy set
+              # keeps the namespace honest after this change.
+              $KCTL label namespace roborock pod-security.kubernetes.io/enforce- >/dev/null 2>&1 || true
               # forecats is `restricted`, and the volumes above exist so that is
               # achievable: `restricted` refuses a hostPath volume outright and
               # allows a PVC. A namespace no policy selects is DEFAULT ALLOW, so
