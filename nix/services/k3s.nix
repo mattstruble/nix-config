@@ -2275,6 +2275,14 @@ in
                     # secret) are inserted verbatim. 0600 files: the config
                     # carries the password hashes and the token; nothing
                     # reaches kubectl's argv.
+                    #
+                    # Annotating the rendered deployment afterwards needs a
+                    # SINGLE-doc file: yq's in-place round-trip merges
+                    # multi-doc YAML into one object (a failed patch that
+                    # mixed the Secret's data into the Deployment proved it)
+                    # and a bare select drops every non-matching document,
+                    # so the Deployment is extracted to its own file, that
+                    # one doc is annotated, and the rest is kept as-is.
                     ( umask 077
                       export ROBOROCK_ADMIN_PASSWORD_HASH ROBOROCK_SESSION_SECRET \
                              ROBOROCK_PROTOCOL_LOGIN_EMAIL ROBOROCK_PROTOCOL_PIN_HASH \
@@ -2283,22 +2291,26 @@ in
                       $ENVSUBST -no-unset -no-empty \
                           < ${roborockConfigSkeleton} > "$T/roborock-config.toml"
                       [ -s "$T/roborock-config.toml" ] || { echo "error: roborock config assembly produced an empty config.toml" >&2; exit 1; }
-                      ROBOROCK_CHECKSUM="$(sha256sum "$T/roborock-config.toml" | cut -d' ' -f1)"
-                      export ROBOROCK_CHECKSUM
-                      # The checksum rides the pod template as an annotation:
-                      # the config.toml mount is a subPath mount kubelet never
+                      # The config's sha256 rides the pod template as an
+                      # annotation (set outside this subshell, below): the
+                      # config.toml mount is a subPath mount kubelet never
                       # updates, so a Secret change is invisible to the pod —
-                      # the annotation change is what makes the apply's rollout
-                      # restart the deployment, and a rotated value land.
+                      # the annotation change is what makes the apply's
+                      # rollout restart the deployment, and a rotated value
+                      # land.
                     ) \
+                    && ROBOROCK_CHECKSUM="$(sha256sum "$T/roborock-config.toml" | cut -d' ' -f1)" \
+                    && export ROBOROCK_CHECKSUM \
                     && $KCTL create secret generic roborock-config \
                         --namespace roborock \
                         --from-file=CONFIG_TOML="$T/roborock-config.toml" \
                         --from-file=CLOUDFLARE_TOKEN="$T/roborock-cloudflare-token" \
                         --dry-run=client -o yaml | label_all roborock "true" > "$T/roborock-secret.json" \
                     && nonempty "$T/roborock-secret.json" "create secret generic" \
-                    && $YQ -yi 'select(.kind == "Deployment") | .spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": env.ROBOROCK_CHECKSUM})' "$T/roborock-chart.json" \
-                    && cat "$T/roborock-secret.json" "$T/roborock-chart.json" > "$T/roborock.yaml" \
+                    && $YQ -y 'select(.kind == "Deployment")' "$T/roborock-chart.json" > "$T/roborock-deploy.yaml" \
+                    && $YQ -y 'select(.kind != "Deployment")' "$T/roborock-chart.json" > "$T/roborock-rest.yaml" \
+                    && $YQ -yi '.spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": env.ROBOROCK_CHECKSUM})' "$T/roborock-deploy.yaml" \
+                    && cat "$T/roborock-secret.json" "$T/roborock-rest.yaml" "$T/roborock-deploy.yaml" > "$T/roborock.yaml" \
                     && apply_pruned "$SEL_ROBOROCK" "roborock" "$T/roborock.yaml"
                   }; then
                     echo "roborock: error: roborock apply pass failed (see output above); the server stays at its previous state and the rest of the activation continues" >&2
