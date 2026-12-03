@@ -87,9 +87,11 @@ from each host's system, so a new host adds no entry.
 
 3. `just deploy <name>`.
 
-For an rpi host, instead add its name to the `rpiHosts` list in
-`nix/hosts/rpi-cluster.nix` (which auto-generates the module + configuration)
-and it will also be covered by `just build-rpi-images`.
+For an rpi host, instead add its name to the `hostRoles` attrset in
+`nix/hosts/rpi-cluster.nix` — `<name> = [ ];` for a plain server-tier Pi, or
+`<name> = [ "devbox" ];` to also import a role's toggles (as `sevro` does) —
+which auto-generates the module + configuration, and it will also be covered by
+`just build-rpi-images`.
 
 ## Runbook: add a new k8s app / model
 

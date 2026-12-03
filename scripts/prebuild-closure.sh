@@ -22,12 +22,17 @@ if [ -z "$builder" ]; then
   exit 0
 fi
 
-# The two store URLs deploy-rs itself uses — ssh-ng to realise a node's
-# closure, ssh to push one — so no trust relationship beyond the deploy's own
-# is needed, and the closure takes one LAN hop instead of a tailnet round trip.
-user=$(nix eval --raw ".#deploy.nodes.${host}.sshUser")
+# deploy-rs uses one ssh-ng address for both the copy and the realise; the
+# legacy ssh:// scheme drives nix-store --serve on the target as an untrusted
+# user, which refuses imports. Same URL here, so no trust relationship beyond
+# the deploy's own is needed.
+user=$(nix eval --raw ".#deploy.nodes.${host}.profiles.system.sshUser")
+if [ -z "$user" ]; then
+  echo "$host's deploy profile has no sshUser" >&2
+  exit 1
+fi
 builder_store="ssh-ng://${user}@${builder}"
-node_store="ssh://${user}@${host}"
+node_store="ssh-ng://${user}@${host}"
 
 # The profile path, not config.system.build.toplevel: the profile path is what
 # deploy-rs realises on the node, and a pushed closure only spares that build
