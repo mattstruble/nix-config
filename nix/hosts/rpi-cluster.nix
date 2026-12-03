@@ -4,10 +4,14 @@ let
   # tier, and the role carries its own toggles.
   roles = with inputs.self.modules.nixos; {
     devbox = {
-      imports = [ devbox ];
+      imports = [
+        devbox
+        beads-dolt
+      ];
 
       struble.devbox.enable = true;
       struble.devbox.rex.enable = true;
+      services.beads-dolt-server.enable = true;
     };
   };
 
