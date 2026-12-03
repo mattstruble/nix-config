@@ -21,6 +21,7 @@
           homelab
           k3s
           autoaspm
+          devbox
         ])
         ++ [
           (inputs.self.lib.modulesPath + "/installer/scan/not-detected.nix")
@@ -34,6 +35,11 @@
 
       networking.hostName = "roque";
       system.stateVersion = "25.05";
+
+      # The rex slice alone: homelab pins this host's tailscaled to
+      # useRoutingFeatures = "both", which the slice's "client" collides with.
+      struble.devbox.rex.enable = true;
+      struble.devbox.tailscale.enable = false;
 
       # ── k3s agent (the cluster's second node) ───────────────────────────
       # The roborock server is the workload that made the join worth doing:
