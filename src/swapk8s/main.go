@@ -1172,9 +1172,11 @@ type options struct {
 	// a scan of one namespace answers "free" for a card a pod in the other already
 	// owns, which is how one card gets two owners.
 	fleetNamespace string
-	// evictDeadline bounds "the card holder is gone" after the eviction is asked
-	// for. It is paid out of --card-wait, because that wait is the term the router's
-	// wake deadline was summed from.
+	// evictDeadline bounds the eviction attempt's own wait for "the card holder is
+	// gone". It is paid out of --card-wait, because that wait is the term the router's
+	// wake deadline was summed from. A pod still terminating when it expires is not a
+	// card this claim takes yet: holdUnreleased keeps it out of every later round
+	// until the pod goes or --card-wait runs out.
 	evictDeadline time.Duration
 	// cmdPid is llama-swap's ${PID}: the pid of the serve process it is
 	// stopping. cmdStop is responsible for stopping the cmd process itself
@@ -1220,7 +1222,7 @@ func main() {
 	fs.StringVar(&o.gpuPool, "gpu-pool", "", `card pool a job may run on: "0", "1", "0,1" (claim)`)
 	fs.StringVar(&o.gpuMode, "gpu-mode", "any", `"any" free card of the pool, "all" every card of it (claim)`)
 	fs.StringVar(&o.fleetNamespace, "fleet-namespace", "", `comma-separated namespaces whose card-owning pods this placement counts besides --namespace's own, e.g. "default" for a claim running in another namespace; empty means this placement sees one namespace and evicts nothing from the others (claim, serve, start)`)
-	fs.DurationVar(&o.evictDeadline, "evict-deadline", 2*time.Minute, "wait this long for the evicted model's pod to go away after its Deployment was deleted; it is paid out of --card-wait, and a pod still there when it expires is left to a human (claim)")
+	fs.DurationVar(&o.evictDeadline, "evict-deadline", 2*time.Minute, "wait this long inside the eviction attempt for the evicted model's pod to go away after its Deployment was deleted; it is paid out of --card-wait, and a pod still there when it expires keeps its card out of this claim's later rounds until the pod goes or --card-wait runs out and a human decides (claim)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		log.Fatal(err)
 	}
@@ -1715,6 +1717,11 @@ type evictor struct {
 	specDir    string
 	window     time.Duration
 	poll       time.Duration
+	// pending is the card this claim's own delete is waiting out, from the accepted
+	// delete until the pod is confirmed gone. The busy scan releases such a card as
+	// soon as it is terminating, so only this claim knows it is standing on one; try
+	// and the scan it wraps run in one claim cycle, never concurrently.
+	pending *evictTarget
 }
 
 func newEvictor(kc *client, o *options) *evictor {
@@ -1785,6 +1792,9 @@ func (e *evictor) try(ctx context.Context, budget time.Duration) error {
 	if err := e.kc.deleteDeployment(target.namespace, target.model); err != nil {
 		return fmt.Errorf("evict %s in %s: %w", target.model, target.namespace, err)
 	}
+	// The card is this claim's to wait out from the accepted delete, however long
+	// the waiting takes; see holdUnreleased.
+	e.pending = &target
 	// A delete the API accepted is not the card coming back: the pods go the way
 	// their owner's garbage collector takes them, and one still terminating still
 	// holds its VRAM. The card is back when the pod is gone.
@@ -1831,9 +1841,10 @@ func (e *evictor) deploymentCost(holder cardHolder) reclaimCost {
 // the reason the eviction waits for the pod and not for the scan.
 //
 // The cost is latency in one case: a deletion that wedges while another card frees
-// itself is waited out for the window instead of taken. The next placement round
-// re-scans after this returns, so the wait is bounded by the window and the
-// card-wait budget, and the failure line says which one it was.
+// itself is waited out for the window instead of taken. The window expiring is not the
+// claim giving up on the card: holdUnreleased keeps it out of this claim's rounds for
+// the rest of --card-wait, so the wait moves back to the cycle that re-scans every
+// poll - where a card that frees itself elsewhere is still taken.
 //
 // A failed poll is the API, not the pod, so the loop keeps going: the rule waitReady
 // follows, for the reason it gives.
@@ -1841,8 +1852,9 @@ func (e *evictor) awaitRelease(ctx context.Context, target evictTarget, within t
 	deadline := time.Now().Add(within)
 	var lastErr error
 	for {
-		pl, err := e.kc.pods(target.namespace, map[string]string{componentLabel: componentModel, appNameLabel: target.model})
-		if err == nil && len(pl.Items) == 0 {
+		gone, err := e.podGone(target)
+		if err == nil && gone {
+			e.pending = nil
 			log.Printf("evict: gpu %s is free; %s wakes on its next request", target.card, target.model)
 			return nil
 		}
@@ -1856,6 +1868,47 @@ func (e *evictor) awaitRelease(ctx context.Context, target evictTarget, within t
 		case <-time.After(e.poll):
 		}
 	}
+}
+
+// holdUnreleased corrects a busy scan for the card this claim's eviction deleted and
+// has not seen the pod of yet.
+//
+// The scan releases a card as soon as its pod is terminating, which is the right rule
+// for every other claimer: the owner has decided that pod is over. It is not the rule
+// for the claim that deleted it, because the kubelet waits out the pod's
+// terminationGracePeriodSeconds before the SIGKILL that ends the process and returns
+// its VRAM (llama-server's SIGTERM cleanup burns a model pod's whole 120s, measured
+// 2026-12-03). Without this the round after an expired release wait places the render
+// on a card whose cudaMalloc cannot succeed, contradicting the eviction's own failure
+// line ("this claim will not place on the card").
+//
+// A failed look at the pod keeps the card held: the API failing is not evidence the
+// VRAM came back.
+func (e *evictor) holdUnreleased(scan busyScan) busyScan {
+	return func(ctx context.Context) (map[string]bool, error) {
+		busy, err := scan(ctx)
+		if err != nil || e.pending == nil {
+			return busy, err
+		}
+		target := *e.pending
+		if gone, perr := e.podGone(target); perr == nil && gone {
+			log.Printf("evict: gpu %s is free; %s wakes on its next request", target.card, target.model)
+			e.pending = nil
+			return busy, nil
+		}
+		busy[target.card] = true
+		return busy, nil
+	}
+}
+
+// podGone answers the one question a released card turns on: the evicted model has
+// no pods left in the API, not merely pods that are terminating.
+func (e *evictor) podGone(target evictTarget) (bool, error) {
+	pl, err := e.kc.pods(target.namespace, map[string]string{componentLabel: componentModel, appNameLabel: target.model})
+	if err != nil {
+		return false, err
+	}
+	return len(pl.Items) == 0, nil
 }
 
 // unreleasedCardError is the outcome a human has to hear about, so it says what to do
@@ -1930,8 +1983,11 @@ func cmdClaim(ctx context.Context, kc *client, o *options) error {
 		mode = "any"
 	}
 
-	chosen, err := claimCycle(ctx, o.cardLock, kc.scanCards(cardNamespaces(o.namespace, o.fleetNamespace)), splitCards(pool), pool, mode, o.cardWait, o.poll,
-		newEvictor(kc, o).try,
+	ev := newEvictor(kc, o)
+	chosen, err := claimCycle(ctx, o.cardLock,
+		ev.holdUnreleased(kc.scanCards(cardNamespaces(o.namespace, o.fleetNamespace))),
+		splitCards(pool), pool, mode, o.cardWait, o.poll,
+		ev.try,
 		func(card string, _ time.Time) error {
 			// stdout is the machine-readable answer (`card=$(swapk8s claim ...)`);
 			// every diagnostic goes to the log, which is stderr. The command inherits

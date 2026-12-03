@@ -1622,12 +1622,23 @@ type fakeFleet struct {
 	remaining []int
 	looks     int
 	polls     int
+	// podDiesAt is when the polled pod disappears, for a scenario about a pod that
+	// outlives the release wait: `remaining` answers until that much time has passed
+	// since the first poll, so the pod's death is a moment and not a count of how
+	// many looks the shim happened to make.
+	podDiesAt time.Duration
+	polledAt  time.Time
 	reads     []string
 	writes    []string
 	// deploymentLabels is the eviction's cost source: the labels on the
 	// Deployment each model's delete is about to touch. A model the map does not
 	// name reads as a 404, which is a deployment that is already gone.
 	deploymentLabels map[string]string
+	// terminating answers the card-owner scan once the shim has deleted something:
+	// the evicted model's pod carrying a deletionTimestamp. The API makes the pod
+	// terminating because the Deployment is gone, so the fake ties the two together
+	// rather than guessing how many looks the shim would need to get to the delete.
+	terminating string
 	// live holds the labels of a Deployment this test's shim itself wrote, and
 	// outranks deploymentLabels: a wake that re-created a Deployment is then read
 	// back as the object the next eviction ranks on, not as the scenario seeded.
@@ -1698,7 +1709,11 @@ func (f *fakeFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// the equality pair is the poll for one model's pods.
 	if strings.Contains(r.URL.Query().Get("labelSelector"), " in (") {
 		defer func() { f.looks++ }()
-		fmt.Fprint(w, f.scans[min(f.looks, len(f.scans)-1)])
+		answer := f.scans[min(f.looks, len(f.scans)-1)]
+		if f.terminating != "" && len(f.writes) > 0 {
+			answer = f.terminating
+		}
+		fmt.Fprint(w, answer)
 		return
 	}
 	// A bare deployment read is the eviction's cost lookup: the label the ai chart
@@ -1717,7 +1732,15 @@ func (f *fakeFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { f.polls++ }()
-	fmt.Fprint(w, podsStillThere(f.remaining[min(f.polls, len(f.remaining)-1)]))
+	held := f.remaining[min(f.polls, len(f.remaining)-1)]
+	if f.podDiesAt > 0 {
+		if f.polledAt.IsZero() {
+			f.polledAt = time.Now()
+		} else if time.Since(f.polledAt) >= f.podDiesAt {
+			held = 0
+		}
+	}
+	fmt.Fprint(w, podsStillThere(held))
 }
 
 // logged runs fn with the package logger redirected into a buffer and returns what
@@ -2048,5 +2071,143 @@ func TestClaimCycleWaitsWhenTheEvictionTakesNothing(t *testing.T) {
 	}
 	if claimed {
 		t.Error("the command was handed a card nobody released")
+	}
+}
+
+// claimAgainstFleet is the wiring a claim runs: one evictor, its scan correction
+// around the fleet scan, and itself as the claim's one eviction attempt. The lost
+// night of 2026-12-03 sat between the two halves, so a test of try() alone or of
+// claimCycle() alone stayed green over it.
+func claimAgainstFleet(t *testing.T, c *client, pool string, window, budget time.Duration) (string, bool, error) {
+	t.Helper()
+	o := evictOptions("default", window)
+	o.gpuPool = pool // the claim's pool and the evictor's are one pool, as in cmdClaim
+	ev := newEvictor(c, o)
+	claimed := false
+	card, err := claimCycle(context.Background(), t.TempDir()+"/cards.lock",
+		ev.holdUnreleased(c.scanCards(cardNamespaces(o.namespace, o.fleetNamespace))),
+		splitCards(pool), pool, "any", budget, time.Millisecond, ev.try,
+		func(string, time.Time) error { claimed = true; return nil })
+	return card, claimed, err
+}
+
+// The 2026-12-03 nightly's attempt 1: the eviction deleted the Deployment, the
+// model's llama-server spent the pod's whole termination grace in SIGTERM cleanup,
+// and the release wait expired one second before the pod died. The card was free one
+// second later and the claim was gone, and the next attempt waited 15 minutes for a
+// card nobody held. A card freed late is a card this claim can still take.
+func TestClaimTakesTheCardWhosePodDiedAfterTheReleaseWait(t *testing.T) {
+	dying := loaded("gemma-4-26b-a4b", "0")
+	dying.deleting = true // the API's own answer once the Deployment is gone
+	fleet := &fakeFleet{
+		scans:       []string{pods(loaded("gemma-4-26b-a4b", "0"))},
+		terminating: pods(dying),
+		remaining:   []int{1},
+		podDiesAt:   40 * time.Millisecond,
+		deploymentLabels: map[string]string{
+			"gemma-4-26b-a4b": `{"ai.mestruble.dev/reclaim-cost-seconds":"110"}`,
+		},
+	}
+	srv := httptest.NewServer(fleet)
+	defer srv.Close()
+
+	var card string
+	var claimed bool
+	var err error
+	lines := logged(t, func() {
+		card, claimed, err = claimAgainstFleet(t, testClient(srv), "0", 20*time.Millisecond, 2*time.Second)
+	})
+
+	if err != nil || !claimed || card != "0" {
+		t.Fatalf("claim = %q, command ran=%v, err = %v; want the card whose pod died after the wait", card, claimed, err)
+	}
+	if !strings.Contains(lines, "is still held by gemma-4-26b-a4b") {
+		t.Errorf("the release wait never expired, so this never reached the case it is about: %s", lines)
+	}
+	// The order is the behavior: the wait expired, the claim kept the card out of its
+	// rounds, and only a confirmed-gone pod let the next round place on it. Placing on
+	// the strength of the scan alone puts the render on a card still holding VRAM.
+	if expired, freed := strings.Index(lines, "is still held by"), strings.Index(lines, "gpu 0 is free"); freed < 0 || freed < expired {
+		t.Errorf("the claim placed before it saw the pod go: %s", lines)
+	}
+	want := []string{"DELETE /apis/apps/v1/namespaces/default/deployments/gemma-4-26b-a4b"}
+	if !slices.Equal(fleet.writes, want) {
+		t.Errorf("the cluster was written %v, want the one delete: %v", fleet.writes, want)
+	}
+}
+
+// A pod that never dies is a card this claim waits out and never takes: that is what
+// the release wait's failure line promises, and placing anyway is a render sitting in
+// cudaMalloc on a card whose process still holds the VRAM. The claimer still deletes
+// exactly one object, and it is the Deployment.
+func TestClaimNeverPlacesOnACardWhosePodNeverWent(t *testing.T) {
+	dying := loaded("gemma-4-26b-a4b", "0")
+	dying.deleting = true
+	fleet := &fakeFleet{
+		scans:       []string{pods(loaded("gemma-4-26b-a4b", "0"))},
+		terminating: pods(dying),
+		remaining:   []int{1}, // still there on every look, forever
+		deploymentLabels: map[string]string{
+			"gemma-4-26b-a4b": `{"ai.mestruble.dev/reclaim-cost-seconds":"110"}`,
+		},
+	}
+	srv := httptest.NewServer(fleet)
+	defer srv.Close()
+
+	var card string
+	var claimed bool
+	var err error
+	lines := logged(t, func() {
+		card, claimed, err = claimAgainstFleet(t, testClient(srv), "0", 20*time.Millisecond, refusalBudget)
+	})
+
+	if err == nil || !strings.Contains(err.Error(), `no free card in pool "0"`) {
+		t.Fatalf("claim = %q, err = %v; want the refusal that names the pool", card, err)
+	}
+	if claimed {
+		t.Errorf("the command was handed gpu %q while its pod still held the VRAM", card)
+	}
+	for _, want := range []string{"is still held by gemma-4-26b-a4b", "will not place on the card"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the claim never said %q: %s", want, lines)
+		}
+	}
+	want := []string{"DELETE /apis/apps/v1/namespaces/default/deployments/gemma-4-26b-a4b"}
+	if !slices.Equal(fleet.writes, want) {
+		t.Errorf("the cluster was written %v; the claimer deletes the Deployment once and never the pod", fleet.writes)
+	}
+}
+
+// Waiting the evicted pod out is not the same as parking on it: the corrected scan
+// holds one card, and a second card that frees itself while the pod is still dying is
+// taken by the next round. The shape this replaces - spending the rest of --card-wait
+// inside the release wait - loses that card.
+func TestClaimTakesAnotherCardWhileTheEvictedPodIsStillDying(t *testing.T) {
+	dying := loaded("gemma-4-26b-a4b", "0")
+	dying.deleting = true
+	fleet := &fakeFleet{
+		// Card 0 is the model the eviction takes; card 1 is a render that finishes.
+		scans:       []string{pods(loaded("gemma-4-26b-a4b", "0"), gpuJob(sref("1")).in("forecats"))},
+		terminating: pods(dying),
+		remaining:   []int{1}, // the evicted pod never goes
+		deploymentLabels: map[string]string{
+			"gemma-4-26b-a4b": `{"ai.mestruble.dev/reclaim-cost-seconds":"110"}`,
+		},
+	}
+	srv := httptest.NewServer(fleet)
+	defer srv.Close()
+
+	var card string
+	var claimed bool
+	var err error
+	lines := logged(t, func() {
+		card, claimed, err = claimAgainstFleet(t, testClient(srv), "0,1", 20*time.Millisecond, refusalBudget)
+	})
+
+	if err != nil || !claimed || card != "1" {
+		t.Fatalf("claim = %q, command ran=%v, err = %v; want the card that freed itself: %s", card, claimed, err, lines)
+	}
+	if !strings.Contains(lines, "is still held by gemma-4-26b-a4b") {
+		t.Errorf("the eviction never went waiting, so this never reached the case it is about: %s", lines)
 	}
 }
