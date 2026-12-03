@@ -1058,6 +1058,9 @@ type readyAnswer struct {
 // runs out, so a scenario states only the polls it cares about, and one entry is
 // an API that never recovers.
 //
+// It answers the eviction too, so a contention scenario declares one fleet — the
+// pods that hold the cards — and reads back the writes the shim made against it.
+//
 // Every test reads this state after the wake it started has returned.
 type fakeWake struct {
 	// replicas is the state a release changes. A Deployment absent from the map
@@ -1075,6 +1078,21 @@ type fakeWake struct {
 	// probe happened at all is what says whether its window ran.
 	probes int
 	visits int
+
+	// fleet is the pod list the whole placement reads: which card every holder owns,
+	// and in which namespace. Empty, it is the empty namespace every wake test below
+	// places against.
+	fleet []podSpec
+	// costs is the reclaim-cost label on each model's Deployment, which is what an
+	// eviction ranks a card by.
+	costs map[string]string
+	// linger is what a delete leaves behind: the evicted model's pod terminating
+	// rather than gone, which is the case the release wait exists for.
+	linger bool
+	// deletes and placedOn are the writes this cluster took — which model's
+	// Deployment an eviction removed, and which card the wake resolved.
+	deletes  []string
+	placedOn string
 }
 
 func (f *fakeWake) getDeployment(ns, name string) (*deployment, error) {
@@ -1082,7 +1100,11 @@ func (f *fakeWake) getDeployment(ns, name string) (*deployment, error) {
 	if !ok {
 		return nil, nil
 	}
-	return &deployment{Name: name, Replicas: r, Selector: map[string]string{modelLabel: name}}, nil
+	d := &deployment{Name: name, Replicas: r, Selector: map[string]string{modelLabel: name}}
+	if cost, stated := f.costs[name]; stated {
+		d.Labels = map[string]string{reclaimCostLabel: cost}
+	}
+	return d, nil
 }
 
 func (f *fakeWake) podsForDeployment(ns string, sel map[string]string) (bool, error) {
@@ -1103,6 +1125,7 @@ func (f *fakeWake) readyPod(ns string, sel map[string]string) (string, string, e
 // body normalizeSpec emits carries; an update leaves the count alone, because that
 // is the write the ConfigMap indirection exists to keep from the chart.
 func (f *fakeWake) applyDeployment(ns, name, gpu string, spec []byte, existing *deployment) error {
+	f.placedOn = gpu
 	if f.replicas == nil {
 		f.replicas = map[string]int{}
 	}
@@ -1121,10 +1144,79 @@ func (f *fakeWake) scale(ns, name string, replicas int) (bool, error) {
 	return cur != replicas, nil
 }
 
-// scanCards sees an empty namespace: the card the wake's pool names is free, so
-// these tests say nothing about placement and everything about what follows it.
+// decodedPods renders the scenario's pods and reads them back the way the API's
+// body is read, so the fake answers with the struct the shim really parses.
+func decodedPods(specs ...podSpec) []podItem {
+	pl := &podList{}
+	if err := json.Unmarshal([]byte(pods(specs...)), pl); err != nil {
+		panic(err)
+	}
+	return pl.Items
+}
+
+// cardOwnerPods is the fleet the scenario declared, in the namespaces the placement
+// scans: an eviction names the namespace the pod reported, not the wake's own.
+func (f *fakeWake) cardOwnerPods(namespaces []string) (*podList, error) {
+	pl := &podList{}
+	for _, p := range f.fleet {
+		for _, ns := range namespaces {
+			if p.ns == ns {
+				pl.Items = append(pl.Items, decodedPods(p)...)
+			}
+		}
+	}
+	return pl, nil
+}
+
+// pods answers a selector the API would have answered: every label the caller
+// named has to match the pod's own.
+func (f *fakeWake) pods(ns string, sel map[string]string) (*podList, error) {
+	pl := &podList{}
+	for _, p := range f.fleet {
+		if p.ns != ns {
+			continue
+		}
+		if v, named := sel[componentLabel]; named && p.component != v {
+			continue
+		}
+		if v, named := sel[appNameLabel]; named && p.model != v {
+			continue
+		}
+		pl.Items = append(pl.Items, decodedPods(p)...)
+	}
+	return pl, nil
+}
+
+// deleteDeployment is the eviction's one write, and the fleet's answer is what the
+// release wait polls for: the model's pods gone, or — with linger — one still
+// terminating and still holding its card.
+func (f *fakeWake) deleteDeployment(ns, name string) error {
+	f.deletes = append(f.deletes, ns+"/"+name)
+	var kept []podSpec
+	for _, p := range f.fleet {
+		switch {
+		case p.model != name:
+			kept = append(kept, p)
+		case f.linger:
+			p.deleting = true
+			kept = append(kept, p)
+		}
+	}
+	f.fleet = kept
+	return nil
+}
+
+// scanCards reads the fleet the scenario declared: a card a live pod names is busy
+// here for the reason it is busy in a cluster. With no fleet it is the empty
+// namespace, and every wake test that says nothing about placement says it here.
 func (f *fakeWake) scanCards(namespaces []string) busyScan {
-	return func(context.Context) (map[string]bool, error) { return map[string]bool{}, nil }
+	return func(ctx context.Context) (map[string]bool, error) {
+		pl, err := f.cardOwnerPods(namespaces)
+		if err != nil {
+			return nil, err
+		}
+		return busyFromPods(pl), nil
+	}
 }
 
 // replicasOf is the assertion every wake test makes: which replica count the
@@ -1173,7 +1265,7 @@ func TestWakeTreatsAFailedPollAsNotReadyYet(t *testing.T) {
 		{ip: "10.42.0.17"},
 	}}
 
-	if _, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, time.Minute)); err != nil {
+	if _, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, time.Minute), nil); err != nil {
 		t.Fatalf("wake: %v", err)
 	}
 	if got := kc.replicasOf(wakeModel); got != 1 {
@@ -1192,7 +1284,7 @@ func TestWakeReleasesTheCardOnATimeoutItCouldNotSeePast(t *testing.T) {
 		{err: errors.New("503 Service Unavailable: etcdserver: request timed out")},
 	}}
 
-	_, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, 30*time.Millisecond))
+	_, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, 30*time.Millisecond), nil)
 
 	if !errors.Is(err, errStartupTimeout) {
 		t.Fatalf("wake = %v, want a startup timeout", err)
@@ -1217,7 +1309,7 @@ func TestWakeReleasesTheCardWhenTheStartupTimeoutExpires(t *testing.T) {
 		{reason: "pod swift-qwen3-7d4 container llama-server waiting: ImagePullBackOff"},
 	}}
 
-	_, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, 30*time.Millisecond))
+	_, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, 30*time.Millisecond), nil)
 
 	if err == nil {
 		t.Fatal("a pod that never became ready is not a successful wake")
@@ -1244,7 +1336,7 @@ func TestAWakeThatAdoptedAPodLeavesTheDeploymentAtOne(t *testing.T) {
 		answers:           []readyAnswer{{reason: "pod swift-qwen3-7d4 phase=Pending"}},
 	}
 
-	if _, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, 30*time.Millisecond)); err == nil {
+	if _, err := wake(context.Background(), kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, 30*time.Millisecond), nil); err == nil {
 		t.Error("a model that never became ready is not a successful wake")
 	}
 	if got := kc.replicasOf(wakeModel); got != 1 {
@@ -1277,7 +1369,7 @@ func TestACancelledWakeLeavesTheDeploymentAtOne(t *testing.T) {
 				cancel()
 			}()
 
-			_, err := wake(ctx, kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, time.Minute))
+			_, err := wake(ctx, kc, wakeOptions(dir, dir+"/cards.lock", time.Minute, time.Minute), nil)
 
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("wake = %v, want the cancellation reported", err)
@@ -1312,7 +1404,7 @@ func TestAWakeThatQueuedForTheCardStillGetsItsWindow(t *testing.T) {
 	kc := &fakeWake{podAppearsAtProbe: 2, answers: []readyAnswer{{ip: "10.42.0.17"}}}
 	done := make(chan error, 1)
 	go func() {
-		_, err := wake(context.Background(), kc, wakeOptions(dir, lock, time.Second, 50*time.Millisecond))
+		_, err := wake(context.Background(), kc, wakeOptions(dir, lock, time.Second, 50*time.Millisecond), nil)
 		done <- err
 	}()
 
@@ -1771,8 +1863,12 @@ func podsStillThere(n int) string {
 // The spec dir is gone from the eviction: the cost is the label on the Deployment.
 func evictOptions(fleet string, window time.Duration) *options {
 	return &options{namespace: "forecats", fleetNamespace: fleet,
-		poll: time.Millisecond, evictDeadline: window, gpuPool: "0,1", gpuMode: "any"}
+		poll: time.Millisecond, evictDeadline: window}
 }
+
+// evictPool is the pool every eviction scenario is handed: the host's two cards,
+// which is what leaves one of them takeable while the other is not.
+var evictPool = []string{"0", "1"}
 
 // Two cards, both full, one of them serving a request: the job takes the card whose
 // model would be cheapest to bring back, and there is nobody else to ask. This is
@@ -1790,7 +1886,7 @@ func TestEvictTakesTheCheapestCardAndWritesOnlyTheDelete(t *testing.T) {
 	srv := httptest.NewServer(fleet)
 	defer srv.Close()
 
-	err := newEvictor(testClient(srv), evictOptions("default", time.Minute)).
+	err := newEvictor(testClient(srv), evictOptions("default", time.Minute), evictPool, "any").
 		try(context.Background(), time.Minute)
 	if err != nil {
 		t.Fatalf("evict: %v", err)
@@ -1817,7 +1913,7 @@ func TestEvictTakesTheModelBesideAJobAndNeverTheJob(t *testing.T) {
 	srv := httptest.NewServer(fleet)
 	defer srv.Close()
 
-	err := newEvictor(testClient(srv), evictOptions("default", time.Minute)).
+	err := newEvictor(testClient(srv), evictOptions("default", time.Minute), evictPool, "any").
 		try(context.Background(), time.Minute)
 	if err != nil {
 		t.Fatalf("evict: %v", err)
@@ -1840,7 +1936,7 @@ func TestEvictRefusesToChooseBetweenTwoJobs(t *testing.T) {
 	srv := httptest.NewServer(fleet)
 	defer srv.Close()
 
-	err := newEvictor(testClient(srv), evictOptions("default", time.Minute)).
+	err := newEvictor(testClient(srv), evictOptions("default", time.Minute), evictPool, "any").
 		try(context.Background(), time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "not one named model") {
 		t.Fatalf("want the refusal that names the job's card, got %v", err)
@@ -1867,7 +1963,7 @@ func TestEvictStillTakesACardBesideACorruptCostLabel(t *testing.T) {
 	srv := httptest.NewServer(fleet)
 	defer srv.Close()
 
-	err := newEvictor(testClient(srv), evictOptions("default", time.Minute)).
+	err := newEvictor(testClient(srv), evictOptions("default", time.Minute), evictPool, "any").
 		try(context.Background(), time.Minute)
 	if err != nil {
 		t.Fatalf("evict: %v", err)
@@ -1900,7 +1996,7 @@ func TestEvictLogsTheReasonForAnUnmeasuredCard(t *testing.T) {
 
 	var err error
 	lines := logged(t, func() {
-		err = newEvictor(testClient(srv), evictOptions("default", time.Minute)).
+		err = newEvictor(testClient(srv), evictOptions("default", time.Minute), evictPool, "any").
 			try(context.Background(), time.Minute)
 	})
 	if err != nil {
@@ -1941,7 +2037,7 @@ func TestARewokenDeploymentStillCarriesTheCostTheEvictionRanksOn(t *testing.T) {
 		}
 		var err error
 		lines := logged(t, func() {
-			err = newEvictor(c, evictOptions("default", time.Minute)).try(context.Background(), time.Minute)
+			err = newEvictor(c, evictOptions("default", time.Minute), evictPool, "any").try(context.Background(), time.Minute)
 		})
 		if err != nil {
 			t.Fatalf("evict after wake %d: %v", wake, err)
@@ -1968,7 +2064,7 @@ func TestEvictDoesNotTakeACardOnTheDeleteResponseAlone(t *testing.T) {
 	srv := httptest.NewServer(fleet)
 	defer srv.Close()
 
-	err := newEvictor(testClient(srv), evictOptions("default", 20*time.Millisecond)).
+	err := newEvictor(testClient(srv), evictOptions("default", 20*time.Millisecond), evictPool, "any").
 		try(context.Background(), time.Minute)
 	if err == nil {
 		t.Fatal("the eviction reported a card the pod never gave up")
@@ -1993,8 +2089,7 @@ func TestEvictNeverUnloadsAFleetForASpanningClaim(t *testing.T) {
 	defer srv.Close()
 
 	o := evictOptions("default", time.Minute)
-	o.gpuMode = "all"
-	err := newEvictor(testClient(srv), o).try(context.Background(), time.Minute)
+	err := newEvictor(testClient(srv), o, evictPool, "all").try(context.Background(), time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "spanning") {
 		t.Fatalf("want the refusal for a spanning claim, got %v", err)
 	}
@@ -2081,8 +2176,7 @@ func TestClaimCycleWaitsWhenTheEvictionTakesNothing(t *testing.T) {
 func claimAgainstFleet(t *testing.T, c *client, pool string, window, budget time.Duration) (string, bool, error) {
 	t.Helper()
 	o := evictOptions("default", window)
-	o.gpuPool = pool // the claim's pool and the evictor's are one pool, as in cmdClaim
-	ev := newEvictor(c, o)
+	ev := newEvictor(c, o, splitCards(pool), "any") // one pool for both halves, as in cmdClaim
 	claimed := false
 	card, err := claimCycle(context.Background(), t.TempDir()+"/cards.lock",
 		ev.holdUnreleased(c.scanCards(cardNamespaces(o.namespace, o.fleetNamespace))),
@@ -2209,5 +2303,108 @@ func TestClaimTakesAnotherCardWhileTheEvictedPodIsStillDying(t *testing.T) {
 	}
 	if !strings.Contains(lines, "is still held by gemma-4-26b-a4b") {
 		t.Errorf("the eviction never went waiting, so this never reached the case it is about: %s", lines)
+	}
+}
+
+// ---- the wake that carries a job's allowance --------------------------------
+
+// The 2026-12-03 nightly's second failure: the render held one card, a coding
+// session served on the other, and the render's own research call woke a model that
+// could get neither, so the nightly drew the table it falls back to when the model
+// never comes. A wake made in the job's name takes the card the job's budget already
+// pays for — from the model, and never from the render beside it — and the render
+// gets the answer that draws the panel.
+func TestAWakeMadeForAJobTakesTheCardTheJobPaysFor(t *testing.T) {
+	dir := t.TempDir()
+	wakeSpec(t, dir, wakeModel, "0,1")
+	kc := &fakeWake{
+		replicas:          map[string]int{"gemma-4-26b-a4b": 1},
+		costs:             map[string]string{"gemma-4-26b-a4b": "110"},
+		fleet:             []podSpec{loaded("gemma-4-26b-a4b", "0"), gpuJob(sref("1")).in("forecats")},
+		podAppearsAtProbe: 1,
+		answers:           []readyAnswer{{ip: "10.42.0.17"}},
+	}
+	o := wakeOptions(dir, dir+"/cards.lock", time.Minute, time.Minute)
+	o.fleetNamespace = "forecats"
+	o.evictDeadline = time.Minute
+	o.job = "forecats-nightly"
+
+	if _, err := wake(context.Background(), kc, o, jobWakeFor(kc, o)); err != nil {
+		t.Fatalf("wake: %v", err)
+	}
+	if kc.placedOn != "0" {
+		t.Errorf("the wake placed on gpu %q, want the card the model held", kc.placedOn)
+	}
+	want := []string{"default/gemma-4-26b-a4b"}
+	if !slices.Equal(kc.deletes, want) {
+		t.Errorf("the fleet was written %v, want %v: a card a job holds is never a model to evict",
+			kc.deletes, want)
+	}
+}
+
+// The same fleet, and the rule that survives it: a wake that names no job — every
+// wake the router runs — waits for a card instead of taking one. Two models
+// evicting each other is the swap storm, and nothing about this fleet lets one
+// model's wake delete another's Deployment.
+func TestAWakeByAModelNeverEvictsAnotherModel(t *testing.T) {
+	dir := t.TempDir()
+	wakeSpec(t, dir, wakeModel, "0,1")
+	kc := &fakeWake{
+		replicas: map[string]int{"gemma-4-26b-a4b": 1, "qwen3-6-35b-iq4xs": 1},
+		costs:    map[string]string{"gemma-4-26b-a4b": "110", "qwen3-6-35b-iq4xs": "90"},
+		fleet:    []podSpec{loaded("gemma-4-26b-a4b", "0"), loaded("qwen3-6-35b-iq4xs", "1")},
+	}
+	o := wakeOptions(dir, dir+"/cards.lock", 30*time.Millisecond, time.Minute)
+	o.fleetNamespace = "forecats"
+	o.evictDeadline = time.Minute
+
+	_, err := wake(context.Background(), kc, o, jobWakeFor(kc, o))
+
+	if err == nil || !strings.Contains(err.Error(), `no free card in pool "0,1"`) {
+		t.Fatalf("wake = %v, want the wait that spends the card-wait budget", err)
+	}
+	if len(kc.deletes) != 0 {
+		t.Errorf("a model wake deleted %v; a wake by one model never touches another model's Deployment",
+			kc.deletes)
+	}
+	if kc.placedOn != "" {
+		t.Errorf("the wake placed on gpu %q while every card of its pool was held", kc.placedOn)
+	}
+}
+
+// The wake's eviction is the claim's, corrections included: a pod that outlives its
+// Deployment keeps its card out of this wake's rounds, and the wake waits out its
+// budget rather than placing a model on a card whose VRAM is still spoken for.
+func TestAWakeMadeForAJobNeverPlacesOnACardWhosePodNeverWent(t *testing.T) {
+	dir := t.TempDir()
+	wakeSpec(t, dir, wakeModel, "0,1")
+	kc := &fakeWake{
+		replicas:          map[string]int{"gemma-4-26b-a4b": 1},
+		costs:             map[string]string{"gemma-4-26b-a4b": "110"},
+		fleet:             []podSpec{loaded("gemma-4-26b-a4b", "0"), gpuJob(sref("1")).in("forecats")},
+		linger:            true,
+		podAppearsAtProbe: 1,
+		answers:           []readyAnswer{{ip: "10.42.0.17"}},
+	}
+	o := wakeOptions(dir, dir+"/cards.lock", 200*time.Millisecond, time.Minute)
+	o.fleetNamespace = "forecats"
+	o.evictDeadline = 20 * time.Millisecond
+	o.job = "forecats-nightly"
+
+	var err error
+	lines := logged(t, func() { _, err = wake(context.Background(), kc, o, jobWakeFor(kc, o)) })
+
+	if err == nil || !strings.Contains(err.Error(), `no free card in pool "0,1"`) {
+		t.Fatalf("wake = %v, want the refusal that names the pool", err)
+	}
+	if kc.placedOn != "" {
+		t.Errorf("the wake placed on gpu %q, whose pod still holds the VRAM", kc.placedOn)
+	}
+	if !strings.Contains(lines, "will not place on the card") {
+		t.Errorf("the wake never said it would not place on the card: %s", lines)
+	}
+	want := []string{"default/gemma-4-26b-a4b"}
+	if !slices.Equal(kc.deletes, want) {
+		t.Errorf("the fleet was written %v, want the one Deployment delete: %v", kc.deletes, want)
 	}
 }

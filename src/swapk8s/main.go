@@ -778,7 +778,7 @@ type evictFunc func(ctx context.Context, budget time.Duration) error
 // a failure, a panic or a success alike.
 //
 // evict is the one attempt to have a busy card handed over rather than waited for;
-// nil, which is what a model wake passes, means this claim only waits.
+// nil, which is what every wake the router runs passes, means this claim only waits.
 func claimCycle(ctx context.Context, lockPath string, scan busyScan, cards []string, pool, mode string,
 	wait, poll time.Duration, evict evictFunc, onClaim func(card string, claimedAt time.Time) error) (string, error) {
 	deadline := time.Now().Add(wait)
@@ -1218,11 +1218,11 @@ func main() {
 	fs.StringVar(&o.tokenFile, "token-file", "", "bearer token file (default: in-cluster)")
 	fs.StringVar(&o.caFile, "ca-file", "", "CA bundle (default: in-cluster)")
 	fs.StringVar(&o.cardLock, "card-lock", cardLockPath, "flock file placement serialises on; it is only the same lock if the path is")
-	fs.StringVar(&o.job, "job", "", "name a card claim is attributed to (claim)")
+	fs.StringVar(&o.job, "job", "", "name the job a card is claimed for: the name a claim is attributed to, and on start the allowance to take a card that job's budget pays for (claim, start)")
 	fs.StringVar(&o.gpuPool, "gpu-pool", "", `card pool a job may run on: "0", "1", "0,1" (claim)`)
 	fs.StringVar(&o.gpuMode, "gpu-mode", "any", `"any" free card of the pool, "all" every card of it (claim)`)
 	fs.StringVar(&o.fleetNamespace, "fleet-namespace", "", `comma-separated namespaces whose card-owning pods this placement counts besides --namespace's own, e.g. "default" for a claim running in another namespace; empty means this placement sees one namespace and evicts nothing from the others (claim, serve, start)`)
-	fs.DurationVar(&o.evictDeadline, "evict-deadline", 2*time.Minute, "wait this long inside the eviction attempt for the evicted model's pod to go away after its Deployment was deleted; it is paid out of --card-wait, and a pod still there when it expires keeps its card out of this claim's later rounds until the pod goes or --card-wait runs out and a human decides (claim)")
+	fs.DurationVar(&o.evictDeadline, "evict-deadline", 2*time.Minute, "wait this long inside the eviction attempt for the evicted model's pod to go away after its Deployment was deleted; it is paid out of --card-wait, and a pod still there when it expires keeps its card out of this claim's later rounds until the pod goes or --card-wait runs out and a human decides (claim, start)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		log.Fatal(err)
 	}
@@ -1236,6 +1236,11 @@ func main() {
 	// puts a model seconds from Ready back to sleep (awaitPodVisible).
 	if cmd != "reap" && cmd != "stop" && o.podClaimWindow <= 0 {
 		log.Fatal("--pod-claim-window is required: the head-end config sums it into the router's wake deadline, so the chart supplies it and an invented default here is a wake the router aborts")
+	}
+	// The allowance to take a card is scoped to a wake made in a job's name, and the
+	// wake the router runs is the one that must never carry it.
+	if cmd == "serve" && o.job != "" {
+		log.Fatal("--job is not a serve flag: the wake the router runs waits for a card, it never takes one")
 	}
 	o.jobCmd = fs.Args()
 
@@ -1278,7 +1283,10 @@ func main() {
 
 // wake brings the model up: apply the chart's spec if we have one, create the
 // Deployment if it does not exist, scale to one, wait for a Ready pod.
-func wake(ctx context.Context, kc wakeCluster, o *options) (*deployment, error) {
+//
+// allow is the wake's permission to take a card from the model that holds one;
+// every caller passes nil but the one documented at cmdStart.
+func wake(ctx context.Context, kc wakeCluster, o *options, allow jobWake) (*deployment, error) {
 	name := o.model
 	cur, err := kc.getDeployment(o.namespace, name)
 	if err != nil {
@@ -1364,7 +1372,9 @@ func wake(ctx context.Context, kc wakeCluster, o *options) (*deployment, error) 
 	// point of the design: the fleet is adaptive, every model has a ttl, so a
 	// busy card is a temporary condition and the request should outlive it.
 	// llama-swap holds the request (its queue) while the shim waits here, and
-	// the client sees the loading stream.
+	// the client sees the loading stream. A wake that carries a job's allowance
+	// spends its one eviction attempt here before it joins the shims waiting for a
+	// card to free itself; a wake that does not carries nil and only waits.
 	//
 	// --card-wait bounds the wait for a card and nothing after it. The window that
 	// waits for the scale to produce a pod starts from the instant this round got
@@ -1372,12 +1382,16 @@ func wake(ctx context.Context, kc wakeCluster, o *options) (*deployment, error) 
 	// round that queued behind another shim's hold would find its budget already
 	// spent, probe once - no pod exists milliseconds after its own scale - and hand
 	// the card back blaming the pod.
-	chosen, err := claimCycle(ctx, o.cardLock, kc.scanCards(cardNamespaces(o.namespace, o.fleetNamespace)), cards, pool, mode, o.cardWait, o.poll,
-		// No eviction for a model wake: taking a card off another model is a
-		// one-off job's move, never a model's. Two models evicting each other is the
-		// swap storm the router's exclusive groups exist to prevent, and it is the
-		// same decision that stopped coding agents from evicting each other.
-		nil,
+	scan := kc.scanCards(cardNamespaces(o.namespace, o.fleetNamespace))
+	var evict evictFunc
+	if allow != nil {
+		ev := allow(cards, mode)
+		// The correction a job's own claim runs around its scan: a card this eviction
+		// deleted and has not seen the pod of is not a card this wake may place on.
+		scan = ev.holdUnreleased(scan)
+		evict = ev.try
+	}
+	chosen, err := claimCycle(ctx, o.cardLock, scan, cards, pool, mode, o.cardWait, o.poll, evict,
 		func(card string, claimedAt time.Time) error {
 			if err := kc.applyDeployment(o.namespace, name, card, spec, cur); err != nil {
 				return fmt.Errorf("apply spec (gpu %s): %w", card, err)
@@ -1474,7 +1488,11 @@ func waitReady(ctx context.Context, kc wakeCluster, o *options, sel map[string]s
 // those requests), and the router holds client requests until it goes away.
 // Nothing client-facing ever sees it.
 func cmdServe(ctx context.Context, kc *client, o *options) error {
-	if _, err := wake(ctx, kc, o); err != nil {
+	// nil: the wake the router runs waits for a card and never takes one. Two models
+	// evicting each other is the swap storm the router's exclusive groups exist to
+	// prevent, and it is the same decision that stopped coding agents from evicting
+	// each other.
+	if _, err := wake(ctx, kc, o, nil); err != nil {
 		return err
 	}
 	log.Printf("backend ready for %s", o.model)
@@ -1574,8 +1592,19 @@ func cmdServe(ctx context.Context, kc *client, o *options) error {
 
 // cmdStart pre-warms a model without proxying: the CLI handle for warming a
 // model before a known burst of work.
+//
+// Given --job, the warm is made for that job's own work and carries the job's
+// eviction allowance: the nightly warming the model its render is about to ask for
+// is the one-off claim that already holds a card, and the card the model needs is
+// the one that claim's budget pays for. Without --job this is the wake the router
+// runs, and it waits.
+//
+// A wake is a wake wherever it runs: it reads the model's spec from the spec dir and
+// creates the Deployment, so the process that carries --job needs the mount and the
+// create grant the head-end has, not only the claimer's delete on someone else's
+// Deployment.
 func cmdStart(ctx context.Context, kc *client, o *options) error {
-	_, err := wake(ctx, kc, o)
+	_, err := wake(ctx, kc, o, jobWakeFor(kc, o))
 	return err
 }
 
@@ -1709,8 +1738,22 @@ func cmdStop(kc *client, o *options) error {
 // its own command exits, not when the render finishes. The fleet's on-demand wake
 // brings the model back, and that cold start is the accepted cost of a render that
 // runs whatever the fleet happens to be doing.
+//
+// evictCluster is the part of it this binary touches: the fleet's card-owning pod
+// list, one model's Deployment, the delete that takes its card, and the pod poll
+// that says the card came back. An interface so that the eviction and the wake that
+// carries one are testable against one declared fleet.
+type evictCluster interface {
+	cardOwnerPods(namespaces []string) (*podList, error)
+	getDeployment(ns, name string) (*deployment, error)
+	deleteDeployment(ns, name string) error
+	pods(ns string, sel map[string]string) (*podList, error)
+}
+
+var _ evictCluster = (*client)(nil)
+
 type evictor struct {
-	kc         *client
+	kc         evictCluster
 	namespaces []string
 	pool       []string
 	mode       string
@@ -1724,15 +1767,45 @@ type evictor struct {
 	pending *evictTarget
 }
 
-func newEvictor(kc *client, o *options) *evictor {
+// The pool and mode are handed in rather than read off the flags: for a job's claim
+// they are the flags, for a model wake they are the spec's labels, and a value two
+// callers read from two places is a value that drifts.
+func newEvictor(kc evictCluster, o *options, pool []string, mode string) *evictor {
 	return &evictor{
 		kc:         kc,
 		namespaces: cardNamespaces(o.namespace, o.fleetNamespace),
-		pool:       splitCards(strings.TrimSpace(o.gpuPool)),
-		mode:       strings.TrimSpace(o.gpuMode),
+		pool:       pool,
+		mode:       mode,
 		specDir:    o.specDir,
 		window:     o.evictDeadline,
 		poll:       o.poll,
+	}
+}
+
+// jobWake is a wake's allowance to take a card from the model that holds one: nil
+// for the wake the router runs, and for a wake made in a job's name, the eviction
+// that job's own claim already spends - the same ranked rules, the same one attempt,
+// over the pool the wake resolved from the spec.
+//
+// The allowance exists because the router wakes a model for a job knowing nothing
+// about the card the job holds: the render's research call wakes a model, every card
+// is held, and a wake that only waits leaves the render without an answer. The job's
+// card-wait budget already pays for that eviction, which is what makes it the job's
+// move and not the model's.
+//
+// The caller that passes it is the whole of the scoping. A bare model wake never
+// receives one, so a wake by one model never touches another model's Deployment -
+// the swap storm the router's exclusive groups exist to prevent.
+type jobWake func(pool []string, mode string) *evictor
+
+// jobWakeFor returns the allowance a wake carries: nil unless the command named the
+// job the wake is made for.
+func jobWakeFor(kc evictCluster, o *options) jobWake {
+	if o.job == "" {
+		return nil
+	}
+	return func(pool []string, mode string) *evictor {
+		return newEvictor(kc, o, pool, mode)
 	}
 }
 
@@ -1983,7 +2056,7 @@ func cmdClaim(ctx context.Context, kc *client, o *options) error {
 		mode = "any"
 	}
 
-	ev := newEvictor(kc, o)
+	ev := newEvictor(kc, o, splitCards(pool), mode)
 	chosen, err := claimCycle(ctx, o.cardLock,
 		ev.holdUnreleased(kc.scanCards(cardNamespaces(o.namespace, o.fleetNamespace))),
 		splitCards(pool), pool, mode, o.cardWait, o.poll,
