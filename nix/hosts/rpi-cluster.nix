@@ -7,6 +7,7 @@ let
       imports = [ devbox ];
 
       struble.devbox.enable = true;
+      struble.devbox.rex.enable = true;
     };
   };
 

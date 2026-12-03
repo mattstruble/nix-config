@@ -37,6 +37,13 @@
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The channel URL always serves its newest release; flake.lock records the
+    # per-release URL the host names in a Link header, so the pin survives newer
+    # previews. The stable channel has no tagged release yet.
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     ai-agents.url = "github:mattstruble/nix-ai-agents";
     skills-mattpocock = {
       url = "github:mattpocock/skills";

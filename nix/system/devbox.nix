@@ -1,27 +1,69 @@
-{ ... }:
+{ inputs, ... }:
 {
   flake.modules.nixos.devbox =
     { config, lib, ... }:
     let
       cfg = config.struble.devbox;
+
+      # Tailscale Serve forwards to the login server over the tailnet, so the
+      # rex slice needs tailscaled as much as the role does.
+      tailscaleWanted = cfg.enable || cfg.rex.enable;
     in
     {
+      # The module system resolves `imports` before it collects the options a
+      # module declares, so gating this on struble.devbox.rex.enable recurses.
+      imports = [ inputs.rex.nixosModules.default ];
+
       options.struble.devbox = {
         enable = lib.mkEnableOption ''
-          the devbox role. The tailscale and humanSetup slices default to this,
-          so the role alone is the whole devbox; a fleet host that wants one
-          slice takes that slice's own option.'';
+          the devbox role. The rex, tailscale and humanSetup slices default to
+          this, so the role alone is the whole devbox; a fleet host that wants
+          one slice takes that slice's own option.'';
 
-        rex.enable = lib.mkEnableOption ''
-          Rex. Independent of the role toggle: a fleet server is reachable over
-          Rex without being a devbox.'';
+        rex = {
+          enable = lib.mkOption {
+            type = lib.types.bool;
+            default = cfg.enable;
+            description = ''
+              Whether the host runs the Rex login server.
+
+              Takes the tailnet from the tailscale slice, which this one turns
+              on by default because Tailscale Serve forwards to a host that is
+              already enrolled. A fleet server that is not a devbox takes this
+              option alone; one that enrols itself turns `tailscale.enable`
+              off.'';
+          };
+
+          account = lib.mkOption {
+            type = lib.types.str;
+            default = "mestruble";
+            description = ''
+              The operating system account the Rex login server starts a server
+              as. The Rex module writes the account into its policy but does not
+              create it; the account comes from the user modules.'';
+          };
+
+          principal = lib.mkOption {
+            type = lib.types.str;
+            default = "tailscale:mattstruble.github";
+            description = ''
+              The principal key that grants a caller this account, in the form
+              Rex's login server matches against the tailnet peer.
+
+              The default has never been checked against a live tailnet. A key
+              that does not match what tailscaled reports admits nobody, and
+              only a login attempt on the host shows that, so the value is an
+              option rather than a literal.'';
+          };
+        };
 
         tailscale.enable = lib.mkOption {
           type = lib.types.bool;
-          default = cfg.enable;
+          default = tailscaleWanted;
           description = ''
             Whether the host joins the tailnet as a client, with the firewall
-            trust that mode needs.
+            trust that mode needs. The role and the rex slice both default it
+            on: Serve reaches the login server only over the tailnet.
 
             A host that configures tailscale itself turns this off and keeps
             its own settings: the slice writes the same firewall and tailscaled
@@ -48,7 +90,18 @@
           system.autoUpgrade.enable = lib.mkForce false;
         })
 
-        (lib.mkIf (cfg.enable && cfg.tailscale.enable) {
+        (lib.mkIf cfg.rex.enable {
+          services.rex.loginServer = {
+            enable = true;
+            # systemd holds the socket, so the first `rex` connect starts the
+            # login server and an idle devbox runs no root process.
+            socketActivation = true;
+            tailscaleServe.enable = true;
+            accounts.${cfg.rex.account}.principals = [ cfg.rex.principal ];
+          };
+        })
+
+        (lib.mkIf (tailscaleWanted && cfg.tailscale.enable) {
           # tailscaled chooses the firewall backend itself; these hosts carry
           # nftables only, so the choice is pinned rather than detected.
           systemd.services.tailscaled.serviceConfig.Environment = [
