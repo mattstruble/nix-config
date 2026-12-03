@@ -14,8 +14,19 @@
       # server as root with an empty password — dolt's default for a fresh data
       # dir — so no credential is configured here or on the Mac.
       user = "mestruble";
-      homeDir = config.users.users.${user}.home;
-      dataDir = "${homeDir}/.local/share/beads-dolt";
+
+      # dotfiles' modules/beads-dolt.nix is the module of record for the port
+      # and the data directory, and its activation is what writes the port file
+      # bd reads (~/.beads/shared-server/dolt-server.port); a port changed on
+      # this host alone leaves bd asking a server that is not listening. That
+      # option arrives with dotfiles' homeModules.pi, which only the humanSetup
+      # slice imports — the same activation this unit already Requires.
+      serverArgs =
+        config.home-manager.users.${user}.services.beads-dolt.serverArgs or (throw ''
+          services.beads-dolt-server renders its command line from
+          config.home-manager.users.${user}.services.beads-dolt.serverArgs, which
+          is absent here. It is declared by dotfiles' homeModules.pi, imported by
+          struble.devbox.humanSetup.enable.'');
     in
     {
       options.services.beads-dolt-server = {
@@ -46,12 +57,7 @@
             # DynamicUser cannot own files in a home that belongs to a real
             # account, and dolt writes throughout the data directory.
             User = user;
-            Group = user;
-            # The argument list is dotfiles' modules/beads-dolt.nix, the module
-            # of record, and its port default is also what home-manager writes
-            # to ~/.beads/shared-server/dolt-server.port for bd to read; a port
-            # changed here alone leaves bd asking a server that is not listening.
-            ExecStart = "${pkgs.dolt}/bin/dolt sql-server --data-dir ${dataDir} -H 127.0.0.1 -P 3308 -l warning";
+            ExecStart = "${pkgs.dolt}/bin/dolt " + lib.concatStringsSep " " serverArgs;
             # No WatchdogSec: dolt 2.6.0 never calls sd_notify, so a watchdog
             # would expire on a healthy server and kill it as a hung one.
             Restart = "on-failure";
