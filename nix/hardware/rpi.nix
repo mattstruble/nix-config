@@ -1,4 +1,15 @@
 { inputs, ... }:
+let
+  # The sdImage needs the cluster bootstrap age identity
+  # (nix/hosts/rpi-cluster-secrets.yaml) at image-build time; `just build-rpi`
+  # decrypts it outside the nix sandbox and hands over its path via this
+  # variable, which the impure build eval reads. Under pure eval (deploy) it
+  # is empty and the sdImage is never built. Without it a burned card cannot
+  # decrypt its own user passwords on first boot and no ssh user is ever
+  # created — the image is unreachable by any means.
+  bootstrapAgeKey = builtins.getEnv "RPI_CLUSTER_AGE_KEY_FILE";
+
+in
 {
   flake.modules.nixos.rpi-hardware =
     { config, lib, ... }:
@@ -40,9 +51,24 @@
         "cgroup_memory=1"
       ];
 
+      image = {
+        baseName = config.networking.hostName;
+        fileName = "${config.networking.hostName}.img";
+      };
+
       sdImage = {
         compressImage = false;
-        imageName = "${config.networking.hostName}.img";
+        populateRootCommands = lib.mkBefore (
+          if bootstrapAgeKey != "" then
+            ''
+              mkdir -p ./files/var/lib/sops-nix
+              install -m 600 ${/. + bootstrapAgeKey} ./files/var/lib/sops-nix/key.txt
+            ''
+          else
+            ''
+              echo 'WARNING: RPI_CLUSTER_AGE_KEY_FILE not set — this image cannot decrypt its user passwords on first boot and cannot be sshed into; build it with just build-rpi' >&2
+            ''
+        );
       };
 
       networking.firewall.enable = true;

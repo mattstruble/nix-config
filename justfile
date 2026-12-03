@@ -19,7 +19,7 @@ copy $host: check-clean
 	rsync -ax --delete --rsync-path="sudo rsync" ./ {{host}}:/etc/nixos/
 
 build-rpi $host:
-	nix build .#nixosConfigurations.{{host}}.config.system.build.sdImage
+	./scripts/build-rpi-image.sh {{host}}
 
 build-rpi-images:
 	just build-rpi clown
