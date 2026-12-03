@@ -48,6 +48,14 @@ nightly:
   # run stays visible.
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
+  # The CronJob's own Job. It is a different object from the render Job the claim
+  # creates and the two expire on different clocks: `render.ttlSecondsAfterFinished`
+  # below is the render's, and it is an hour. This one is the record of a whole
+  # night — `kube_job_status_failed` for a run that gave up is the series
+  # ForecatsNightlyRunFailed reads, and the object has to still be there the morning
+  # after the night it failed.
+  job:
+    ttlSecondsAfterFinished: 86400
   # One line a night. Recovery used to be the cadence: a claim that got no card
   # was retried by the next line, and a render that failed was left failed
   # because the next line would try again. Both moved inside the run
@@ -154,7 +162,19 @@ nightly:
     # in front of it are HTTP. This is the bound on a hung feed or a wedged
     # driver, not on a normal run, so it is generous by design.
     activeDeadlineSeconds: 1800
-    ttlSecondsAfterFinished: 86400
+    # The backstop, not the retirement. The claimer deletes this Job as soon as it
+    # has read the verdict and copied the render's own lines into the nightly log
+    # (templates/nightly-run-configmap.yaml), because a Completed render pod keeps
+    # its 2Gi memory request charged against the node's allocatable for as long as
+    # the pod object exists, and the pod holds no RAM to account for — its cgroup
+    # is gone. What this TTL bounds is the run that never got to the delete: one
+    # killed or evicted between the create and the harvest.
+    #
+    # An hour, and not the nightly's own 24 h above: a failed render Job is the
+    # record of one attempt, ForecatsNightlyRunFailed has no `for:` clause so one
+    # scrape of it fires the alert, and the attempt's own last lines are in the
+    # nightly's log by then besides.
+    ttlSecondsAfterFinished: 3600
     # The prefix Kubernetes puts the Job's own suffix behind. It is a value and
     # not a literal because the failure alert selects Jobs on it: a render that
     # failed is visible to Prometheus only through the name this prefix starts,

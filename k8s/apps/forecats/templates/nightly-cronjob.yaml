@@ -114,7 +114,9 @@ spec:
       # activeDeadlineSeconds below is derived from, and the one thing worth keeping
       # a bound.
       backoffLimit: 0
-      ttlSecondsAfterFinished: {{ .Values.nightly.render.ttlSecondsAfterFinished }}
+      # This Job, not the render Job's: see nightly.job.ttlSecondsAfterFinished in
+      # values.yaml for why the two are separate numbers.
+      ttlSecondsAfterFinished: {{ required "nightly.job.ttlSecondsAfterFinished: the CronJob's own Job; the render Job the claim creates expires on nightly.render.ttlSecondsAfterFinished instead, and the two are not the same object" .Values.nightly.job.ttlSecondsAfterFinished }}
       # The loop stops itself a whole attempt before this; this is the backstop for
       # a loop that is not looping — an API call that never returns — and the slack
       # is the pod's termination grace plus the poll it was sleeping in.

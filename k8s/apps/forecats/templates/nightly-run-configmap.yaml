@@ -206,6 +206,45 @@ data:
             # the run notices, and the render's own deadline is what bounds it.
             sleep 30
           done
+
+          # The render's outcome, copied into this pod's log before the pod that
+          # printed it is taken away. The pipeline's whole report is a few lines on
+          # stdout — the scene it drew from, the panel it published, the stage it
+          # refused at — and nothing else keeps them: the delete below removes the
+          # pod object, and with it the only copy. This pod's own log is kept as
+          # long as the nightly's Job is, so it is where a night is read from.
+          #
+          # The label is the Job controller's own: `batch.kubernetes.io/job-name`
+          # goes on every pod a Job makes, from the same controller whose `Complete`
+          # condition the loop above waited on, so nothing here keeps a second name
+          # for the pod beyond the Job's.
+          job_name="${ref#*/}"
+          for pod in $({{ $tools.kubectl }}/bin/kubectl get pods \
+              -l "batch.kubernetes.io/job-name=$job_name" \
+              -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true); do
+            {{ $tools.kubectl }}/bin/kubectl logs "$pod" 2>/dev/null \
+              | grep -E '^(scene|published|skipped|refused)[ :]' \
+              | while IFS= read -r line; do
+                  echo "forecats-nightly: render $pod: $line"
+                done
+          done
+
+          # A Completed render pod is charged to the node and holds nothing: its
+          # cgroup is gone with the process, and its memory request is not, so the
+          # 2Gi stays off the table until the pod object leaves. The delete is what
+          # retires it the same night; the render Job's TTL is the backstop for the
+          # run that never reached here, not the retirement it waits for.
+          #
+          # Only a render that drew the panel goes. A failed render Job is the
+          # object `kube_job_status_failed` is a series over, and one deleted
+          # between the failure and the scrape is an attempt that was never
+          # reported — the run retries and its own Job succeeds, so this is the only
+          # record the night has. `--wait=false`: the verdict is already read, and
+          # the cascade takes the pod whenever it takes the pod.
+          if [ "$verdict" = rendered ]; then
+            {{ $tools.kubectl }}/bin/kubectl delete "job/$job_name" --wait=false \
+              || echo "forecats-nightly: $job_name is still charged to the node; the delete failed and its request waits on the render Job's TTL" >&2
+          fi
         fi
       fi
 
