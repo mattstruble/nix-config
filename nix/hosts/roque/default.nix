@@ -61,6 +61,10 @@
       # logs`, `exec`, `port-forward`) arrives from mjolnir's NODE address —
       # the server is hostNetwork — and without that rule the one command an
       # operator reaches for when a pod misbehaves hangs until it times out.
+      # The node-exporter is hostNetwork too, so Prometheus scrapes it from
+      # the pod CIDR on 9100; without that rule the kube-prometheus-stack
+      # reports the target down (TargetDown) even though the pod is Ready and
+      # sits in the Service endpoints.
       # 10.0.0.4 is mjolnir; 10.42.0.0/16 is k3s' default cluster-cidr
       # (services.k3s cluster-cidr is not exposed by the nix k3s module — the
       # same constant the server's oneshot asserts against).
@@ -68,6 +72,7 @@
         udp dport 8472 ip saddr ${mjolnirLanIp} accept
         tcp dport 10250 ip saddr ${mjolnirLanIp} accept
         tcp dport 10250 ip saddr 10.42.0.0/16 accept
+        tcp dport 9100 ip saddr 10.42.0.0/16 accept
       '';
 
       environment.systemPackages = with pkgs; [
