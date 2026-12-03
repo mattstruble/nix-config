@@ -22,10 +22,14 @@ if [ -z "$builder" ]; then
   exit 0
 fi
 
-# deploy-rs uses one ssh-ng address for both the copy and the realise; the
-# legacy ssh:// scheme drives nix-store --serve on the target as an untrusted
-# user, which refuses imports. Same URL here, so no trust relationship beyond
-# the deploy's own is needed.
+# deploy-rs, under this repo's remoteBuild = true, imports the profile's .drv
+# with `nix copy --derivation --to ssh-ng://<sshUser>@<node>` and realises it
+# with `nix build --store ssh-ng://<sshUser>@<node>`; the ssh:// scheme belongs
+# to the copy step that mode skips. This script makes the same two kinds of call
+# over the same ssh-ng addresses — a build, on the builder instead of the node,
+# and a push from builder to node. The build is the one extra trust it needs: a
+# daemon builds only for a user it lists in nix.settings.trusted-users, which is
+# why the builder host lists this ssh user (nix/hosts/roque/default.nix).
 user=$(nix eval --raw ".#deploy.nodes.${host}.profiles.system.sshUser")
 if [ -z "$user" ]; then
   echo "$host's deploy profile has no sshUser" >&2
