@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -327,16 +328,19 @@ func normalizeSpec(ns, name, gpu string, spec []byte) (create []byte, patch []by
 	}
 	labels[managedLabel] = managedBy
 	labels[modelLabel] = name
-	// The pool, mode and reclaim-cost labels are a transport channel from the
-	// chart to this binary's placement logic, not object metadata: the shim reads
-	// them from the spec file before it decides a card, and a live object that
-	// carried them too would be a second copy of a value with one source - a
-	// Deployment keeps the cost it was created with across a values change. A
-	// pool like "0,1" is not even a valid label VALUE (kubernetes rejects commas),
-	// so applying that one is a 422 rather than a preference.
+	// The pool and mode labels are a transport channel from the chart to this
+	// binary's placement logic and nothing else: the shim reads them from the spec
+	// file before it decides a card, and a pool like "0,1" is not even a valid label
+	// VALUE (kubernetes rejects commas), so applying those two is a 422 rather than
+	// a preference.
 	delete(labels, gpuPoolLabel)
 	delete(labels, gpuModeLabel)
-	delete(labels, reclaimCostLabel)
+	// The reclaim-cost label is carried through the re-creation instead: the
+	// eviction ranks a card by the label on the Deployment its delete is about to
+	// touch (evictor.deploymentCost), so stripping it here left every Deployment the
+	// shim re-created unmeasured for good. It is a scalar re-rendered from the specs
+	// ConfigMap on every apply, so the live object carries the figure the spec
+	// states now rather than the one it was created with.
 	meta["labels"] = labels
 	meta["namespace"] = ns
 	// Server-set fields cannot be replayed, and status must never be written by
@@ -387,10 +391,18 @@ func normalizeSpec(ns, name, gpu string, spec []byte) (create []byte, patch []by
 		}
 	}
 
+	// A spec that stopped stating a cost must take the label off the live object
+	// too, and a merge patch removes a key only by naming it null: a figure left
+	// behind would rank a model this host un-priced as a measured one.
+	patchLabels := labels
+	if _, stated := labels[reclaimCostLabel]; !stated {
+		patchLabels = maps.Clone(labels)
+		patchLabels[reclaimCostLabel] = nil
+	}
 	// The update body must not carry a replica count: that is the write conflict
 	// the ConfigMap indirection exists to prevent.
 	patchBody, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{"labels": labels},
+		"metadata": map[string]any{"labels": patchLabels},
 		"spec":     specMap,
 	})
 	if err != nil {
@@ -1752,9 +1764,9 @@ func (e *evictor) try(ctx context.Context, budget time.Duration) error {
 		if _, stated := costs[holder.model]; stated {
 			continue
 		}
-		cost, reason := e.deploymentCost(holder)
-		if reason != "" {
-			log.Printf("evict: %s; %s has no measured cost and ranks behind every card that does", reason, holder.model)
+		cost := e.deploymentCost(holder)
+		if cost.reason != "" {
+			log.Printf("evict: %s; %s has no measured cost and ranks behind every card that does", cost.reason, holder.model)
 		}
 		costs[holder.model] = cost
 	}
@@ -1786,26 +1798,30 @@ func (e *evictor) try(ctx context.Context, budget time.Duration) error {
 // one that cannot disagree with what is being deleted. A deployment that is not
 // there means the pods the scan saw are already terminating and the card is
 // freeing itself: no cost, and the card ranks behind every live one.
-func (e *evictor) deploymentCost(holder cardHolder) (reclaimCost, string) {
+//
+// A cost that is not there carries its reason in the value itself: a reclaimCost
+// with no figure and no reason is a measured zero, and the eviction would rank on
+// it and log a figure it never read.
+func (e *evictor) deploymentCost(holder cardHolder) reclaimCost {
 	d, err := e.kc.getDeployment(holder.namespace, holder.model)
 	if err != nil {
-		return reclaimCost{}, fmt.Sprintf("deployment could not be read: %v", err)
+		return reclaimCost{reason: fmt.Sprintf("deployment could not be read: %v", err)}
 	}
 	if d == nil {
-		return reclaimCost{}, "the deployment is already gone; its pods are terminating"
+		return reclaimCost{reason: "the deployment is already gone; its pods are terminating"}
 	}
 	stated, ok := d.Labels[reclaimCostLabel]
 	if !ok {
-		return reclaimCost{}, "no reclaim-cost label on the deployment"
+		return reclaimCost{reason: "no reclaim-cost label on the deployment"}
 	}
 	seconds, parseErr := strconv.ParseInt(stated, 10, 64)
 	if parseErr != nil {
-		return reclaimCost{}, fmt.Sprintf("reclaim-cost label %q is not a number", stated)
+		return reclaimCost{reason: fmt.Sprintf("reclaim-cost label %q is not a number", stated)}
 	}
 	if seconds < 0 {
-		return reclaimCost{}, fmt.Sprintf("reclaim-cost label %d is not a cost", seconds)
+		return reclaimCost{reason: fmt.Sprintf("reclaim-cost label %d is not a cost", seconds)}
 	}
-	return reclaimCost{seconds: seconds}, ""
+	return reclaimCost{seconds: seconds}
 }
 
 // awaitRelease waits out the deletion the eviction started: the evicted model's pods

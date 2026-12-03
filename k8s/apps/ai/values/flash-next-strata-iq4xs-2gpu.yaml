@@ -51,6 +51,13 @@ models:
     # reads the same shards and uploads both halves in parallel, so the same
     # budget with headroom; well within the pod's own probe budget (45x10s).
     coldStartSeconds: 300
+    # No reclaimCostSeconds, and not an oversight: nothing has measured what taking
+    # this variant's card back costs, because on this host it never reached serving -
+    # the benchmark gate above is what killed it. The 1-GPU entry's 1440s prices a
+    # load this host watched come up; copying it here would record a figure nobody
+    # took beside the measured ones as if it were one. An undeclared model is the one
+    # nobody has priced, not a free one: a claim with every card held ranks it behind
+    # every priced card, and takes it anyway when nothing priced is held.
     gpu: "0,1"
     gpuMode: all
     # container-local card list the entrypoint forwards as --gpus (see the

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -64,9 +66,6 @@ func TestNormalizeSpecKeepsReplicasOutOfTheUpdate(t *testing.T) {
 	}
 	if _, ok := labels[gpuModeLabel]; ok {
 		t.Errorf("mode label reached the API: %v", labels[gpuModeLabel])
-	}
-	if _, ok := labels[reclaimCostLabel]; ok {
-		t.Errorf("reclaim cost label reached the API: %v", labels[reclaimCostLabel])
 	}
 	// placement: the pool in the spec must be narrowed to the chosen card, in
 	// BOTH bodies - a pod created with "0,1" for a one-card model takes both
@@ -166,6 +165,72 @@ func TestNormalizeSpecRefusesSpecWithoutCardEnv(t *testing.T) {
 	  "spec":{"template":{"spec":{"containers":[{"name":"m","env":[]}]}}}}`)
 	if _, _, err := normalizeSpec("default", "m", "1", in); err == nil {
 		t.Fatal("a spec without the card env must be refused")
+	}
+}
+
+// summonableSpec is the chart-rendered spec of a summonable model: the POOL in the
+// labels and in NVIDIA_VISIBLE_DEVICES, and the reclaim cost this host measured -
+// or no cost at all when `cost` is empty, which is what an un-priced model renders.
+func summonableSpec(t *testing.T, name, cost string) []byte {
+	t.Helper()
+	pricing := ""
+	if cost != "" {
+		pricing = fmt.Sprintf("%q:%q,", reclaimCostLabel, cost)
+	}
+	return []byte(fmt.Sprintf(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":%q,`+
+		`"labels":{%q:%q,%q:"any",%s"app":"ai"}},`+
+		`"spec":{"template":{"spec":{"containers":[{"name":"llama-server",`+
+		`"env":[{"name":%q,"value":"0,1"}]}]}}}}`, name, gpuPoolLabel, "0,1", gpuModeLabel, pricing, gpuEnv))
+}
+
+func bodyLabels(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	var obj struct {
+		Metadata struct {
+			Labels map[string]any `json:"labels"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &obj); err != nil {
+		t.Fatalf("body is not a Deployment: %s", err)
+	}
+	return obj.Metadata.Labels
+}
+
+// The reclaim cost is not a label this binary consumes and discards: the eviction
+// ranks a card by the label on the Deployment its delete is about to touch, so a
+// Deployment the shim re-created has to carry the figure the spec states. Stripping
+// it left every model that had ever been evicted unmeasured for good.
+func TestNormalizeSpecCarriesTheReclaimCostOntoBothBodies(t *testing.T) {
+	in := summonableSpec(t, "gemma-4-26b-a4b", "110")
+	create, patch, err := normalizeSpec("default", "gemma-4-26b-a4b", "0", in)
+	if err != nil {
+		t.Fatalf("normalizeSpec: %v", err)
+	}
+
+	for i, body := range [][]byte{create, patch} {
+		if got := bodyLabels(t, body)[reclaimCostLabel]; got != "110" {
+			t.Errorf("body %d carries %v under the reclaim-cost label, want the spec's 110", i, got)
+		}
+	}
+}
+
+// A spec that stopped stating a cost takes the label off the live object too, and a
+// merge patch removes a key only by naming it null: a figure left behind would rank
+// a model this host un-priced as a measured one. A create names no such key - a null
+// label is not a label.
+func TestNormalizeSpecUnsetsAReclaimCostTheSpecNoLongerStates(t *testing.T) {
+	in := summonableSpec(t, "qwen3-6-35b-iq4xs", "")
+	create, patch, err := normalizeSpec("default", "qwen3-6-35b-iq4xs", "0", in)
+	if err != nil {
+		t.Fatalf("normalizeSpec: %v", err)
+	}
+
+	stated, named := bodyLabels(t, patch)[reclaimCostLabel]
+	if !named || stated != nil {
+		t.Errorf("the update body leaves %v under the reclaim-cost label; it must name the key null so the live object drops a stale figure", stated)
+	}
+	if _, named := bodyLabels(t, create)[reclaimCostLabel]; named {
+		t.Error("the create body names a reclaim cost the spec never stated")
 	}
 }
 
@@ -1563,11 +1628,68 @@ type fakeFleet struct {
 	// Deployment each model's delete is about to touch. A model the map does not
 	// name reads as a 404, which is a deployment that is already gone.
 	deploymentLabels map[string]string
+	// live holds the labels of a Deployment this test's shim itself wrote, and
+	// outranks deploymentLabels: a wake that re-created a Deployment is then read
+	// back as the object the next eviction ranks on, not as the scenario seeded.
+	live map[string]map[string]any
+}
+
+// deploymentsPath is the collection the eviction deletes and the wake creates. The
+// fleet of every scenario here is `default`, which is what makes the claim's own
+// namespace a different one.
+const deploymentsPath = "/apis/apps/v1/namespaces/default/deployments"
+
+// record applies a write to the live object, merge-patch included: a key named null
+// is gone. A create names the object in its body, an update and a delete in the
+// path. Without this the fake would keep answering a cost read from the seed and
+// never show what the shim's own create left on the object.
+func (f *fakeFleet) record(r *http.Request) {
+	name, inCollection := strings.CutPrefix(r.URL.Path, deploymentsPath+"/")
+	if !strings.HasPrefix(r.URL.Path, deploymentsPath) || (inCollection && strings.Contains(name, "/")) {
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if inCollection {
+			delete(f.live, name)
+		}
+		return
+	}
+	var body struct {
+		Metadata struct {
+			Name   string         `json:"name"`
+			Labels map[string]any `json:"labels"`
+		} `json:"metadata"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return
+	}
+	if !inCollection {
+		name = body.Metadata.Name
+	}
+	if name == "" {
+		return
+	}
+	if f.live == nil {
+		f.live = map[string]map[string]any{}
+	}
+	stored, seen := f.live[name]
+	if !seen {
+		stored = map[string]any{}
+		f.live[name] = stored
+	}
+	for key, value := range body.Metadata.Labels {
+		if value == nil {
+			delete(stored, key)
+			continue
+		}
+		stored[key] = value
+	}
 }
 
 func (f *fakeFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+r.URL.Path)
+		f.record(r)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -1581,18 +1703,35 @@ func (f *fakeFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A bare deployment read is the eviction's cost lookup: the label the ai chart
 	// renders onto the Deployment the delete is about to touch.
-	if name, found := strings.CutPrefix(r.URL.Path, "/apis/apps/v1/namespaces/default/deployments/"); found && !strings.Contains(r.URL.RawQuery, "labelSelector") {
+	if name, found := strings.CutPrefix(r.URL.Path, deploymentsPath+"/"); found && !strings.Contains(r.URL.RawQuery, "labelSelector") {
 		labels, ok := f.deploymentLabels[name]
+		if stored, written := f.live[name]; written {
+			asJSON, _ := json.Marshal(stored)
+			labels, ok = string(asJSON), true
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_ = found
 		fmt.Fprintf(w, `{"metadata":{"name":%q,"labels":%s},"spec":{"selector":{"matchLabels":{}},"replicas":1},"status":{}}`, name, labels)
 		return
 	}
 	defer func() { f.polls++ }()
 	fmt.Fprint(w, podsStillThere(f.remaining[min(f.polls, len(f.remaining)-1)]))
+}
+
+// logged runs fn with the package logger redirected into a buffer and returns what
+// it wrote. An eviction's one log line is the operator's only view of why a card
+// went the way it did, so its shape is behavior a test has to hold.
+func logged(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	out, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	defer func() { log.SetOutput(out); log.SetFlags(flags) }()
+	fn()
+	return buf.String()
 }
 
 // podsStillThere is a pod list of n pods.
@@ -1710,8 +1849,83 @@ func TestEvictStillTakesACardBesideACorruptCostLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("evict: %v", err)
 	}
-	if len(fleet.writes) != 1 {
-		t.Fatalf("the cluster was written %v; want exactly one delete", fleet.writes)
+	// Which card is the whole assertion: a figure that is not a number leaves the
+	// model unmeasured, and unmeasured ranks behind the card this host priced.
+	want := []string{"DELETE /apis/apps/v1/namespaces/default/deployments/qwen3-6-35b-iq4xs"}
+	if !slices.Equal(fleet.writes, want) {
+		t.Errorf("the cluster was written %v, want the priced card only: %v", fleet.writes, want)
+	}
+}
+
+// The line an eviction leaves in the log is the only record of why a card went the
+// way it did, and it has to say what the ranking knew. A model nothing measured is
+// taken for the reason it has no figure; printing "costs least to bring back (0s)"
+// for it claims a measurement this host never took, and sends whoever reads the log
+// looking for a cost of zero instead of for the missing label.
+func TestEvictLogsTheReasonForAnUnmeasuredCard(t *testing.T) {
+	fleet := &fakeFleet{
+		scans:     []string{pods(loaded("gemma-4-26b-a4b", "0"))},
+		remaining: []int{0},
+		deploymentLabels: map[string]string{
+			// A Deployment the chart rendered with no cost at all: un-priced,
+			// which is not the same fact as zero.
+			"gemma-4-26b-a4b": `{}`,
+		},
+	}
+	srv := httptest.NewServer(fleet)
+	defer srv.Close()
+
+	var err error
+	lines := logged(t, func() {
+		err = newEvictor(testClient(srv), evictOptions("default", time.Minute)).
+			try(context.Background(), time.Minute)
+	})
+	if err != nil {
+		t.Fatalf("evict: %v", err)
+	}
+	for _, want := range []string{"no measured cost", "no reclaim-cost label on the deployment"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the eviction never said %q: %s", want, lines)
+		}
+	}
+	for _, never := range []string{"costs least", "(0s)"} {
+		if strings.Contains(lines, never) {
+			t.Errorf("the eviction logged %q for a model nothing measured: %s", never, lines)
+		}
+	}
+}
+
+// The eviction ranks on the Deployment its delete touches, and a wake re-creates
+// that very object from the spec the chart rendered. Measured 2026-12-03: the
+// re-created Deployment carried no reclaim-cost label, so every model that had ever
+// been evicted ranked unmeasured for the rest of its life - and a nightly whose one
+// eviction woke nothing could not get a card all night.
+func TestARewokenDeploymentStillCarriesTheCostTheEvictionRanksOn(t *testing.T) {
+	fleet := &fakeFleet{
+		scans:     []string{pods(loaded("gemma-4-26b-a4b", "0"))},
+		remaining: []int{0},
+	}
+	srv := httptest.NewServer(fleet)
+	defer srv.Close()
+	c := testClient(srv)
+	spec := summonableSpec(t, "gemma-4-26b-a4b", "110")
+
+	// Wake, evict, wake again: the second wake is the re-creation that used to lose
+	// the label, and the eviction after it is what reads the label back.
+	for wake := 1; wake <= 2; wake++ {
+		if err := c.applyDeployment("default", "gemma-4-26b-a4b", "0", spec, nil); err != nil {
+			t.Fatalf("wake %d: %v", wake, err)
+		}
+		var err error
+		lines := logged(t, func() {
+			err = newEvictor(c, evictOptions("default", time.Minute)).try(context.Background(), time.Minute)
+		})
+		if err != nil {
+			t.Fatalf("evict after wake %d: %v", wake, err)
+		}
+		if !strings.Contains(lines, "costs least to bring back (110s)") {
+			t.Errorf("after wake %d the eviction ranked on something other than the spec's figure: %s", wake, lines)
+		}
 	}
 }
 
