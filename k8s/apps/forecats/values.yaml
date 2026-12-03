@@ -1,9 +1,9 @@
 # Values for the forecats chart (nightly render + the panel's viewer).
 #
 # `namespace`, `pod.*`, `prometheus.ruleReleaseLabel`, everything under `render:`
-# except the flags below, `gpu.pool`, `fleet.namespace`, everything under `claim:`
-# (the window the router's wake deadline is summed from, and the identity a claim
-# runs as), `nightly.timeZone`, everything
+# except the flags below, `gpu.pool`, `fleet.namespace`, `fleet.specsConfigMap`,
+# everything under `claim:` (the window the router's wake deadline is summed from,
+# and the identity a claim runs as), `nightly.timeZone`, everything
 # under `persistence:` — including each volume's owner and mode, which is what the
 # uid under `pod:` is tested against — `secret.*` and `report.address` are
 # deliberately absent: nix
@@ -14,7 +14,10 @@
 # whose Prometheus CR loads the alert rules, the uid the writable volume is owned
 # by, the claim names the pre-bound PVs are matched by, the Secret's key list, the
 # card pool the shim may place onto, the namespace the fleet it takes cards from
-# lives in, the service account that fleet's namespace is bound to for exactly that,
+# lives in, the name the fleet's pod-spec ConfigMap is mounted under (the claimer
+# mounts a copy of that one object, and a name the two charts invent separately is
+# a mount that resolves in one chart and not the other), the service account that
+# fleet's namespace is bound to for exactly that,
 # the zone the host's clock runs on, and the claim window the router's wake deadline
 # is summed from are the same facts read by other software.
 # `just k8s-render` and the CI preview pass the same file; a bare `helm template`
@@ -208,6 +211,13 @@ nightly:
   # The gateway model the scene brief and the occasion research are asked of.
   # The fleet runs this model and a thinking variant of it; the comparison the
   # owner asked for is a value change plus a re-render, not a code change.
+  #
+  # It is also the model the claim wakes under its own job name
+  # (templates/nightly-run-configmap.yaml), so it has to name a model the fleet
+  # runs on-demand: the wake places it from the spec ConfigMap the fleet renders,
+  # and a name the fleet does not run is a wake that fails every night, a render
+  # that pays the gateway's own wake budget, and a panel drawn without the line
+  # this model writes.
   researchModel: gemma-4-26b-a4b
 
 viewer:

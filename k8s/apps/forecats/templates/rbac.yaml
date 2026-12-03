@@ -74,6 +74,11 @@ automountServiceAccountToken: true
 # the same call for the same reason and its Role grants the same two verbs
 # (templates/head-end-rbac.yaml in the ai chart).
 #
+# The wake the claim ends with makes the same call for a third reason: it places in
+# the fleet's namespace and names this one as `--fleet-namespace`, and a scan that
+# could not see the render's pod here is a wake that puts a model on the card the
+# render is holding.
+#
 # No deployments/scale here, and `delete` is on jobs and on nothing else: the
 # claimer retires the one render Job whose verdict it has read, because a Completed
 # pod keeps its memory request charged to the node until its object goes. A nightly

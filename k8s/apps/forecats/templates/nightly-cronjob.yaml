@@ -35,6 +35,21 @@ flight included. The fleet's on-demand wake brings the model back and its next
 request pays the cold start; the reasoning is the evictor's comment in
 src/swapk8s/main.go, and the grant that makes it possible is in the ai chart.
 
+The claim does not stop at the card the render runs on. The render asks the gateway
+for a model — the scene brief and the occasion research are that model's calls — and
+the wake the gateway runs waits for a card and never takes one, so on a night when
+every card is held the render's research call is a request that times out against a
+model that was never given a card. So the claimer wakes that model as well, under
+the job name the card was claimed for, and the card that model takes is taken on the
+nightly's budget rather than on a second one. The seam runs across three files: the
+wake in templates/nightly-run-configmap.yaml, the create and scale grant in the ai
+chart's head-end-claimer-rbac.yaml, and the spec mount below. Its order is not free:
+the claim takes the card whose model costs least to bring back, and this fleet's
+research model is the cheapest measured thing on it, so a model woken before the
+claim is the card the claim then takes. And a wake the router runs still carries no
+job and still never evicts — two models taking cards from each other is the storm
+the design refuses, and this seam does not open it.
+
 The retry is not in this file. One line a night means the schedule cannot be the
 retry, so the claimer pod loops — claim, wait for the render Job's verdict, back
 off, claim again — until the panel is published or the run's deadline passes, and
@@ -188,6 +203,19 @@ spec:
                 - name: render-job
                   mountPath: /etc/forecats/render
                   readOnly: true
+                # The fleet's pod specs, at the path the shim reads a spec from when
+                # the Deployment it is waking does not exist. The claimer needs the
+                # directory because its claim ends by waking the model its own render
+                # is about to ask, and the eviction that got the render its card
+                # deletes the Deployment of whatever model held it — so the model the
+                # wake places is normally one that has to be created from the spec,
+                # not scaled up. The ConfigMap is the ai chart's, applied into this
+                # namespace by the forecats pass (nix/services/k3s.nix selects the
+                # object out of the ai render) because a ConfigMap volume reaches no
+                # further than its own namespace.
+                - name: specs
+                  mountPath: {{ include "forecats.specsDir" . }}
+                  readOnly: true
           volumes:
             {{- include "forecats.volumes" . | nindent 12 }}
             # The same claim the store volume above is, for the one directory of it
@@ -201,4 +229,7 @@ spec:
             - name: render-job
               configMap:
                 name: forecats-render-job
+            - name: specs
+              configMap:
+                name: {{ required "fleet.specsConfigMap: the name the ai chart renders the fleet's pod-spec ConfigMap under. nix supplies it to both charts from one declaration, and applies a copy of that object into this namespace, because a volume cannot mount a ConfigMap that lives in another one." .Values.fleet.specsConfigMap }}
 ---
