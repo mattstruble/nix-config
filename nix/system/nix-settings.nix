@@ -33,7 +33,14 @@
         "flakes"
       ];
 
+      # The sandbox bind of /resolv.conf fails every sandboxed build when the
+      # file is absent — it only exists on the older hosts because it was
+      # provisioned by hand. tmpfiles type f leaves those hand-made symlinks
+      # alone and creates the file where nothing provisioned it yet (fresh
+      # sd images); the content is never used because sandboxed builds have
+      # no network.
       nix.settings.extra-sandbox-paths = [ "/resolv.conf" ];
+      systemd.tmpfiles.rules = [ "f /resolv.conf 0444 root root - nameserver 10.0.0.1" ];
 
       nixpkgs = {
         config = {
