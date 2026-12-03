@@ -24,7 +24,10 @@
 
       swapDevices = [ ];
 
-      networking.useDHCP = lib.mkForce true;
+      # NetworkManager is the single DHCP client here. useDHCP=true pulls in
+      # dhcpcd alongside NM on end0, and two clients racing for one lease is
+      # what leaves the DHCP server unsure whose hostname to report.
+      networking.useDHCP = lib.mkForce false;
       nixpkgs.hostPlatform = lib.mkDefault "aarch64-linux";
       hardware.enableRedistributableFirmware = true;
 
