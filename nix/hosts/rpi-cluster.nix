@@ -1,13 +1,30 @@
 { inputs, lib, ... }:
 let
-  rpiHosts = [ "sevro" "thistle" "pebble" "clown" ];
+  # A Pi's role — not its name — decides what it imports beyond the server
+  # tier, and the role carries its own toggles.
+  roles = with inputs.self.modules.nixos; {
+    devbox = {
+      imports = [ devbox ];
+
+      struble.devbox.enable = true;
+    };
+  };
+
+  hostRoles = {
+    sevro = [ "devbox" ];
+    thistle = [ ];
+    pebble = [ ];
+    clown = [ ];
+  };
 
   mkRpiModules = name: {
     ${name} = {
-      imports = with inputs.self.modules.nixos; [
-        tier-server
-        rpi-hardware
-      ];
+      imports =
+        (with inputs.self.modules.nixos; [
+          tier-server
+          rpi-hardware
+        ])
+        ++ map (role: roles.${role}) hostRoles.${name};
 
       networking.hostName = name;
       system.stateVersion = "25.05";
@@ -16,6 +33,8 @@ let
 
 in
 {
-  flake.modules.nixos = lib.mkMerge (map mkRpiModules rpiHosts);
-  flake.nixosConfigurations = lib.mkMerge (map (name: inputs.self.lib.mkNixos "aarch64-linux" name) rpiHosts);
+  flake.modules.nixos = lib.mkMerge (map mkRpiModules (lib.attrNames hostRoles));
+  flake.nixosConfigurations = lib.mkMerge (
+    map (name: inputs.self.lib.mkNixos "aarch64-linux" name) (lib.attrNames hostRoles)
+  );
 }
