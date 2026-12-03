@@ -11,8 +11,11 @@
     in
     {
       # The module system resolves `imports` before it collects the options a
-      # module declares, so gating this on struble.devbox.rex.enable recurses.
-      imports = [ inputs.rex.nixosModules.default ];
+      # module declares, so gating these on struble.devbox.* recurses.
+      imports = [
+        inputs.rex.nixosModules.default
+        inputs.self.modules.nixos.devbox-home
+      ];
 
       options.struble.devbox = {
         enable = lib.mkEnableOption ''
@@ -75,10 +78,15 @@
           type = lib.types.bool;
           default = cfg.enable;
           description = ''
-            Whether the devbox composes the interactive user's home: the
-            nix-config shell, the editor modules, the dotfiles modules.
+            Whether the devbox composes the interactive user's home: the pi
+            agent from the dotfiles flake, its model gateway, and the Rex
+            config file it reads. The nix-config shell and editor modules come
+            with the server tier, not with this option.
 
-            Nothing is wired to this option yet.
+            The ~/dotfiles clone and the litellm key secret have to exist before
+            the first activation: the out-of-store links dangle without the
+            clone, and models.json names a file sops-nix only writes at
+            activation.
           '';
         };
       };

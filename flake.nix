@@ -44,6 +44,17 @@
       url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The pi agent's home-manager module, exported by dotfiles/docs/home-modules.md.
+    # `dir=` because that flake lives in the nix-darwin/ subdirectory. llm-agents —
+    # an input of dotfiles, not of here — keeps its own nixpkgs: cache.numtide.com
+    # holds pi builds for the revision llm-agents pins, and following nixpkgs here
+    # would rebuild pi from source on every nixpkgs bump.
+    dotfiles = {
+      url = "github:mattstruble/dotfiles?dir=nix-darwin";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.home-manager.follows = "home-manager";
+      inputs.sops-nix.follows = "sops-nix";
+    };
     ai-agents.url = "github:mattstruble/nix-ai-agents";
     skills-mattpocock = {
       url = "github:mattpocock/skills";
