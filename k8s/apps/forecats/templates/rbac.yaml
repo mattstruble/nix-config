@@ -44,7 +44,7 @@ templates/head-end-claimer-rbac.yaml of the ai chart, and is asserted there.
 {{- end -}}
 {{- end -}}
 {{- if not (has "delete" $jobVerbs) -}}
-{{- fail (printf "the %s Role does not grant %q on jobs. A render pod that finished keeps its memory request charged against the node until the pod object leaves, and the claimer is the only thing still running while the night is; the render Job's TTL is the backstop for a run that never reached the delete, not the retirement. Without the verb the delete in templates/nightly-run-configmap.yaml 403s and the request stays charged for the whole TTL." $sa "delete") -}}
+{{- fail (printf "the %s Role does not grant %q on jobs. A render pod that finished keeps its memory request charged against the node until the pod object leaves, and the claimer is the only actor with an identity that can delete the Job while the night is (the render pod runs with automountServiceAccountToken: false); the render Job's TTL is the backstop for a run that never reached the delete, not the retirement. Without the verb the delete in templates/nightly-run-configmap.yaml 403s and the request stays charged for the whole TTL." $sa "delete") -}}
 {{- end -}}
 {{- $logVerbs := default (list) (index $granted "pods/log") -}}
 {{- if not (has "get" $logVerbs) -}}

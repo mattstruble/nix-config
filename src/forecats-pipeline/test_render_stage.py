@@ -451,8 +451,9 @@ def test_the_timeout_covers_the_schedule_it_is_given():
 
     The ceiling scales with the schedule and the load allowance, not a fixed
     number: the allowance carries a measured concurrent load (the claim's wake
-    streams the same NVMe while the render loads its weights), so an allowance
-    raise that keeps the formula honest passes and an arbitrary crank does not.
+    streams the same NVMe while the render loads its weights). What the bound
+    enforces is a change to the multiplier, not a crank of a constant - the
+    load allowance is measured, so raising it keeps the formula honest.
     """
     sampling = render_stage.RENDER_STEPS * render_stage.SECONDS_PER_STEP
 

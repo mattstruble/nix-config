@@ -763,6 +763,41 @@ in
             window in the forecats chart would be a deadline term no render can see.'';
         in
         lib.throwIfNot (builtins.length lines == 1) reason (builtins.fromJSON (builtins.head (builtins.match pattern (builtins.head lines))));
+      # The research model the nightly's claim wakes, checked against the ai
+      # chart's on-demand set. The wake reads the model's spec from the specs
+      # ConfigMap the ai chart renders, so a name outside that set is a wake that
+      # fails every night and a panel drawn without the line - checked here
+      # rather than trusted to two comment blocks that say so.
+      forecatsResearchModel =
+        let
+          aiValues = k8sDir + "/apps/ai/values";
+          # One entry per file under models:; the entry's key is the model name
+          # the chart merges on, and lifecycle: on-demand is what lets the
+          # claimer wake it.
+          onDemand = lib.filter (name:
+            builtins.match ".*lifecycle: on-demand.*" (builtins.unsafeDiscardStringContext
+              (builtins.readFile (aiValues + "/${name}.yaml"))) != null) [
+            "flash-next-strata-iq4xs-2gpu"
+            "flash-next-strata-iq4xs"
+            "gemma-4-26b-a4b-think"
+            "gemma-4-26b-a4b"
+            "qwen3-6-35b-iq4xs"
+            "swift-qwen3-8-27b"
+          ];
+          # One whole line, counted the way the pod-claim window is: a line list
+          # matching the pattern, exactly one required.
+          statedLines = builtins.filter (l: builtins.match "  researchModel: [A-Za-z0-9._/-]+" l != null)
+            (lib.splitString "\n" (builtins.unsafeDiscardStringContext
+              (builtins.readFile (k8sDir + "/apps/forecats/values.yaml"))));
+          stated = if statedLines == [ ] then null
+            else builtins.head (builtins.match "  researchModel: ([A-Za-z0-9._/-]+)" (builtins.head statedLines));
+        in
+        lib.throwIfNot (builtins.length statedLines == 1)
+          "forecats: ${builtins.toString (builtins.length statedLines)} lines in k8s/apps/forecats/values.yaml matched '  researchModel: <name>', and exactly one is required: the claim's wake is checked against the ai chart's on-demand set through this line, and a second copy would be a value no render can see move."
+          (lib.throwIfNot (builtins.elem stated onDemand)
+            "forecats: nightly.researchModel is ${stated}, which no model in k8s/apps/ai/values/ declares lifecycle: on-demand. The wake reads that model's spec from the specs ConfigMap the ai chart renders, so a name the set does not carry is a wake that fails every night and a panel drawn without the line. Name an on-demand model, or declare this one on-demand.")
+          stated;
+
       # The zone the nightly's CronJob is scheduled in. `time.timeZone` is nullable
       # and null means "UTC, set imperatively"; a nightly scheduled in a zone nobody
       # named is exactly what the explicit `spec.timeZone` exists to prevent, so the
@@ -804,6 +839,10 @@ in
         # on the node, and the schedule is evaluated by kube-controller-manager).
         nightly:
           timeZone: "${forecatsScheduleTimeZone}"
+          # The model the nightly's claim wakes, asserted by forecatsResearchModel
+          # against the ai chart's on-demand set at evaluation: a name the set
+          # does not carry fails the deploy, not the wake at 03:00.
+          researchModel: ${forecatsResearchModel}
         render:
           # The nightly's own command, as a store path the store volume mounts
           # read-only. The font the overlay stage opens is fixed inside this

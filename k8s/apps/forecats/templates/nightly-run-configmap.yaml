@@ -60,6 +60,21 @@ the wrong way round places a model on the card the render is holding, and the re
 loses it to CUDA's own out-of-memory error.
 */ -}}
 {{- $fleetNs := required "fleet.namespace: the namespace the model fleet runs in, from services.k3s.aiChart in nix/services/k3s.nix; a claim that cannot see the fleet cannot take a card from it, and a wake that cannot see it has nowhere to place the model it is warming" .Values.fleet.namespace -}}
+{{- /*
+Every value below lands inside the single quotes of the shell this script builds
+(both the claim's command line and the wake's), so a single quote in any of them
+breaks out and runs as shell — with claimer-level cluster powers. Each is
+repo-controlled today, and the block is exactly the pattern future edits copy, so
+the shapes are asserted at render instead of trusted. The set admits the comma:
+gpu.pool is a card list ("0,1") and a comma is inert inside single quotes; a
+quote, a backtick, a dollar or a space is not.
+*/ -}}
+{{- range $checked := (list $nightlyName $ns $fleetNs $researchModel $cardLock (required "gpu.pool: the card numbers a nightly may claim, from services.k3s.forecats.gpuPool" .Values.gpu.pool)) -}}
+{{- if not (regexMatch "^[A-Za-z0-9._,/-]+$" $checked) -}}
+{{- fail (printf "nightly-run: %q is interpolated inside a single-quoted shell fragment and carries a character outside [A-Za-z0-9._,/-] — a quote in it would break out and run as shell with the claimer's identity. Quote-free the value, or extend the assertion with the same care." $checked) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The script itself. */ -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -210,12 +225,15 @@ data:
           # the same lock path waits for a lock the claim is holding. Not before the
           # claim: the claim takes the card that costs least to bring back, and this
           # fleet's research model is its cheapest measured model, so a model warmed
-          # first is the card the claim then evicts — and once the render holds a
+          # first is on the card the claim then evicts — and once the render holds a
           # card, a claim never takes that one. Not waited for: the shim's readiness
           # budget outlasts what the attempt has left, and templates/_helpers.tpl is
           # where an attempt is added up; the gateway's own wake adopts the model's
-          # pod as soon as it exists, and a wake still waiting when the run ends ends
-          # with the pod that ran it. A wake that fails is a panel drawn without the
+          # pod as soon as it exists, and a wake still waiting when the run ends
+          # dies with the pod that ran it - including a wake killed between the
+          # delete and the re-apply of its eviction, which leaves the evicted model
+          # asleep; it re-wakes on its own next request, so the loss is the cold
+          # start, not the model. A wake that fails is a panel drawn without the
           # model's line, which is the degradation the pipeline already documents,
           # and never a failed attempt.
           (

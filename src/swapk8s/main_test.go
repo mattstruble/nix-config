@@ -235,10 +235,11 @@ func TestNormalizeSpecUnsetsAReclaimCostTheSpecNoLongerStates(t *testing.T) {
 }
 
 // The busy-card rules: existence claims (not readiness), only a card-owning
-// component claims at all, terminating and finished pods release, spanning pods
-// claim every card in their pool, empty values claim nothing. Every one of these
-// rules exists because its opposite crashloops a pod onto a busy card, or holds
-// a card for a pod that will never run again.
+// component claims at all, finished pods release, a terminating card owner holds
+// its card until the pod is gone, spanning pods claim every card in their pool,
+// empty values claim nothing. Every one of these rules exists because its
+// opposite crashloops a pod onto a busy card, or holds a card for a pod that
+// will never run again.
 func TestCardsFromPods(t *testing.T) {
 	cases := []struct {
 		name string
@@ -246,7 +247,7 @@ func TestCardsFromPods(t *testing.T) {
 		want []string
 	}{
 		{"a running model pod claims its card", pods(model(sref("1"))), []string{"1"}},
-		{"a terminating model pod releases its card", pods(podSpec{component: componentModel, env: sref("1"), deleting: true}), []string{}},
+		{"a terminating model pod keeps its card until it is gone", pods(podSpec{component: componentModel, env: sref("1"), deleting: true}), []string{"1"}},
 		{"a spanning model pod claims every card in its pool", pods(model(sref("0,1"))), []string{"0", "1"}},
 		{"an empty value claims nothing", pods(model(sref(""))), []string{}},
 		{"two pods claim their own cards", pods(model(sref("0")), model(sref("1"))), []string{"0", "1"}},
@@ -265,7 +266,7 @@ func TestCardsFromPods(t *testing.T) {
 		{"a gpu-job pod claims every card in its pool", pods(gpuJob(sref("0,1"))), []string{"0", "1"}},
 		{"a gpu-job pod that declares only the pool label claims it", pods(podSpec{component: componentGpuJob, pool: "0,1"}), []string{"0", "1"}},
 		{"a gpu-job pod narrowed to one card is not charged for its pool", pods(podSpec{component: componentGpuJob, pool: "0,1", env: sref("1")}), []string{"1"}},
-		{"a terminating gpu-job pod releases its card", pods(podSpec{component: componentGpuJob, env: sref("1"), deleting: true}), []string{}},
+		{"a terminating gpu-job pod keeps its card until it is gone", pods(podSpec{component: componentGpuJob, env: sref("1"), deleting: true}), []string{"1"}},
 		{"a failed gpu-job pod releases its card", pods(podSpec{component: componentGpuJob, env: sref("1"), phase: "Failed"}), []string{}},
 		{"a succeeded gpu-job pod releases its card", pods(podSpec{component: componentGpuJob, env: sref("1"), phase: "Succeeded"}), []string{}},
 		// Unknown is a node that stopped reporting, not a pod that finished; the
@@ -539,7 +540,7 @@ const refusalBudget = 50 * time.Millisecond
 func claimJob(t *testing.T, lockPath string, scan busyScan, pool, mode string, onClaim func(string) error) (string, error) {
 	t.Helper()
 	return claimCycle(context.Background(), lockPath, scan, splitCards(pool), pool, mode,
-		refusalBudget, time.Millisecond, nil, func(card string, _ time.Time) error { return onClaim(card) })
+		refusalBudget, time.Millisecond, nil, func(card string, _ time.Time) error { return onClaim(card) }, nil)
 }
 
 // A job asks for a card and is told which one it got. The busy set below is a
@@ -624,7 +625,7 @@ func TestClaimCycleWaitsForAHeldCardToRelease(t *testing.T) {
 		return cardsFromPods([]byte(pods()))
 	}
 	card, err := claimCycle(context.Background(), t.TempDir()+"/cards.lock", scan, []string{"1"}, "1", "any",
-		5*time.Second, time.Millisecond, nil, func(string, time.Time) error { return nil })
+		5*time.Second, time.Millisecond, nil, func(string, time.Time) error { return nil }, nil)
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -769,7 +770,7 @@ func TestGpuJobPodCarryingTheCardIsTheClaim(t *testing.T) {
 		{"a gpu-job pod that declared only the pool label", pods(podSpec{component: componentGpuJob, pool: "0,1"}), true},
 		{"a gpu-job pod on another card", pods(gpuJob(sref("0"))), false},
 		{"a model pod on the card", pods(model(sref("1"))), false},
-		{"a terminating gpu-job pod", pods(podSpec{component: componentGpuJob, env: sref("1"), deleting: true}), false},
+		{"a terminating gpu-job pod", pods(podSpec{component: componentGpuJob, env: sref("1"), deleting: true}), true},
 		{"a succeeded gpu-job pod", pods(podSpec{component: componentGpuJob, env: sref("1"), phase: "Succeeded"}), false},
 		{"no pods at all", pods(), false},
 	}
@@ -1445,7 +1446,7 @@ func TestClaimReleasesTheCardWhenNoPodAppearedWithinTheBudget(t *testing.T) {
 				return nil
 			}
 			return giveBackCard(cluster, "default", "swift-qwen3-8-27b-g0", card, w.release)
-		})
+		}, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "gpu 1") {
 		t.Fatalf("want a failure naming the released card, got %v", err)
@@ -1730,7 +1731,10 @@ type fakeFleet struct {
 	// the evicted model's pod carrying a deletionTimestamp. The API makes the pod
 	// terminating because the Deployment is gone, so the fake ties the two together
 	// rather than guessing how many looks the shim would need to get to the delete.
+	// The answer ends when podDiesAt has passed since the delete: a pod that dies
+	// is no longer terminating, and the card-owner scan is the thing that sees it.
 	terminating string
+	deletedAt   time.Time
 	// live holds the labels of a Deployment this test's shim itself wrote, and
 	// outranks deploymentLabels: a wake that re-created a Deployment is then read
 	// back as the object the next eviction ranks on, not as the scenario seeded.
@@ -1754,6 +1758,7 @@ func (f *fakeFleet) record(r *http.Request) {
 	if r.Method == http.MethodDelete {
 		if inCollection {
 			delete(f.live, name)
+			f.deletedAt = time.Now()
 		}
 		return
 	}
@@ -1802,8 +1807,10 @@ func (f *fakeFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.URL.Query().Get("labelSelector"), " in (") {
 		defer func() { f.looks++ }()
 		answer := f.scans[min(f.looks, len(f.scans)-1)]
-		if f.terminating != "" && len(f.writes) > 0 {
+		if f.terminating != "" && !f.deletedAt.IsZero() && (f.podDiesAt == 0 || time.Since(f.deletedAt) < f.podDiesAt) {
 			answer = f.terminating
+		} else if f.terminating != "" && !f.deletedAt.IsZero() && f.podDiesAt > 0 {
+			answer = `{"items":[]}` // the pod is gone; the card-owner scan is what sees it
 		}
 		fmt.Fprint(w, answer)
 		return
@@ -2115,7 +2122,7 @@ func TestClaimCycleClaimsTheCardAnEvictionFreed(t *testing.T) {
 	card, err := claimCycle(context.Background(), t.TempDir()+"/cards.lock", scan, []string{"1"}, "1", "any",
 		refusalBudget, time.Millisecond,
 		func(context.Context, time.Duration) error { return nil },
-		func(card string, _ time.Time) error { claimed = card; return nil })
+		func(card string, _ time.Time) error { claimed = card; return nil }, nil)
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -2136,7 +2143,7 @@ func TestClaimCycleNeverEvictsWhenACardIsAlreadyFree(t *testing.T) {
 			evictions++
 			return nil
 		},
-		func(card string, _ time.Time) error { claimed = card; return nil })
+		func(card string, _ time.Time) error { claimed = card; return nil }, nil)
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -2157,7 +2164,7 @@ func TestClaimCycleWaitsWhenTheEvictionTakesNothing(t *testing.T) {
 	_, err := claimCycle(context.Background(), t.TempDir()+"/cards.lock", scanOf(model(sref("1"))),
 		[]string{"1"}, "1", "any", refusalBudget, 5*time.Millisecond,
 		func(context.Context, time.Duration) error { attempts++; return errors.New("nothing to take") },
-		func(string, time.Time) error { claimed = true; return nil })
+		func(string, time.Time) error { claimed = true; return nil }, nil)
 	if err == nil || !strings.Contains(err.Error(), `no free card in pool "1"`) {
 		t.Fatalf("want the ordinary refusal to wait, got %v", err)
 	}
@@ -2166,6 +2173,33 @@ func TestClaimCycleWaitsWhenTheEvictionTakesNothing(t *testing.T) {
 	}
 	if claimed {
 		t.Error("the command was handed a card nobody released")
+	}
+}
+
+// A wake waiting for a card whose model gains a pod mid-wait adopts it instead:
+// a concurrent wake of the same model placed it, so waiting on - and evicting
+// for - a card the model no longer needs is the burn the 2026-12-03 review
+// caught. Convergence is one poll: the round after the pod appears adopts it,
+// with no card claimed. An eviction spent on an earlier round stays spent - the
+// pod did not exist when it was attempted - so the bound asserted here is "at
+// most one", the same once-only bound the eviction attempt carries.
+func TestClaimCycleAdoptsTheModelAConcurrentWakePlaced(t *testing.T) {
+	rounds := 0
+	attempts := 0
+	claimed := false
+	podUp := func() bool { rounds++; return rounds >= 2 }
+	_, err := claimCycle(context.Background(), t.TempDir()+"/cards.lock", scanOf(model(sref("1"))),
+		[]string{"1"}, "1", "any", refusalBudget, time.Millisecond,
+		func(context.Context, time.Duration) error { attempts++; return nil },
+		func(string, time.Time) error { claimed = true; return nil }, podUp)
+	if !errors.Is(err, errAdopted) {
+		t.Fatalf("want the adopted ending, got %v", err)
+	}
+	if attempts > 1 {
+		t.Errorf("the eviction was attempted %d times for a model whose pod had appeared after the first", attempts)
+	}
+	if claimed {
+		t.Error("the wake claimed a card for a pod that already exists")
 	}
 }
 
@@ -2181,7 +2215,7 @@ func claimAgainstFleet(t *testing.T, c *client, pool string, window, budget time
 	card, err := claimCycle(context.Background(), t.TempDir()+"/cards.lock",
 		ev.holdUnreleased(c.scanCards(cardNamespaces(o.namespace, o.fleetNamespace))),
 		splitCards(pool), pool, "any", budget, time.Millisecond, ev.try,
-		func(string, time.Time) error { claimed = true; return nil })
+		func(string, time.Time) error { claimed = true; return nil }, nil)
 	return card, claimed, err
 }
 

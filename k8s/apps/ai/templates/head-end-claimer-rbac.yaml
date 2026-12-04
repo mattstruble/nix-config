@@ -49,6 +49,15 @@ name-pinned rule would read as a name-scoped grant the API does not apply.
 {{- if not (has "get" (default (list) (index $granted "deployments"))) -}}
 {{- fail "the card claimer's Role does not grant \"get\" on deployments. The eviction reads the reclaim-cost label off the Deployment it is about to delete (evictor.deploymentCost in src/swapk8s/main.go) — the label is what ranks which card to take, and the deployment is the copy the eviction act touches, so its label is the one that cannot disagree with what is being deleted. Reading it from a spec file instead was measured broken 2026-11-28: the read failed against a spec directory the claiming pod did not mount, and the claim waited out its budget while two models held both cards. Without the verb the eviction still runs, but every card ranks unmeasured." -}}
 {{- end -}}
+{{- /*
+The name-scope boundary is the smaller of the two this Role grants: `create` is
+namespace-wide by the API's own matching (a POST to the collection carries no
+name), and the `patch` on a Deployment carries the whole spec, so a claimer
+identity that is compromised can create or patch a pod template inside this
+namespace - a privileged pod is one patch away. The grants are inherent to the
+feature, and nothing else bounds it today: the default namespace carries no
+pod-security enforce label, so admission checks no pod spec this Role may write.
+*/ -}}
 {{- if not (has "create" (default (list) (index $granted "deployments"))) -}}
 {{- fail "the card claimer's Role does not grant \"create\" on deployments. A claim ends by waking the model its own job is about to ask (`swapk8s start --job`, templates/nightly-run-configmap.yaml in the forecats chart), and a wake that finds no Deployment creates it from the spec ConfigMap (applyDeployment in src/swapk8s/main.go). No Deployment is the normal state rather than the rare one: the eviction above deletes the Deployment it takes the card from, so every model the nightly has ever evicted has to be created again. Without the verb the wake 403s on a model whose card it had just freed." -}}
 {{- end -}}
