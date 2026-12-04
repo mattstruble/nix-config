@@ -101,6 +101,12 @@
         # the nightly.
         (lib.mkIf cfg.enable {
           system.autoUpgrade.enable = lib.mkOverride 90 false;
+
+          # Rex starts a session as the account named in its own policy and a
+          # model drives that session, so root on this host must need the
+          # interactive password the agent has none of. The fleet's passwordless
+          # rule stays for every other host.
+          security.sudo.extraRules = lib.mkForce [ ];
         })
 
         (lib.mkIf cfg.rex.enable {
