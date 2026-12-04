@@ -145,6 +145,6 @@ spec:
             name: llama-swap-config
         - name: specs
           configMap:
-            name: swapk8s-specs
+            name: {{ required "headEnd.specsConfigMap: the name head-end-specs-configmap.yaml renders that ConfigMap under. The mount above reads it by name, so a disagreement between the two is a head-end whose spec dir is empty and whose every fresh wake answers 'no deployment and no spec'." $h.specsConfigMap }}
 ---
 {{- end }}

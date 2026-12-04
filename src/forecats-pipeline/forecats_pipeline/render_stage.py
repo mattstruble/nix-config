@@ -87,15 +87,23 @@ REPORT_ADDRESS_ENV = "FORECATS_REPORT_ADDRESS"
 # a 6-step run, so moving to 20 steps made every render die at 600 s with a
 # message that blamed ssh. Anything that has to agree with the schedule is now
 # derived from it.
+# The render Job's activeDeadlineSeconds (k8s/apps/forecats/values.yaml) must stay
+# above RENDER_TIMEOUT_SECONDS with slack: under it, the Job controller kills a
+# render this budget says can still finish, and the failure surfaces as a dead pod
+# with no refusal line instead of one this stage reports. It is 2400 against this
+# 1900.
 RENDER_STEPS = 20
 CFG_SCALE = 3.5
 
 # Measured on a TITAN RTX at 1024x1024: about 35 s a step once the weights are
 # resident. The allowance is for loading 18 GB of weights on a host whose page
 # cache is competing with a serving model, which has been observed to cost
-# minutes rather than seconds.
+# minutes rather than seconds — and since the claim's wake runs beside the
+# render, the load streams the same NVMe the wake's own model load streams;
+# the contested-nightly run killed a render at 420 s of allowance. 1200 s is
+# the observed concurrent load with room to spare, inside the run's deadline.
 SECONDS_PER_STEP = 35.0
-WEIGHT_LOAD_ALLOWANCE_SECONDS = 420.0
+WEIGHT_LOAD_ALLOWANCE_SECONDS = 1200.0
 
 RENDER_TIMEOUT_SECONDS = RENDER_STEPS * SECONDS_PER_STEP + WEIGHT_LOAD_ALLOWANCE_SECONDS
 

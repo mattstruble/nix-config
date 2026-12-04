@@ -98,6 +98,13 @@ headEnd:
   # into the shim's own flag - the shim has no default for it, because a window
   # the deadline was not summed from is a model put back to sleep mid-wake.
   podClaimWindowSeconds: 60
+  # The name of the ConfigMap this chart's head-end-specs-configmap.yaml renders,
+  # and the name every pod that reads the shim's pod specs mounts. Empty in git and
+  # supplied by the nix render, because the same name is read by two mechanisms
+  # outside this chart: nix selects that ConfigMap out of the ai render to apply it
+  # into the nightly claimer's namespace (a ConfigMap volume reads only its own
+  # namespace), and the forecats chart mounts the copy under it.
+  specsConfigMap: ""
   # Defaults a model can override per entry.
   ttlSeconds: 900
   # The card claimer: the ServiceAccount a `swapk8s claim` runs as, and the

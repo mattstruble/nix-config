@@ -21,8 +21,9 @@ templates/head-end-claimer-rbac.yaml of the ai chart, and is asserted there.
 */ -}}
 {{- $sa := required "claim.serviceAccount: the ServiceAccount a claim runs as. nix supplies it from the same declaration the ai chart reads to bind the fleet's namespace to it, because a claimer whose Role and its subject disagree on a name is a nightly that 403s on a card it was allowed to name." .Values.claim.serviceAccount -}}
 {{- $rules := list
-      (dict "apiGroups" (list "batch") "resources" (list "jobs") "verbs" (list "create" "get"))
+      (dict "apiGroups" (list "batch") "resources" (list "jobs") "verbs" (list "create" "get" "delete"))
       (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "get" "list"))
+      (dict "apiGroups" (list "") "resources" (list "pods/log") "verbs" (list "get"))
 -}}
 {{- $granted := dict -}}
 {{- range $rule := $rules -}}
@@ -41,6 +42,13 @@ templates/head-end-claimer-rbac.yaml of the ai chart, and is asserted there.
 {{- if not (has $verb $jobVerbs) -}}
 {{- fail (printf "the %s Role does not grant %q on jobs. `create` is the claim putting the render Job's pod spec on the API server; `get` is the run script reading that Job back by name until it carries a terminal condition, which is how a run knows its own render failed and can claim again. Without `get` the retry has no verdict to retry on and waits out an attempt it was not allowed to start." $sa $verb) -}}
 {{- end -}}
+{{- end -}}
+{{- if not (has "delete" $jobVerbs) -}}
+{{- fail (printf "the %s Role does not grant %q on jobs. A render pod that finished keeps its memory request charged against the node until the pod object leaves, and the claimer is the only actor with an identity that can delete the Job while the night is (the render pod runs with automountServiceAccountToken: false); the render Job's TTL is the backstop for a run that never reached the delete, not the retirement. Without the verb the delete in templates/nightly-run-configmap.yaml 403s and the request stays charged for the whole TTL." $sa "delete") -}}
+{{- end -}}
+{{- $logVerbs := default (list) (index $granted "pods/log") -}}
+{{- if not (has "get" $logVerbs) -}}
+{{- fail (printf "the %s Role does not grant %q on pods/log. It is a resource of its own and not a verb on pods: `kubectl logs` is authorised against it, and the run script reads the render's own lines through it before it deletes the pod that holds them." $sa "get") -}}
 {{- end -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -66,10 +74,21 @@ automountServiceAccountToken: true
 # the same call for the same reason and its Role grants the same two verbs
 # (templates/head-end-rbac.yaml in the ai chart).
 #
-# No delete and no deployments/scale here: the render's own Jobs expire on their own
-# TTL, a nightly that could delete is a nightly that could delete something else,
-# and the one object a claim does delete is a model Deployment, which is not in this
-# namespace and is granted where it is.
+# The wake the claim ends with makes the same call for a third reason: it places in
+# the fleet's namespace and names this one as `--fleet-namespace`, and a scan that
+# could not see the render's pod here is a wake that puts a model on the card the
+# render is holding.
+#
+# No deployments/scale here, and `delete` is on jobs and on nothing else: the
+# claimer retires the one render Job whose verdict it has read, because a Completed
+# pod keeps its memory request charged to the node until its object goes. A nightly
+# that could delete a Deployment could delete one it never created, and the one
+# Deployment a claim does delete is a model's, which is not in this namespace and is
+# granted where it is.
+#
+# `pods/log` is a resource and not a verb on pods: `kubectl logs` authorises against
+# it, so a Role that can read the pod list and not a pod's log is a run script that
+# 403s on the one line it set out to keep.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
