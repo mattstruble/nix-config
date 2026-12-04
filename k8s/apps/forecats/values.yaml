@@ -1,9 +1,9 @@
 # Values for the forecats chart (nightly render + the panel's viewer).
 #
 # `namespace`, `pod.*`, `prometheus.ruleReleaseLabel`, everything under `render:`
-# except the flags below, `gpu.pool`, `fleet.namespace`, everything under `claim:`
-# (the window the router's wake deadline is summed from, and the identity a claim
-# runs as), `nightly.timeZone`, everything
+# except the flags below, `gpu.pool`, `fleet.namespace`, `fleet.specsConfigMap`,
+# everything under `claim:` (the window the router's wake deadline is summed from,
+# and the identity a claim runs as), `nightly.timeZone`, everything
 # under `persistence:` — including each volume's owner and mode, which is what the
 # uid under `pod:` is tested against — `secret.*` and `report.address` are
 # deliberately absent: nix
@@ -14,7 +14,10 @@
 # whose Prometheus CR loads the alert rules, the uid the writable volume is owned
 # by, the claim names the pre-bound PVs are matched by, the Secret's key list, the
 # card pool the shim may place onto, the namespace the fleet it takes cards from
-# lives in, the service account that fleet's namespace is bound to for exactly that,
+# lives in, the name the fleet's pod-spec ConfigMap is mounted under (the claimer
+# mounts a copy of that one object, and a name the two charts invent separately is
+# a mount that resolves in one chart and not the other), the service account that
+# fleet's namespace is bound to for exactly that,
 # the zone the host's clock runs on, and the claim window the router's wake deadline
 # is summed from are the same facts read by other software.
 # `just k8s-render` and the CI preview pass the same file; a bare `helm template`
@@ -48,6 +51,14 @@ nightly:
   # run stays visible.
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
+  # The CronJob's own Job. It is a different object from the render Job the claim
+  # creates and the two expire on different clocks: `render.ttlSecondsAfterFinished`
+  # below is the render's, and it is an hour. This one is the record of a whole
+  # night — `kube_job_status_failed` for a run that gave up is the series
+  # ForecatsNightlyRunFailed reads, and the object has to still be there the morning
+  # after the night it failed.
+  job:
+    ttlSecondsAfterFinished: 86400
   # One line a night. Recovery used to be the cadence: a claim that got no card
   # was retried by the next line, and a render that failed was left failed
   # because the next line would try again. Both moved inside the run
@@ -153,8 +164,29 @@ nightly:
     # Measured on the render host at 14.86 s for the GPU phase; the gather stages
     # in front of it are HTTP. This is the bound on a hung feed or a wedged
     # driver, not on a normal run, so it is generous by design.
-    activeDeadlineSeconds: 1800
-    ttlSecondsAfterFinished: 86400
+    #
+    # This deadline must stay above the pipeline's RENDER_TIMEOUT_SECONDS
+    # (forecats_pipeline/render_stage.py) with slack: that constant is the
+    # pipeline's own budget for the same work, and a deadline under it kills at
+    # the Job what the pipeline would have reported cleanly — a dead pod with no
+    # `refused` line, and a burned attempt. It is 2400 against a pipeline budget
+    # of 1900 (a 20-step schedule plus the 1200 s weight-load allowance the
+    # concurrent wake load forced). Two attempts plus the gap must still fit the
+    # run deadline, which nightlyRunDeadlineSeconds fail-checks at render.
+    activeDeadlineSeconds: 2400
+    # The backstop, not the retirement. The claimer deletes this Job as soon as it
+    # has read the verdict and copied the render's own lines into the nightly log
+    # (templates/nightly-run-configmap.yaml), because a Completed render pod keeps
+    # its 2Gi memory request charged against the node's allocatable for as long as
+    # the pod object exists, and the pod holds no RAM to account for — its cgroup
+    # is gone. What this TTL bounds is the run that never got to the delete: one
+    # killed or evicted between the create and the harvest.
+    #
+    # An hour, and not the nightly's own 24 h above: a failed render Job is the
+    # record of one attempt, ForecatsNightlyRunFailed has no `for:` clause so one
+    # scrape of it fires the alert, and the attempt's own last lines are in the
+    # nightly's log by then besides.
+    ttlSecondsAfterFinished: 3600
     # The prefix Kubernetes puts the Job's own suffix behind. It is a value and
     # not a literal because the failure alert selects Jobs on it: a render that
     # failed is visible to Prometheus only through the name this prefix starts,
@@ -188,6 +220,13 @@ nightly:
   # The gateway model the scene brief and the occasion research are asked of.
   # The fleet runs this model and a thinking variant of it; the comparison the
   # owner asked for is a value change plus a re-render, not a code change.
+  #
+  # It is also the model the claim wakes under its own job name
+  # (templates/nightly-run-configmap.yaml), so it has to name a model the fleet
+  # runs on-demand: the wake places it from the spec ConfigMap the fleet renders,
+  # and a name the fleet does not run is a wake that fails every night, a render
+  # that pays the gateway's own wake budget, and a panel drawn without the line
+  # this model writes.
   researchModel: gemma-4-26b-a4b
 
 viewer:

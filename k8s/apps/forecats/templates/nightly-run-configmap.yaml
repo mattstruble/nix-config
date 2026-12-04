@@ -7,8 +7,9 @@ block scalar inside a `jobTemplate:` is shell nobody reads. The claimer runs it
 with `/bin/sh`, so nothing here is a bashism.
 
 Why the loop is here at all: the schedule is one line a night, so nothing may
-depend on another line arriving. An attempt is one claim, the render Job that
-claim creates, and the wait for that Job's terminal condition; a failed attempt is
+depend on another line arriving. An attempt is one claim, the render Job that claim
+creates, the wake of the model that render is going to ask, and the wait for that
+Job's terminal condition; a failed attempt is
 followed by a gap and another one, and the run refuses to start an attempt it
 cannot finish inside what is left of its deadline. The budgets are added and
 asserted in templates/_helpers.tpl, and the numbers below are rendered from them
@@ -17,9 +18,10 @@ rather than repeated here.
 What the loop does not do is hold the card between attempts. The shim releases it
 when its process exits, and the render pod is what holds it while it runs.
 Attempts are sequential because the loop waits for one to end before starting the
-next, and each one runs the claimer again — and each claimer spends one eviction of
-its own when it finds every card held. That is the cost the gap and the deadline
-bound, and it is why the card wait is a per-attempt budget.
+next, and each one runs the claimer again — and each claimer spends an eviction of
+its own for the render's card and another for the model the render asks, on a night
+when every card is held. That is the cost the gap and the deadline bound, and it is
+why the card wait is a per-attempt budget.
 
 What the loop does not do is delete or rewrite a published panel, and it could not
 if it tried: this pod mounts the published directory read-only, and the only thing
@@ -47,6 +49,32 @@ would claim a card, draw the day again and overwrite the only record of it.
 {{- $runDeadline := int (include "forecats.nightlyRunDeadlineSeconds" .) -}}
 {{- $gap := int (required "nightly.run.attemptGapSeconds: what the run waits after an attempt that got no card or drew nothing" .Values.nightly.run.attemptGapSeconds) -}}
 {{- $tools := required "tools: nix supplies the shim, the API client and the substitution the claim runs" .Values.tools -}}
+{{- $researchModel := include "forecats.researchModel" . -}}
+{{- $cardLock := required "nightly.claimer.cardLockPath: the placement flock every claim and every wake in this pod serialises on; it is only the same lock if the path is" .Values.nightly.claimer.cardLockPath -}}
+{{- /*
+The fleet's namespace, and it swaps sides between the two commands this script runs:
+a claim runs in this chart's namespace and evicts in the fleet's, a wake places in
+the fleet's and must see the render this claim just created. The shim scans
+`--namespace` plus `--fleet-namespace` and nothing else, so a wake that got the pair
+the wrong way round places a model on the card the render is holding, and the render
+loses it to CUDA's own out-of-memory error.
+*/ -}}
+{{- $fleetNs := required "fleet.namespace: the namespace the model fleet runs in, from services.k3s.aiChart in nix/services/k3s.nix; a claim that cannot see the fleet cannot take a card from it, and a wake that cannot see it has nowhere to place the model it is warming" .Values.fleet.namespace -}}
+{{- /*
+Every value below lands inside the single quotes of the shell this script builds
+(both the claim's command line and the wake's), so a single quote in any of them
+breaks out and runs as shell — with claimer-level cluster powers. Each is
+repo-controlled today, and the block is exactly the pattern future edits copy, so
+the shapes are asserted at render instead of trusted. The set admits the comma:
+gpu.pool is a card list ("0,1") and a comma is inert inside single quotes; a
+quote, a backtick, a dollar or a space is not.
+*/ -}}
+{{- range $checked := (list $nightlyName $ns $fleetNs $researchModel $cardLock (required "gpu.pool: the card numbers a nightly may claim, from services.k3s.forecats.gpuPool" .Values.gpu.pool)) -}}
+{{- if not (regexMatch "^[A-Za-z0-9._,/-]+$" $checked) -}}
+{{- fail (printf "nightly-run: %q is interpolated inside a single-quoted shell fragment and carries a character outside [A-Za-z0-9._,/-] — a quote in it would break out and run as shell with the claimer's identity. Quote-free the value, or extend the assertion with the same care." $checked) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The script itself. */ -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -172,18 +200,55 @@ data:
       if ! {{ $tools.swapHeadEnd }}/bin/swapk8s claim \
           --job '{{ $nightlyName }}' \
           --namespace '{{ $ns }}' \
-          --fleet-namespace '{{ required "fleet.namespace: the namespace the model fleet runs in, from services.k3s.aiChart in nix/services/k3s.nix; a claim that cannot see the fleet cannot take a card from it" .Values.fleet.namespace }}' \
+          --fleet-namespace '{{ $fleetNs }}' \
           --gpu-pool '{{ required "gpu.pool: the card numbers a nightly may claim, from services.k3s.forecats.gpuPool" .Values.gpu.pool }}' \
           --gpu-mode any \
           --card-wait {{ $cardWait }}s \
           --pod-claim-window {{ $window }}s \
-          --card-lock '{{ required "nightly.claimer.cardLockPath" .Values.nightly.claimer.cardLockPath }}' \
+          --card-lock '{{ $cardLock }}' \
           -- /bin/sh -c '{{ $tools.envsubst }}/bin/envsubst -no-unset -no-empty "$CARD_PATTERN" < /etc/forecats/render/render-job.yaml | {{ $tools.kubectl }}/bin/kubectl create -f - -o name > "$RENDER_REF"'; then
         echo "forecats-nightly: attempt $attempt got no card" >&2
       else
         ref=$(cat "$render_ref" 2>/dev/null || true)
         verdict=no-render-job
         if [ -n "$ref" ]; then
+          # The model this attempt's render is about to ask, woken under the job name
+          # the card was claimed for: `--job` is what carries the eviction allowance,
+          # and it is the one flag `swapk8s serve` refuses — the wake the gateway runs
+          # waits for a card and never takes one, so on a night when every card is
+          # held the render's research call waits for a card nobody frees, and the
+          # panel is drawn without the line the model writes.
+          #
+          # After the claim, and beside the render rather than ahead of it, for three
+          # reasons outside this file. Not inside the claim's command: the claim holds
+          # the placement flock while it runs that command, and a second `start` on
+          # the same lock path waits for a lock the claim is holding. Not before the
+          # claim: the claim takes the card that costs least to bring back, and this
+          # fleet's research model is its cheapest measured model, so a model warmed
+          # first is on the card the claim then evicts — and once the render holds a
+          # card, a claim never takes that one. Not waited for: the shim's readiness
+          # budget outlasts what the attempt has left, and templates/_helpers.tpl is
+          # where an attempt is added up; the gateway's own wake adopts the model's
+          # pod as soon as it exists, and a wake still waiting when the run ends
+          # dies with the pod that ran it - including a wake killed between the
+          # delete and the re-apply of its eviction, which leaves the evicted model
+          # asleep; it re-wakes on its own next request, so the loss is the cold
+          # start, not the model. A wake that fails is a panel drawn without the
+          # model's line, which is the degradation the pipeline already documents,
+          # and never a failed attempt.
+          (
+            {{ $tools.swapHeadEnd }}/bin/swapk8s start \
+              --job '{{ $nightlyName }}' \
+              --model '{{ $researchModel }}' \
+              --namespace '{{ $fleetNs }}' \
+              --fleet-namespace '{{ $ns }}' \
+              --spec-dir '{{ include "forecats.specsDir" . }}' \
+              --pod-claim-window {{ $window }}s \
+              --card-wait {{ $cardWait }}s \
+              --card-lock '{{ $cardLock }}' \
+              || echo "forecats-nightly: attempt $attempt left {{ $researchModel }} unawake; the render's own call waits for a card or draws the panel without it" >&2
+          ) &
+
           # The Job's terminal condition is the verdict, and only the Job's. A claim
           # that exits 0 has created a Job, not drawn a panel: the render is the
           # thing that can fail on a bad weight file, a feed that answered 500, or a
@@ -206,6 +271,45 @@ data:
             # the run notices, and the render's own deadline is what bounds it.
             sleep 30
           done
+
+          # The render's outcome, copied into this pod's log before the pod that
+          # printed it is taken away. The pipeline's whole report is a few lines on
+          # stdout — the scene it drew from, the panel it published, the stage it
+          # refused at — and nothing else keeps them: the delete below removes the
+          # pod object, and with it the only copy. This pod's own log is kept as
+          # long as the nightly's Job is, so it is where a night is read from.
+          #
+          # The label is the Job controller's own: `batch.kubernetes.io/job-name`
+          # goes on every pod a Job makes, from the same controller whose `Complete`
+          # condition the loop above waited on, so nothing here keeps a second name
+          # for the pod beyond the Job's.
+          job_name="${ref#*/}"
+          for pod in $({{ $tools.kubectl }}/bin/kubectl get pods \
+              -l "batch.kubernetes.io/job-name=$job_name" \
+              -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true); do
+            {{ $tools.kubectl }}/bin/kubectl logs "$pod" 2>/dev/null \
+              | grep -E '^(scene|published|skipped|refused)[ :]' \
+              | while IFS= read -r line; do
+                  echo "forecats-nightly: render $pod: $line"
+                done
+          done
+
+          # A Completed render pod is charged to the node and holds nothing: its
+          # cgroup is gone with the process, and its memory request is not, so the
+          # 2Gi stays off the table until the pod object leaves. The delete is what
+          # retires it the same night; the render Job's TTL is the backstop for the
+          # run that never reached here, not the retirement it waits for.
+          #
+          # Only a render that drew the panel goes. A failed render Job is the
+          # object `kube_job_status_failed` is a series over, and one deleted
+          # between the failure and the scrape is an attempt that was never
+          # reported — the run retries and its own Job succeeds, so this is the only
+          # record the night has. `--wait=false`: the verdict is already read, and
+          # the cascade takes the pod whenever it takes the pod.
+          if [ "$verdict" = rendered ]; then
+            {{ $tools.kubectl }}/bin/kubectl delete "job/$job_name" --wait=false \
+              || echo "forecats-nightly: $job_name is still charged to the node; the delete failed and its request waits on the render Job's TTL" >&2
+          fi
         fi
       fi
 

@@ -15,12 +15,21 @@ The rules list below is the whole of what this Role grants, so it is the one pla
 a removal has to be argued in. What the shim really calls is Go, in another
 directory, and no build of this chart reads it — and a Role that is one verb short
 denies the eviction after it has already chosen a victim, leaving a nightly that
-logs a 403 about a model it was allowed to name. So the two calls the eviction path
-performs are asserted against the list at render time: dropping either fails the
-build and names the call it breaks.
+logs a 403 about a model it was allowed to name. So every call the claim path and
+the wake it ends with perform is asserted against the list at render time: dropping
+one fails the build and names the call it breaks.
+*/ -}}
+{{- /*
+Two rules carry `deployments`, and the split is the API's rather than a taste: a
+create is a POST to the collection with the object's name in the body, so the
+request the authorizer matches has no name to test against `resourceNames`, while
+every other verb here addresses one Deployment by name. Writing `create` into the
+name-pinned rule would read as a name-scoped grant the API does not apply.
 */ -}}
 {{- $rules := list
-      (dict "apiGroups" (list "apps") "resources" (list "deployments") "verbs" (list "get" "delete") "resourceNames" $models)
+      (dict "apiGroups" (list "apps") "resources" (list "deployments") "verbs" (list "get" "delete" "patch") "resourceNames" $models)
+      (dict "apiGroups" (list "apps") "resources" (list "deployments") "verbs" (list "create"))
+      (dict "apiGroups" (list "apps") "resources" (list "deployments/scale") "verbs" (list "patch") "resourceNames" $models)
       (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "get" "list"))
 -}}
 {{- $granted := dict -}}
@@ -29,11 +38,34 @@ build and names the call it breaks.
 {{- $granted = set $granted $resource (concat (default (list) (index $granted $resource)) $rule.verbs) -}}
 {{- end -}}
 {{- end -}}
+{{- range $rule := $rules -}}
+{{- if and (has "create" $rule.verbs) (not (empty (default (list) $rule.resourceNames))) -}}
+{{- fail "the card claimer's Role writes \"create\" on deployments inside a rule that pins resourceNames. A create is a POST to /apis/apps/v1/namespaces/<ns>/deployments and the name is in the body, so the request the authorizer matches carries no name for resourceNames to test: the grant is scoped by namespace whatever the rule reads like. Put create in its own rule so the rule says what the API enforces." -}}
+{{- end -}}
+{{- end -}}
 {{- if not (has "delete" (default (list) (index $granted "deployments"))) -}}
 {{- fail "the card claimer's Role does not grant \"delete\" on deployments. `swapk8s claim` takes a busy card by deleting the Deployment of the model that holds it (deleteDeployment in src/swapk8s/main.go) — deleting rather than scaling to zero because the head-end's serve process is what tells the router a model is gone, and a Deployment at zero with its serve process still looping is a model the router still believes it has, whose next request is a proxy to a dead pod and never a wake (cmdStop). Without the verb the nightly names a card, is refused, and waits out --card-wait. The names it may delete are the on-demand models, from ai.onDemandModels: the same filter the roster and the spec ConfigMap are generated from, so a model cannot be woken by a request without also being evictable by a claim, or the reverse." -}}
 {{- end -}}
 {{- if not (has "get" (default (list) (index $granted "deployments"))) -}}
-{{- fail "the card claimer's Role does not grant \"get\" on deployments. The eviction reads the reclaim-cost label off the Deployment it is about to delete (evictor.deploymentCost in src/swapk8s/main.go) — the label is what ranks which card to take, and the deployment is the copy the eviction act touches, so its label is the one that cannot disagree with what is being deleted. Reading it from a spec file instead was measured broken 2026-11-28: the spec directory is a mount the head-end pod has and a claiming pod does not, the read failed, and the claim waited out its budget while two models held both cards. Without the verb the eviction still runs, but every card ranks unmeasured." -}}
+{{- fail "the card claimer's Role does not grant \"get\" on deployments. The eviction reads the reclaim-cost label off the Deployment it is about to delete (evictor.deploymentCost in src/swapk8s/main.go) — the label is what ranks which card to take, and the deployment is the copy the eviction act touches, so its label is the one that cannot disagree with what is being deleted. Reading it from a spec file instead was measured broken 2026-11-28: the read failed against a spec directory the claiming pod did not mount, and the claim waited out its budget while two models held both cards. Without the verb the eviction still runs, but every card ranks unmeasured." -}}
+{{- end -}}
+{{- /*
+The name-scope boundary is the smaller of the two this Role grants: `create` is
+namespace-wide by the API's own matching (a POST to the collection carries no
+name), and the `patch` on a Deployment carries the whole spec, so a claimer
+identity that is compromised can create or patch a pod template inside this
+namespace - a privileged pod is one patch away. The grants are inherent to the
+feature, and nothing else bounds it today: the default namespace carries no
+pod-security enforce label, so admission checks no pod spec this Role may write.
+*/ -}}
+{{- if not (has "create" (default (list) (index $granted "deployments"))) -}}
+{{- fail "the card claimer's Role does not grant \"create\" on deployments. A claim ends by waking the model its own job is about to ask (`swapk8s start --job`, templates/nightly-run-configmap.yaml in the forecats chart), and a wake that finds no Deployment creates it from the spec ConfigMap (applyDeployment in src/swapk8s/main.go). No Deployment is the normal state rather than the rare one: the eviction above deletes the Deployment it takes the card from, so every model the nightly has ever evicted has to be created again. Without the verb the wake 403s on a model whose card it had just freed." -}}
+{{- end -}}
+{{- if not (has "patch" (default (list) (index $granted "deployments"))) -}}
+{{- fail "the card claimer's Role does not grant \"patch\" on deployments. A wake re-applies the chart's spec to a Deployment that exists with no pod under it (the merge-patch in applyDeployment in src/swapk8s/main.go) — the model slept at its ttl, and the spec may have moved since the Deployment was created. Without the verb the wake may delete and create the Deployment two lines away but may not bring one it found." -}}
+{{- end -}}
+{{- if not (has "patch" (default (list) (index $granted "deployments/scale"))) -}}
+{{- fail "the card claimer's Role does not grant \"patch\" on deployments/scale. The replica count is a subresource and not a verb on the Deployment: every placement and every release this binary makes is a PATCH on .../deployments/<name>/scale (scale in src/swapk8s/main.go), including the scale to 1 that is the whole of a wake. Without it the shim writes a spec, is refused the count, and the model never appears." -}}
 {{- end -}}
 {{- $podVerbs := default (list) (index $granted "pods") -}}
 {{- range $verb := list "get" "list" -}}
@@ -47,10 +79,19 @@ build and names the call it breaks.
 # is the ai chart's file and not the forecats chart's, and why the RoleBinding's
 # subject reaches across a namespace boundary the apply pass cannot repair.
 #
-# `resourceNames` is what keeps this off the rest of the namespace: the nightly may
-# delete the fleet's model Deployments, which the shim creates and re-creates from
-# the spec ConfigMap on every wake, and nothing else here. No cluster scope, no
-# pods/exec, no secrets, no create or patch on anything.
+# `resourceNames` is what keeps the name-addressable verbs off the rest of the
+# namespace: the nightly may read, re-apply, scale and delete the fleet's model
+# Deployments, and nothing else by name. `create` is the one verb the API cannot
+# scope by name, so it is the one grant bounded by namespace alone — which is what
+# a claim that re-creates a model it evicted costs, and why nothing here reaches
+# pods/exec, secrets, or any cluster-scoped resource.
+#
+# The seam these verbs form, stated once: the claim wakes the model its own job is
+# about to ask, under the job's name, so the card that model takes is taken on the
+# nightly's budget rather than on a second one. A wake the router runs carries no
+# job and still never evicts anything (main.go refuses `--job` on serve for exactly
+# that reason): two models taking cards from each other is the swap storm, and this
+# Role does not make one possible.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

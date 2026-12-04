@@ -30,6 +30,7 @@ __all__ = [
     "Pet",
     "PipelineRefusal",
     "Published",
+    "SceneOrigin",
     "Staleness",
     "WeatherToday",
     "Household",
@@ -286,6 +287,26 @@ class Scene:
         # the run.
         for name in ("activity", "foreground", "background", "pose", "composition"):
             object.__setattr__(self, name, printable_text(getattr(self, name)))
+
+
+@dataclass(frozen=True)
+class SceneOrigin:
+    """Who invented the scene the panel was drawn from, as the sidecar records it.
+
+    `source` is the vocabulary the sidecar holds: `model` for a scene a gateway
+    invented, `table-fallback` for the one the caption stage rotated out of a
+    table. `why` belongs to the fallback alone, and only the run knows it: the
+    table cannot tell "nobody was configured to ask" from "the call timed out".
+
+    It goes into the provenance sidecar because the line the run prints is the
+    least durable thing the nightly produces — it lives in the render pod's
+    stdout, and the claimer deletes that pod once it has the Job's verdict. Two
+    weeks of panels that all look like the same three plays is read out of this
+    field, not out of a log that is already gone.
+    """
+
+    source: str
+    why: str | None = None
 
 
 @dataclass(frozen=True)

@@ -5,12 +5,12 @@ picture at the shapes a page can hold — cropped and scaled from those bytes, s
 what hangs on the wall and what loads in a banner are one drawing and not two.
 
 The provenance sidecar is what makes a wrong picture explainable afterwards —
-which template, which seed, which weights, which reference photos, and the raw
-payload each source actually answered with, beside the address a viewer writes
-to when they believe the picture should not exist. It is the private half, and
-the prompt artefact beside the panel is its public counterpart: the words that
-were the prompt, and the few facts the picture is a picture of, with no path and
-no address in it. Nothing here serves the sidecar.
+which template, which seed, which weights, which reference photos, who invented
+the scene, and the raw payload each source actually answered with, beside the
+address a viewer writes to when they believe the picture should not exist. It is
+the private half, and the prompt artefact beside the panel is its public
+counterpart: the words that were the prompt, and the few facts the picture is a
+picture of, with no path and no address in it. Nothing here serves the sidecar.
 
 The freshness artefact is what makes a *stopped* pipeline visible: a panel that
 has not been redrawn for nine days looks exactly like one that was, and the only
@@ -36,7 +36,14 @@ from shutil import move
 
 from PIL import Image
 
-from forecats_pipeline.contracts import Caption, DayContext, Published, Scene, Staleness
+from forecats_pipeline.contracts import (
+    Caption,
+    DayContext,
+    Published,
+    Scene,
+    SceneOrigin,
+    Staleness,
+)
 from forecats_pipeline.overlay_stage import panel_occasion
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, Rendered
 
@@ -138,6 +145,7 @@ def publish_panel(
     payloads: dict[str, object],
     *,
     scene: Scene,
+    scene_origin: SceneOrigin,
     output_dir: Path,
     report_address: str,
     published_at: datetime | None = None,
@@ -182,6 +190,10 @@ def publish_panel(
             "template_hash": caption.template_hash,
             "style": caption.style,
             "caption": caption.text,
+            # Who invented the scene, and why the table answered instead of a
+            # model: the run prints the same fact, and the pod that prints it is
+            # deleted once the claimer has read the Job's verdict.
+            "scene": asdict(scene_origin),
             "report_address": report_address.strip(),
             "weights": list(rendered.weights),
             "reference_photos": [str(photo) for photo in rendered.reference_photos],

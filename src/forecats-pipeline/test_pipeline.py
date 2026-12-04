@@ -35,7 +35,7 @@ from day_context import (
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
 from forecats_pipeline.contracts import PipelineRefusal
 from forecats_pipeline.day_context_stage import PayloadLog, RecordingFetcher
-from forecats_pipeline.contracts import Published
+from forecats_pipeline.contracts import Published, Scene
 from forecats_pipeline.pipeline import (
     CALENDAR_FEEDS_ENV,
     FOR_DAY_ENV,
@@ -269,6 +269,65 @@ def test_the_sidecar_records_the_style_the_day_was_drawn_in(tmp_path: Path):
 
     assert record["style"] in styles
     assert record["style"] == styles[record["seed"] % len(styles)]
+
+
+# A scene a model invented, so the sidecar has a `model` to name as well as the
+# `table-fallback` a run with no generator gives.
+INVENTED = Scene(
+    activity="an ambush from behind the sofa",
+    foreground="two cats and a feather wand",
+    background="a sunlit living room",
+)
+
+
+class StubGenerator:
+    """An `ActivityGenerator` whose answer was written down before the test ran.
+
+    `None` is what a gateway that refused answers with, and holding the two apart
+    is the behaviour the tests below are about.
+    """
+
+    def __init__(self, answer: Scene | None) -> None:
+        self._answer = answer
+
+    def scene_for(self, context, household, *, upcoming: tuple[str, ...] = ()) -> Scene | None:
+        return self._answer
+
+
+def test_a_fallback_panel_records_why_the_table_answered(tmp_path: Path):
+    """The reason outlives the pod that printed it.
+
+    The render pod's stdout is deleted with the pod — the claimer takes the Job and
+    its pod as soon as it has read the verdict — so a week of panels that all came
+    off the table is read out of the sidecar or not at all.
+    """
+    run(tmp_path / "panels")
+
+    assert sidecar(tmp_path)["scene"] == {
+        "source": "table-fallback",
+        "why": "no model is configured",
+    }
+
+
+def test_a_model_that_answered_nothing_is_recorded_as_the_night_it_was(tmp_path: Path):
+    """An absent model and a model that failed are different faults to look for.
+
+    One label for both sends whoever reads it hunting a missing key instead of at a
+    gateway that was down, which is the whole cost of the missing distinction.
+    """
+    run(tmp_path / "panels", generator=StubGenerator(None))
+
+    record = sidecar(tmp_path)["scene"]
+
+    assert record["source"] == "table-fallback"
+    assert record["why"] == "the model call failed or timed out"
+
+
+def test_a_scene_a_model_invented_is_recorded_as_one(tmp_path: Path):
+    """The sidecar names the model only for the panel the model actually drew."""
+    run(tmp_path / "panels", generator=StubGenerator(INVENTED))
+
+    assert sidecar(tmp_path)["scene"] == {"source": "model", "why": None}
 
 
 def test_the_sidecar_names_a_private_feed_by_its_label_not_its_address(

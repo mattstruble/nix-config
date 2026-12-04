@@ -15,9 +15,10 @@ Two consequences of that, both deliberate:
     Job's `Complete` or `Failed` condition, and the run that retries is waiting on
     it by name.
   - These Jobs are not in the apply pass's file, so the prune pass does not own
-    them and does not delete them. They expire through
-    `ttlSecondsAfterFinished`, which is the only cleanup that can outlive a
-    chart edit.
+    them and does not delete them. The claimer deletes the one it created as soon
+    as it has the verdict (templates/nightly-run-configmap.yaml);
+    `ttlSecondsAfterFinished` is the cleanup for the run that never got that far,
+    and the only one that can outlive a chart edit.
 
 The pod is PodSecurity `restricted`: no hostPath (which is why the three input
 volumes are claims over the host directories rather than the directories),
@@ -142,9 +143,10 @@ data:
                 # The model the scene brief and the occasion research are asked
                 # of. The fleet runs a thinking variant of the same model; the
                 # owner wants the comparison, so the choice is a value and not a
-                # hardcoded name.
+                # hardcoded name. The same helper names it to the claim's wake, so
+                # the model this pod asks is the model that gets a card.
                 - name: FORECATS_RESEARCH_MODEL
-                  value: {{ required "nightly.researchModel: which gateway model writes the scene briefs and the occasion research" .Values.nightly.researchModel | quote }}
+                  value: {{ include "forecats.researchModel" . | quote }}
               envFrom:
                 # The calendar address and the place, by name. envFrom gives the pod
                 # no way to rename a key, which is why the Secret's keys are the

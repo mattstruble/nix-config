@@ -56,6 +56,11 @@ func renderHeadEnd(t *testing.T, overrides ...string) string {
 		// that needs a claimer render without one.
 		"--set", "headEnd.cardClaimer.namespace=forecats",
 		"--set", "headEnd.cardClaimer.serviceAccount=forecats-nightly",
+		// The name the spec ConfigMap is rendered under, and the name the head-end
+		// Deployment mounts it by. nix owns it because the nightly claimer's
+		// namespace is given a copy of that same object by name; this render only
+		// has to ask for a name, the way it asks for the two store paths.
+		"--set", "headEnd.specsConfigMap=swapk8s-specs",
 	}
 	for _, v := range values {
 		args = append(args, "-f", v)
