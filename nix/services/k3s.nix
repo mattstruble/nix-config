@@ -1064,8 +1064,8 @@ in
       # builds, unlike a `helm pull` runCommand the sandbox's network block
       # rejects), hash-pinned to the GitHub release .tgz.
       kpsChart = pkgs.fetchurl {
-        url = "https://github.com/prometheus-community/helm-charts/releases/download/kube-prometheus-stack-91.7.0/kube-prometheus-stack-91.7.0.tgz";
-        sha256 = "989701d6d289a8303b2357e9fcd40522f82932e36ae0d960ed9f9271e167a5bb"; # pragma: allowlist secret
+        url = "https://github.com/prometheus-community/helm-charts/releases/download/kube-prometheus-stack-91.9.0/kube-prometheus-stack-91.9.0.tgz";
+        sha256 = "75ee7cf15ee9492faf1babc0682237caf6ba706700370cd34b1ea261cee737fe"; # pragma: allowlist secret
       };
 
       # The helm release name kube-prometheus-stack is installed as. It is not
@@ -1078,12 +1078,12 @@ in
       kpsRelease = "kps";
 
       lokiChart = pkgs.fetchurl {
-        url = "https://github.com/grafana-community/helm-charts/releases/download/loki-18.13.5/loki-18.13.5.tgz";
-        sha256 = "b26289fadb0eab4335e14fc725df92dfa2cc1d8e94e06a76861cf58a7a1d051a"; # pragma: allowlist secret
+        url = "https://github.com/grafana-community/helm-charts/releases/download/loki-18.17.1/loki-18.17.1.tgz";
+        sha256 = "37f99274f671f3d602edb490caf0281130e1d14a89622ccbb61a6cf01af09b0b"; # pragma: allowlist secret
       };
       alloyChart = pkgs.fetchurl {
-        url = "https://github.com/grafana/helm-charts/releases/download/alloy-1.13.0/alloy-1.13.0.tgz";
-        sha256 = "bfdda6cb770c3526444897b9cb5a4fb33711c608d364d9e7857ec699a2fff4fb"; # pragma: allowlist secret
+        url = "https://github.com/grafana/helm-charts/releases/download/alloy-1.16.0/alloy-1.16.0.tgz";
+        sha256 = "efb95c875245af3c73a93b50331dfcece7cd573d5f788d934748a741c9c1747a"; # pragma: allowlist secret
       };
 
       # DCGM exporter: the chart is BUNDLED in the NVIDIA repo (not a remote
