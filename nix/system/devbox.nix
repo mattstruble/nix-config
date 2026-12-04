@@ -92,10 +92,15 @@
       };
 
       config = lib.mkMerge [
-        # Gated on the role, not on a slice: a host that takes only the rex
-        # slice keeps the fleet's nightly upgrade.
+        # The nightly is broken fleet-wide: nix-settings has autoUpgrade `git
+        # pull` /etc/nixos and reboot the host; a dev box is updated by
+        # deploy-rs. Priority 90, not mkDefault — mkDefault loses to the plain
+        # assignment nix-settings makes. 90 loses only to mkForce, so a host
+        # opts back in with `lib.mkForce true`; a plain assignment there does
+        # not win. Gated on the role, not a slice: the rex slice alone keeps
+        # the nightly.
         (lib.mkIf cfg.enable {
-          system.autoUpgrade.enable = lib.mkForce false;
+          system.autoUpgrade.enable = lib.mkOverride 90 false;
         })
 
         (lib.mkIf cfg.rex.enable {

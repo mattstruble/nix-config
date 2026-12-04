@@ -36,8 +36,8 @@
       networking.hostName = "mjolnir";
       system.stateVersion = "26.11";
 
-      # The rex slice alone — the tailscale config further down is mjolnir's own.
-      struble.devbox.rex.enable = true;
+      # The tailscale config further down is mjolnir's own; the devbox slices
+      # write the same firewall and tailscaled options.
       struble.devbox.tailscale.enable = false;
 
       # ponytail: 64 cores exhausts 96GB RAM during CUDA/Cython C++ compilation

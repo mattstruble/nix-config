@@ -48,9 +48,9 @@
       networking.hostName = "roque";
       system.stateVersion = "25.05";
 
-      # The rex slice alone: homelab pins this host's tailscaled to
-      # useRoutingFeatures = "both", which the slice's "client" collides with.
-      struble.devbox.rex.enable = true;
+      # Off even when the rex slice comes back to this host: homelab pins
+      # tailscaled to useRoutingFeatures = "both", which the slice's "client"
+      # collides with.
       struble.devbox.tailscale.enable = false;
 
       # ── k3s agent (the cluster's second node) ───────────────────────────
