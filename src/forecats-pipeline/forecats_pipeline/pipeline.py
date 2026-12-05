@@ -218,8 +218,9 @@ def run_nightly(
         return rendered
 
     # The overlay is opt-in: pass a font and the numbers are drawn by us and
-    # cannot be wrong, pass nothing and the model paints the gauge itself, in
-    # the style of the drawing. Owner chose the model, having seen both.
+    # cannot be wrong. Pass nothing and the picture carries no numbers at all —
+    # the caption no longer asks the model to paint a weather box, and where the
+    # forecast surfaces instead is a decision the owner has not taken.
     if overlay_font is not None and context.weather is not None:
         rendered.panel_path.write_bytes(
             overlay_forecast(
@@ -559,9 +560,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--draw-forecast-plate",
         action="store_true",
         help=(
-            "draw the forecast box with Pillow instead of asking the model to "
-            "paint one; the numbers then cannot be wrong, but they are not part "
-            "of the drawing either"
+            "draw the forecast box with Pillow; nothing else puts numbers in "
+            "the picture, and they are not part of the drawing either"
         ),
     )
     parser.add_argument("--renderer", choices=("fake", "sd-cli"), default="fake")

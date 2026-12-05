@@ -12,6 +12,7 @@ from forecats_pipeline.caption_stage import (
     _PLAYS,
     _BACKGROUNDS,
     _SKY_LIGHT,
+    COMPOSITION_BY_RENDITION,
     PANEL_STYLE,
     draft_caption as _draft_caption,
     table_scene,
@@ -31,9 +32,9 @@ MORNING = datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
 HOUSEHOLD_FILE = Path(__file__).parent / "household.yaml"
 
 
-def draft_caption(context, household, scene=None):
+def draft_caption(context, household, scene=None, **over):
     """A caption, with the deterministic scene the pipeline falls back to."""
-    return _draft_caption(context, household, scene or table_scene(context, household))
+    return _draft_caption(context, household, scene or table_scene(context, household), **over)
 
 
 def weather(**over) -> WeatherToday:
@@ -142,13 +143,28 @@ def test_a_pet_with_no_appearance_is_refused_at_construction():
         Pet("Nobody", "cat", "", Path("/refs/x.jpg"))
 
 
-def test_the_weather_gauge_is_asked_for_in_the_style_of_the_drawing():
-    """A pasted-on plate reads as a sticker; the gauge has to belong to the art."""
+def test_the_picture_carries_no_weather_box_and_no_numbers():
+    """The box is out of the generated image, and the rule about it went with it.
+
+    A model that can render `16°` can render `86°`, and a wrong temperature on a
+    wall nobody is watching is a wrong temperature forever. Leaving the rule that
+    kept the box off the edges would only invite the box back as a hallucination.
+    """
     text = draft_caption(context(), two_pets()).text
 
-    assert "bottom left corner" in text
-    assert "drawn in the style of the illustration rather than pasted on top" in text
-    assert "Hi 7.5" not in text  # the numbers are given bare, for the model to draw
+    assert "No text anywhere in the picture." in text
+    assert "weather box" not in text.lower()
+    assert "bottom left corner" not in text
+    assert "7.5" not in text and "1.5" not in text, "the numbers are nobody's to guess"
+
+
+def test_the_e_ink_heuristics_govern_every_surface():
+    """The line about dithering outlived the box: every surface shows this art now."""
+    for rendition in COMPOSITION_BY_RENDITION:
+        text = draft_caption(context(), two_pets(), rendition=rendition).text
+
+        assert "colour e-ink screen" in text
+        assert "avoid very fine detail" in text
 
 
 def test_no_day_prompts_for_bare_ground():
@@ -437,6 +453,53 @@ def test_a_table_scene_gets_the_square_it_always_had():
     caption = draft_caption(context(), two_pets(), table_scene(context(), two_pets()))
 
     assert "Compose the picture as: a square, eye-level view" in caption.text
+
+
+def test_each_rendition_is_composed_for_the_shape_it_is_drawn_at():
+    """The panel is the e-ink display's 5:3; the banner is a 3:1 dashboard strip.
+
+    The clauses are read out of the table rather than quoted here: a copy in this
+    file could agree with itself and still not be what the caption carries.
+    """
+    panel = draft_caption(context(), two_pets(), rendition="panel")
+    banner = draft_caption(context(), two_pets(), rendition="banner")
+
+    assert COMPOSITION_BY_RENDITION["panel"] in panel.text
+    assert COMPOSITION_BY_RENDITION["banner"] in banner.text
+    assert "Compose for a square crop" not in panel.text
+
+
+def test_the_two_renditions_differ_in_their_frame_and_nowhere_else():
+    """One scene brief, two frames.
+
+    A second difference would mean the banner illustrates a different day from the
+    panel hung beside it, which is the difference the owner did not accept.
+    """
+    def without_frame(text):
+        clauses = set(COMPOSITION_BY_RENDITION.values())
+        return [line for line in text.splitlines() if line.removeprefix("- ") not in clauses]
+
+    panel = draft_caption(context(), two_pets(), rendition="panel").text
+    banner = draft_caption(context(), two_pets(), rendition="banner").text
+
+    assert without_frame(panel) == without_frame(banner)
+    assert panel != banner
+
+
+def test_every_composition_clause_names_the_shape_it_draws_to():
+    """The ratio is the one thing two renditions cannot share.
+
+    A clause that lost its numbers draws the banner at the panel's shape and says
+    nothing about having done so.
+    """
+    for rendition, clause in COMPOSITION_BY_RENDITION.items():
+        assert re.search(r"\b\d+:\d+\b", clause), f"{rendition} names no shape"
+
+
+def test_a_surface_this_stage_has_no_frame_for_is_refused():
+    """A misspelt rendition must not quietly draw the panel's picture at banner dims."""
+    with pytest.raises(ValueError, match="no composition clause"):
+        draft_caption(context(), two_pets(), rendition="postcard")
 
 
 def test_the_weather_is_told_where_it_happens():
