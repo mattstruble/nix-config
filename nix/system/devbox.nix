@@ -106,7 +106,22 @@
           # model drives that session, so root on this host must need the
           # interactive password the agent has none of. The fleet's passwordless
           # rule stays for every other host.
-          security.sudo.extraRules = lib.mkForce [ ];
+          # deploy-rs activates a generation by running
+          # `sudo -u root <store-path>/activate-rs activate|wait` as the ssh
+          # user, so that one call is passwordless. Store paths are root-owned
+          # and immutable and mestruble is not a trusted user here, so nothing
+          # mestruble can create matches the rule.
+          security.sudo.extraRules = lib.mkForce [
+            {
+              users = [ "mestruble" ];
+              commands = [
+                {
+                  command = "/nix/store/*/activate-rs";
+                  options = [ "NOPASSWD" ];
+                }
+              ];
+            }
+          ];
         })
 
         (lib.mkIf cfg.rex.enable {
