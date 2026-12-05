@@ -4,12 +4,8 @@
 
   # Files prefixed with _ are excluded from import-tree auto-discovery
   flake.modules.nixos.roque =
-    { pkgs, config, lib, ... }:
+    { pkgs, config, ... }:
     let
-      deploySshUsers = lib.unique (
-        map (node: node.profiles.system.sshUser) (lib.attrValues inputs.self.deploy.nodes)
-      );
-
       # mjolnir's LAN address (UniFi reservation, also this host's k3s join
       # URL): one name for the fact the firewall rule and the agent config
       # both consume. roque's own address is DHCP-assigned — 10.0.0.6 today,
@@ -36,14 +32,6 @@
       boot.loader.systemd-boot.enable = true;
       boot.loader.efi.canTouchEfiVariables = true;
       boot.binfmt.emulatedSystems = [ "aarch64-linux" ];
-
-      # nix refuses to build a derivation for an untrusted user over a daemon
-      # connection ("you are not trusted to build this derivation"), and both
-      # the fleet's prebuilds (scripts/prebuild-closure.sh) and deploy-rs's own
-      # remoteBuild ask this host's daemon to build as the ssh user of whichever
-      # host is being deployed, not only this host's own. mkBefore keeps
-      # nixpkgs' default `root` in the list.
-      nix.settings.trusted-users = lib.mkBefore deploySshUsers;
 
       networking.hostName = "roque";
       system.stateVersion = "25.05";

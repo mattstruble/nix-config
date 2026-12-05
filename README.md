@@ -46,12 +46,9 @@ to reconcile whatever you applied by hand.
 renders it at build time and the ai-chart-apply oneshot applies it after k3s is
 up, so one deploy covers host config + cluster.
 
-A node realises its own closure except the Pis: `flake.deployBuilders` in
-`nix/tools/deploy.nix` names roque for every aarch64 system — roque already
-emulates aarch64-linux through binfmt to build the SD images — and
-`scripts/prebuild-closure.sh` pushes the closure from roque to the node before
-deploy-rs runs, so a Pi 4 never compiles its own system. The map is derived
-from each host's system, so a new host adds no entry.
+A node realises its own closure: deploy-rs runs with `remoteBuild = true`, so
+the first deploy to a Pi compiles that Pi's whole system on the Pi itself and
+takes on the order of hours.
 
 ## Runbook: add a new NixOS host
 

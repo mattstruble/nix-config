@@ -10,7 +10,6 @@ update:
   nix flake update
 
 deploy $host:
-	./scripts/prebuild-closure.sh {{host}}
 	nix run .#deploy-rs -- .#{{host}}
 
 check-clean:
