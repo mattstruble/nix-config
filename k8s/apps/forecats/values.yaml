@@ -89,14 +89,21 @@ nightly:
   run:
     # The wall-clock bound on one run: every attempt plus every gap between them.
     # The claimer refuses to start an attempt it cannot finish inside what is
-    # left, so this is also "how late can today's panel be drawn" — 05:00 at the
+    # left, so this is also "how late can today's panel be drawn" — 05:40 at the
     # latest, with 03:00 as the normal answer.
     #
     # It must hold two attempts and a gap (asserted in templates/_helpers.tpl,
     # where an attempt is added up from the card wait, the pod-claim window and
     # the render's deadline), and ForecatsPanelNotDrawn's threshold must clear a
     # whole day plus this (asserted in templates/nightly-alerts.yaml).
-    deadlineSeconds: 7200
+    #
+    # That addition prices an attempt at 4260 s today — the card wait, the
+    # pod-claim window nix supplies, the render pod's deadline — so two attempts
+    # and the gap are 8820. The 780 above that is what buys the retry: the loop
+    # refuses to start an attempt it cannot finish inside what is left, so a
+    # deadline that clears the sum by minutes leaves a night whose first attempt
+    # ran its full budget with no second attempt — a nightly with no retry.
+    deadlineSeconds: 9600
     # What the run waits after an attempt that got no card or drew nothing, before
     # claiming again. Every attempt runs the claimer, and the claimer spends one
     # eviction of its own when it finds no free card, so this gap is also how long
@@ -150,15 +157,24 @@ nightly:
     # into it: a second render on a card nothing has claimed since, and possibly one
     # a model has taken back.
     backoffLimit: 0
-    # The nightly draws the day twice and prices each drawing itself:
-    # RENDER_TIMEOUT_SECONDS in render_stage.py is 1120 s a rendition, so 2240 s
-    # is the night's render budget and this is the bound above it. Below the sum
-    # the pod dies before the pipeline can say why, and a rendition's own timeout
-    # is the mechanism that leaves a refused day redrawable with its cause named.
-    # Nor may this grow freely: templates/_helpers.tpl prices one attempt with it
-    # and `run.deadlineSeconds` has to hold two attempts and the gap, so the slack
-    # over the sum is the gather stages' HTTP, not room for a third drawing.
-    activeDeadlineSeconds: 2400
+    # This pod runs the whole chain — gather, the panel, the banner, the publish —
+    # and this is the bound over all of it, not over the drawing alone. The two
+    # drawings price themselves: RENDER_TIMEOUT_SECONDS in render_stage.py is
+    # 1120 s a rendition. In front of them the gather stages budget 300 s for each
+    # of their two model calls, because the 03:00 model is asleep and a wake is a
+    # card claim plus a cold MTP load (~150 s measured); with the rest of the
+    # gather's HTTP the stages before the first rendition worst-case ~645 s. Two
+    # renditions and that gather are 2885 s; the 415 above them is the publish
+    # step's dither of the device file and the pod's own start, which this bound
+    # counts: it runs from the pod's startTime, not from the pipeline's.
+    #
+    # Below the sum the pod is killed partway into a rendition instead of that
+    # rendition returning a PipelineRefusal that names its cause: the card is
+    # taken, the model evicted, ~20 min of GPU work discarded, and the claimer's
+    # log says nothing about why. Nor may this grow freely: templates/_helpers.tpl
+    # prices one attempt with it and `run.deadlineSeconds` has to hold two attempts
+    # and the gap.
+    activeDeadlineSeconds: 3300
     ttlSecondsAfterFinished: 86400
     # The prefix Kubernetes puts the Job's own suffix behind. It is a value and
     # not a literal because the failure alert selects Jobs on it: a render that

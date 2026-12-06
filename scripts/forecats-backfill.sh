@@ -54,11 +54,19 @@ json.dump(job, open(path, "w"))
 PYEOF
   K apply -f "$tmp" >/dev/null
   rm -f "$tmp"
-  # Wait for the whole chain: claim -> render -> publish. The job's own
-  # backoffLimit bounds a day that keeps failing; the alerting reads the same
-  # failure the operator would.
-  K wait --for=condition=complete "job/$name" -n forecats --timeout=40m >/dev/null 2>&1 \
-    || { echo "   FAILED or timed out; stopping the batch" >&2; exit 1; }
+  # Wait for the whole chain: claim -> render -> publish. The bound is the Job's
+  # own activeDeadlineSeconds, read off the object just created; the chart derives
+  # it from the run deadline, which is priced from the card wait, the pod-claim
+  # window and the render pod's deadline. A minute count written here is a second
+  # answer to "how long may a day take", and the day that takes longest is the one
+  # a backfill exists for — it would abort mid-render.
+  bound=$(K get job -n forecats "$name" -o jsonpath='{.spec.activeDeadlineSeconds}')
+  [ -n "$bound" ] || { echo "   the Job carries no activeDeadlineSeconds; cannot bound the wait" >&2; exit 1; }
+  # Slack: the pod's termination grace plus the controller's recording of the
+  # condition this wait watches. No step of the chain may outlast the bound.
+  timeout=$(( bound + 180 ))
+  K wait --for=condition=complete "job/$name" -n forecats --timeout="${timeout}s" >/dev/null 2>&1 \
+    || { echo "   FAILED or timed out (bound: ${timeout}s); stopping the batch" >&2; exit 1; }
   echo "   published"
 done
 echo "== gallery manifest:"
