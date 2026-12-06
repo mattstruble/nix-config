@@ -343,10 +343,14 @@ data:
       return node;
     }
 
-    function figure(name, label, className) {
+    function figure(name, label, className, annotation) {
       const node = document.createElement('figure');
       node.append(image(name, label, className));
-      node.append(element('figcaption', null, label));
+      const caption = element('figcaption', null, label);
+      // A span of its own, in the colour the page reserves for a picture that is
+      // wrong rather than for one that is missing.
+      if (annotation) caption.append(element('span', 'stale', annotation));
+      node.append(caption);
       return node;
     }
 
@@ -356,7 +360,27 @@ data:
       return node;
     }
 
-    function renderPanel(entry) {
+    // Which of a day's published files stand in for a drawing rather than being one.
+    // A placeholder rendition is published on purpose and the day is never redrawn to
+    // finish it, so the only place it can be seen is beside the picture; a flat band
+    // with no sentence under it is a flat colour in the header for good.
+    //
+    // The records that say so — the freshness artefact for the newest panel, a day's
+    // own prompt artefact for any other — each name a rendition by the file it is
+    // published under, which is the name the gallery carries, so the page joins on
+    // that and holds no rendition vocabulary of its own. The first record that names
+    // the day's renditions at all is the one that speaks.
+    function placeholdersOf(...records) {
+      for (const record of records) {
+        if (!record || !record.renditions) continue;
+        return new Set(Object.values(record.renditions)
+          .filter((rendition) => rendition && rendition.placeholder && rendition.file)
+          .map((rendition) => rendition.file));
+      }
+      return new Set();
+    }
+
+    function renderPanel(entry, placeholders = new Set()) {
       const panel = document.getElementById('panel');
       const variants = entry.variants || {};
       const others = document.getElementById('variants');
@@ -367,8 +391,13 @@ data:
         .filter((key) => !pictureVariants.includes(key) && !deviceVariants.includes(key));
       for (const name of pictureVariants.concat(deviceVariants, unclassified)) {
         const file = variants[name];
+        // Nothing in `deviceVariants` can be standing in for a drawing: a device file
+        // is dithered from the panel, and a placeholder panel is never published.
+        const annotation = file && placeholders.has(file)
+          ? ' — a flat band stands in for this rendition: the day is half a picture, and no later run redraws it'
+          : null;
         if (name === panelVariant) {
-          if (file) panel.append(figure(file, entry.day + ' — the panel', 'panel'));
+          if (file) panel.append(figure(file, entry.day + ' — the panel', 'panel', annotation));
           else note(panel, 'the gallery names this day and it holds no ' + name + ' panel');
           continue;
         }
@@ -379,7 +408,7 @@ data:
         } else if (!pictureVariants.includes(name)) {
           others.append(fileLink(file, entry.day + ' — ' + name + ' (a variant the published list does not classify)'));
         } else {
-          others.append(figure(file, entry.day + ' — ' + name, name));
+          others.append(figure(file, entry.day + ' — ' + name, name, annotation));
         }
       }
     }
@@ -445,7 +474,6 @@ data:
 
     async function show(entry, days, freshness) {
       document.getElementById('day').textContent = isDayPage ? day : entry.day;
-      renderPanel(entry);
       if (isDayPage) {
         // The day's own instant is in its prompt artefact; the freshness artefact
         // is only ever about the newest panel, and using it here would date an old
@@ -461,23 +489,29 @@ data:
             : !prompt.record
               ? 'the gallery names ' + entry.prompt + ' and it is not something this page can read'
               : null;
+        // The figures are drawn after that artefact is read, because it is the record
+        // that can say whether one of them is a flat band standing in for a drawing.
+        renderPanel(entry, placeholdersOf(prompt.record));
         renderPrompt(prompt.record, missing);
         showAge(prompt.record ? prompt.record.rendered_at : null, false);
       } else {
-        renderGallery(days);
         // The prompt belongs on the homepage too: the picture the wall shows is
         // the one the viewer is looking at, and the day page for it is one click
         // away but should not be the only place its making is visible.
-        if (entry.prompt) {
-          const prompt = await read(entry.prompt);
-          renderPrompt(prompt.record, !prompt.answered
+        const prompt = entry.prompt ? await read(entry.prompt) : { answered: false, record: null };
+        const missing = !entry.prompt
+          ? 'the newest panel was published without a prompt artefact, so nothing here says what made it'
+          : !prompt.answered
             ? 'the gallery names ' + entry.prompt + ' and it did not answer'
             : !prompt.record
               ? 'the gallery names ' + entry.prompt + ' and it is not something this page can read'
-              : null);
-        } else {
-          renderPrompt(null, 'the newest panel was published without a prompt artefact, so nothing here says what made it');
-        }
+              : null;
+        // The freshness artefact is the newest panel's own record and so the one that
+        // names today's renditions; the prompt artefact says the same fact about the
+        // same day and stands in when the freshness artefact is missing or unreadable.
+        renderPanel(entry, placeholdersOf(freshness, prompt.record));
+        renderGallery(days);
+        renderPrompt(prompt.record, missing);
         showAge(freshness ? freshness.rendered_at : null, true);
       }
     }

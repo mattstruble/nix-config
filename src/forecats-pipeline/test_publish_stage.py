@@ -158,6 +158,20 @@ def drawn(
     }
 
 
+def refused_banner(directory: Path) -> dict:
+    """The night's two drawings, the banner among them a flat band."""
+    renditions = drawn(directory)
+    renditions[BANNER.name] = draw_placeholder(
+        BANNER,
+        caption(BANNER_PROMPT),
+        seed=20260308,
+        destination=directory / f"render-{DAY.isoformat()}-{BANNER.name}.png",
+        renderer="sd-cli",
+        reason="sd-cli: sd-cli exited 139: CUDA out of memory",
+    )
+    return renditions
+
+
 def truncated_png(width: int, height: int) -> bytes:
     """A valid PNG cut off inside its IDAT: the header decodes, the pixels do not.
 
@@ -200,6 +214,10 @@ def provenance(tmp_path: Path, day: date = DAY) -> dict:
 
 def prompt(tmp_path: Path, day: date = DAY) -> dict:
     return json.loads((tmp_path / prompt_name(day)).read_text(encoding="utf-8"))
+
+
+def freshness(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8"))
 
 
 def prompt_text(tmp_path: Path, day: date = DAY) -> str:
@@ -554,9 +572,35 @@ def test_a_viewer_can_date_the_panel_that_is_hanging_up(tmp_path: Path):
 def test_the_freshness_artefact_names_the_panel_it_is_about(tmp_path: Path):
     publish(tmp_path, published_at=MORNING)
 
-    record = json.loads((tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8"))
+    record = freshness(tmp_path)
     assert record["panel"] == panel_name(DAY)
     assert record["rendered_at"] == MORNING.isoformat()
+
+
+def test_the_freshness_record_tells_a_half_day_from_a_whole_one(tmp_path: Path):
+    """A banner that refused is a fact the staleness surface can read.
+
+    The run exits 0, the panel is drawn, the CronJob succeeds and the timestamp is
+    fresh, so nothing else about the day says a rendition was never drawn — and no
+    later run finishes it, because a second run finds the panel and skips. The record
+    names the fact and not the reason: a reason quotes the paths a render could not
+    open, and this file is served beside the picture.
+    """
+    whole = tmp_path / "whole"
+    half = tmp_path / "half"
+
+    publish(whole, published_at=MORNING)
+    publish(half, renditions=refused_banner(half), published_at=MORNING)
+
+    assert freshness(whole)["renditions"] == {
+        PANEL.name: {"file": panel_name(DAY), "placeholder": False},
+        BANNER.name: {"file": banner_name(DAY), "placeholder": False},
+    }
+    assert freshness(half)["renditions"] == {
+        PANEL.name: {"file": panel_name(DAY), "placeholder": False},
+        BANNER.name: {"file": banner_name(DAY), "placeholder": True},
+    }
+    assert "CUDA" not in (half / FRESHNESS_NAME).read_text(encoding="utf-8")
 
 
 def test_a_panel_already_on_disk_is_found_by_its_date(tmp_path: Path):
@@ -891,17 +935,7 @@ def test_a_placeholder_rendition_is_published_beside_the_one_that_arrived(tmp_pa
     placeholder nobody can identify afterwards is a picture of nothing hanging on
     the wall with a sidecar that claims it was drawn.
     """
-    renditions = drawn(tmp_path)
-    renditions[BANNER.name] = draw_placeholder(
-        BANNER,
-        caption(BANNER_PROMPT),
-        seed=20260308,
-        destination=tmp_path / f"render-{DAY.isoformat()}-{BANNER.name}.png",
-        renderer="sd-cli",
-        reason="sd-cli: sd-cli exited 139: CUDA out of memory",
-    )
-
-    publish(tmp_path, renditions=renditions)
+    publish(tmp_path, renditions=refused_banner(tmp_path))
 
     assert image_size(tmp_path / banner_name(DAY)) == (BANNER.width_px, BANNER.height_px)
     assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX

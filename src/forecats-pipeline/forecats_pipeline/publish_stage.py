@@ -31,7 +31,10 @@ The freshness artefact is what makes a *stopped* pipeline visible: a panel that
 has not been redrawn for nine days looks exactly like one that was, and the only
 difference a viewer can see is the timestamp beside it. So the timestamp is
 published as a separate, always-current file rather than being something a reader
-has to trust the PNG about.
+has to trust the PNG about. It names each of the day's renditions and whether that
+rendition is a drawing, because a flat banner beside a drawn panel is the same
+always-current file claiming a healthy night, and it is the one surface a night
+like that is read from.
 
 The gallery is what makes the volume a history rather than a wall: one file
 naming every day the household holds a panel for and the renditions of it that
@@ -312,6 +315,18 @@ def publish_panel(
             "renderer": panel.renderer,
             "template_hash": caption.template_hash,
             "age_hours_at_write": staleness.age_hours,
+            # A placeholder rendition is published on purpose and the day is never
+            # redrawn to finish it, so without these entries the file the staleness
+            # surface reads cannot tell a half picture from a whole one. Keyed as the
+            # prompt artefact keys its renditions and naming each published file, which
+            # is what a page joins the two records on.
+            "renditions": {
+                name: {
+                    "file": rendition_file(context.for_day, source.rendition),
+                    "placeholder": source.placeholder_reason is not None,
+                }
+                for name, source in publishable.items()
+            },
         },
     )
     # Moved, not copied: the scratch name a render drew under is a renderer
@@ -477,6 +492,10 @@ def read_freshness(output_dir: Path, *, now: datetime) -> Staleness:
     A viewer calls this instead of trusting the picture. `rendered_at` is the
     fact; the age is derived from it at read time, so the artefact stays true
     however long it sits there.
+
+    The age and nothing else: which of the day's renditions stand in for a drawing
+    is in the same record and is not a staleness fact, so a reader that needs that
+    reads the file and not this value.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware to compare against a render")

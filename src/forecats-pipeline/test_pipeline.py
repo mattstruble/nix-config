@@ -319,6 +319,12 @@ def test_a_banner_that_refused_is_a_placeholder_beside_the_panel_that_arrived(
         "full",
         "thumb",
     ]
+    # The night is a half day in the one artefact the staleness surface reads: the
+    # run exited 0, the CronJob succeeded and the timestamp is fresh, so nothing
+    # else published from this run says a rendition was never drawn.
+    freshness = json.loads((tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8"))
+    assert freshness["renditions"][BANNER.name]["placeholder"] is True
+    assert freshness["renditions"][PANEL.name]["placeholder"] is False
 
 
 def test_a_panel_that_refused_refuses_the_day_so_a_later_run_draws_it(tmp_path: Path):

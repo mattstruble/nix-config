@@ -137,6 +137,11 @@ repository deletes a published file, so the sequence below is the only way back 
 day. It is also how a flat panel an older nightly left on the volume is taken back:
 nothing publishes one any more, and nothing will redraw it.
 
+A banner that refused, on the other hand, is accepted and published: the run exits 0,
+the day is never redrawn, and the state is visible only where it is published —
+`freshness.json` names which of the day's renditions are drawings and the page says
+so beside the flat one.
+
 1. Delete the day's published files, on the host the panels volume is over.
 
    ```sh
