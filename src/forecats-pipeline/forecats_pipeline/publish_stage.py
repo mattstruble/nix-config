@@ -31,9 +31,10 @@ The freshness artefact is what makes a *stopped* pipeline visible: a panel that
 has not been redrawn for nine days looks exactly like one that was, and the only
 difference a viewer can see is the timestamp beside it. So the timestamp is
 published as a separate, always-current file rather than being something a reader
-has to trust the PNG about. It names each of the day's renditions and whether that
-rendition is a drawing, because a flat banner beside a drawn panel is the same
-always-current file claiming a healthy night, and it is the one surface a night
+has to trust the PNG about. It names each of the day's renditions and says whether
+that rendition is a drawing or a stand-in, and whether its bytes were refused and
+nothing published for it at all, because a flat banner beside a drawn panel is the
+same always-current file claiming a healthy night, and it is the one surface a night
 like that is read from.
 
 The gallery is what makes the volume a history rather than a wall: one file
@@ -239,7 +240,8 @@ def publish_panel(
     drawing, and the day publishes with it rather than without the rendition that
     refused. The panel is never one of those placeholders: see `_panel_of`. A
     rendition whose own bytes cannot be read is published as neither a drawing nor a
-    placeholder: see `_publishable_renditions`.
+    placeholder, and is named as dropped in the freshness artefact: see
+    `_publishable_renditions`.
     """
     _named_not_addressed(payloads)
     if not report_address.strip():
@@ -253,7 +255,11 @@ def publish_panel(
             "nothing is published beside the panel until it is set"
         )
     panel = _panel_of(rendered)
-    publishable = _publishable_renditions(rendered)
+    publishable, dropped = _publishable_renditions(rendered)
+    # Read out before the first write: `rendition_file` refuses a rendition the
+    # artefacts file does not name, and a refusal raised here is one that leaves the
+    # sidecar, the tile and the dither unwritten rather than half a day behind.
+    rendition_states = _rendition_states(context.for_day, publishable, dropped)
     rendered_at = published_at or datetime.now(UTC)
     if rendered_at.tzinfo is None or rendered_at.utcoffset() is None:
         raise ValueError("published_at must be timezone-aware; it is what staleness is measured from")
@@ -315,18 +321,9 @@ def publish_panel(
             "renderer": panel.renderer,
             "template_hash": caption.template_hash,
             "age_hours_at_write": staleness.age_hours,
-            # A placeholder rendition is published on purpose and the day is never
-            # redrawn to finish it, so without these entries the file the staleness
-            # surface reads cannot tell a half picture from a whole one. Keyed as the
-            # prompt artefact keys its renditions and naming each published file, which
-            # is what a page joins the two records on.
-            "renditions": {
-                name: {
-                    "file": rendition_file(context.for_day, source.rendition),
-                    "placeholder": source.placeholder_reason is not None,
-                }
-                for name, source in publishable.items()
-            },
+            # Every rendition this run was asked to publish, a placeholder standing in
+            # for a drawing and a dropped one among them: see `_rendition_states`.
+            "renditions": rendition_states,
         },
     )
     # Moved, not copied: the scratch name a render drew under is a renderer
@@ -385,8 +382,10 @@ def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:
     return panel
 
 
-def _publishable_renditions(rendered: Mapping[str, Rendered]) -> dict[str, Rendered]:
-    """The renditions whose bytes are the picture they would be published as.
+def _publishable_renditions(
+    rendered: Mapping[str, Rendered],
+) -> tuple[dict[str, Rendered], dict[str, Rendered]]:
+    """The renditions whose bytes are the picture they would be published as, and the refused ones.
 
     A rendition whose bytes are refused stays under its scratch name and the day
     publishes without it: `gallery.json` is rebuilt from the files on the volume, so
@@ -396,10 +395,19 @@ def _publishable_renditions(rendered: Mapping[str, Rendered]) -> dict[str, Rende
     against a drawing that did arrive and would otherwise be thrown away with the
     rendition that did not.
 
+    The refused half is returned as well as printed, because the print is not a
+    record: a nightly's whole log is its stdout and the pod holding it is collected a
+    day later. The sidecar and the prompt artefact name only the renditions that were
+    written and the gallery lists only files that exist, so `freshness.json` — the
+    always-current file the staleness machinery already reads — is where a refused
+    rendition stays visible, and where "the banner was refused" is not the same
+    published state as "this household never had a banner".
+
     The panel is refused whole instead, as a placeholder panel already is: its name
     is the day, so wrong bytes under it are that day for good.
     """
     publishable: dict[str, Rendered] = {}
+    dropped: dict[str, Rendered] = {}
     for name, source in rendered.items():
         refusal = _bytes_refusal(source)
         if refusal is None:
@@ -407,11 +415,38 @@ def _publishable_renditions(rendered: Mapping[str, Rendered]) -> dict[str, Rende
         elif name == PANEL.name:
             raise ValueError(refusal)
         else:
-            # The refusal is printed because nothing published says it: the sidecar
-            # records the renditions that were written, and a dropped one leaves no
-            # entry to read. A nightly's whole log is its stdout.
+            # The print is for whoever is watching the pod re-run the day; the entry in
+            # `dropped` is what outlives the pod. The refusal text itself stays out of
+            # every published record: it quotes the scratch path.
+            dropped[name] = source
             print(f"publish: {name} is not published ({refusal})")
-    return publishable
+    return publishable, dropped
+
+
+def _rendition_states(
+    day: date,
+    publishable: Mapping[str, Rendered],
+    dropped: Mapping[str, Rendered],
+) -> dict[str, dict[str, object]]:
+    """What `freshness.json` says about every rendition this run was asked to publish.
+
+    Keyed as the prompt artefact keys its renditions and naming for each the file it
+    is published under, which is what a page joins the two records on — a dropped
+    rendition included, whose file the volume does not hold and whose name is the only
+    thing saying which rendition was refused.
+
+    No entry carries a reason: a refusal quotes the scratch path the render left the
+    bytes at, and this file is served beside the picture.
+    """
+    states: dict[str, dict[str, object]] = {}
+    for was_dropped, group in ((False, publishable), (True, dropped)):
+        for name, source in group.items():
+            states[name] = {
+                "file": rendition_file(day, source.rendition),
+                "placeholder": source.placeholder_reason is not None,
+                "dropped": was_dropped,
+            }
+    return states
 
 
 def _bytes_refusal(source: Rendered) -> str | None:
@@ -494,8 +529,8 @@ def read_freshness(output_dir: Path, *, now: datetime) -> Staleness:
     however long it sits there.
 
     The age and nothing else: which of the day's renditions stand in for a drawing
-    is in the same record and is not a staleness fact, so a reader that needs that
-    reads the file and not this value.
+    and which were refused outright is in the same record and is not a staleness
+    fact, so a reader that needs that reads the file and not this value.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware to compare against a render")

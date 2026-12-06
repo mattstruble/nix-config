@@ -593,14 +593,48 @@ def test_the_freshness_record_tells_a_half_day_from_a_whole_one(tmp_path: Path):
     publish(half, renditions=refused_banner(half), published_at=MORNING)
 
     assert freshness(whole)["renditions"] == {
-        PANEL.name: {"file": panel_name(DAY), "placeholder": False},
-        BANNER.name: {"file": banner_name(DAY), "placeholder": False},
+        PANEL.name: {"file": panel_name(DAY), "placeholder": False, "dropped": False},
+        BANNER.name: {"file": banner_name(DAY), "placeholder": False, "dropped": False},
     }
     assert freshness(half)["renditions"] == {
-        PANEL.name: {"file": panel_name(DAY), "placeholder": False},
-        BANNER.name: {"file": banner_name(DAY), "placeholder": True},
+        PANEL.name: {"file": panel_name(DAY), "placeholder": False, "dropped": False},
+        BANNER.name: {"file": banner_name(DAY), "placeholder": True, "dropped": False},
     }
     assert "CUDA" not in (half / FRESHNESS_NAME).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "bad_bytes",
+    [truncated_png(*BANNER_PX), gradient_png(BANNER_PX[1], BANNER_PX[0])],
+    ids=["the pixels never arrived", "a shape the render was not asked for"],
+)
+def test_a_banner_whose_bytes_were_refused_is_named_dropped(tmp_path: Path, bad_bytes: bytes):
+    """A rendition refused for its bytes and a rendition never asked for are not one state.
+
+    The drop is the failure the run does not exit on: the panel is published, the run
+    exits 0, every later run for the date finds the panel and skips, and the sidecar,
+    the prompt artefact and the gallery each name only what was written. The nightly's
+    stdout is the only other place the drop is said, and the pod holding it is
+    collected a day later — so the drop is recorded in the always-current file the
+    staleness machinery already reads, whatever the bytes were refused for.
+
+    It is recorded as a state and not as a reason: a refusal quotes the scratch path
+    the render left the bad bytes at, and this file is served beside the picture.
+    """
+    renditions = drawn(tmp_path)
+    scratch = renditions[BANNER.name].image_path
+    scratch.write_bytes(bad_bytes)
+
+    publish(tmp_path, renditions=renditions, published_at=MORNING)
+
+    assert freshness(tmp_path)["renditions"] == {
+        PANEL.name: {"file": panel_name(DAY), "placeholder": False, "dropped": False},
+        BANNER.name: {"file": banner_name(DAY), "placeholder": False, "dropped": True},
+    }
+    assert not (tmp_path / banner_name(DAY)).exists()
+
+    record = (tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8")
+    assert scratch.name not in record
 
 
 def test_a_panel_already_on_disk_is_found_by_its_date(tmp_path: Path):
