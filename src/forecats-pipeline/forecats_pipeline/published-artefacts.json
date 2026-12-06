@@ -4,7 +4,8 @@
   "variants": {
     "full": "panel-{date}.png",
     "banner": "panel-{date}-banner.png",
-    "thumb": "panel-{date}-thumb.png"
+    "thumb": "panel-{date}-thumb.png",
+    "eink": "panel-{date}-eink.png"
   },
   "prompt": "panel-{date}.prompt.json",
   "private": [

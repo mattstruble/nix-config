@@ -146,12 +146,15 @@ domain reserved for documentation, because the real address is personal data and
 this repository is public; the owner sets it in config that is not pushed here.
 
 **On notice, the owner takes that day's panel off the wall before anything else:
-delete `panel-<date>.png`, `panel-<date>-banner.png`, `panel-<date>-thumb.png` and
-`panel-<date>.provenance.json` from the panels volume, then answer the person who
-reported it and say that it is down.** The banner is the same scene drawn again for
-a wider surface and the thumbnail is the panel smaller, so they come down with it;
-`gallery.json` is rewritten by the next nightly and names only the days whose full
-panel is still on the volume.
+delete `panel-<date>.png`, `panel-<date>-banner.png`, `panel-<date>-thumb.png`,
+`panel-<date>-eink.png` and `panel-<date>.provenance.json` from the panels volume,
+then answer the person who reported it and say that it is down.** The banner is the
+same scene drawn again for a wider surface, the thumbnail is the panel smaller and
+the device file is the panel dithered for the e-ink hardware, so they come down
+with it; `gallery.json` is rewritten by the next nightly and names only the days
+whose full panel is still on the volume. Deleting the device file stops the next
+refresh and not the one already on the glass: e-ink holds a picture with no power,
+so the owner takes the display off the wall or pushes a blank over it.
 
 What prompt action cannot mean is deleting the file and expecting the picture to
 stay gone. The seed is the date and the caption is built from the household file,

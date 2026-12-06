@@ -18,6 +18,7 @@ import pytest
 from conftest import (
     DAY,
     DAY_ICS,
+    EINK_ROOT,
     FEED_URL,
     MORNING,
     REPORT_INBOX,
@@ -67,10 +68,12 @@ from forecats_pipeline.render_stage import (
 )
 from PIL import Image
 
-# The two source trees, as the interpreter running the suite found them: the
-# subprocess tests below start the entry point the way the package's wrapper does.
+# The three source trees, as the interpreter running the suite found them: the
+# subprocess tests below start the entry point the way the package's wrapper does,
+# and the package imports the Spectra6 pass by name.
 SOURCE_ROOTS = os.pathsep.join(
-    str(Path(module.__file__).parent.parent) for module in (day_context, forecats_pipeline)
+    [str(Path(module.__file__).parent.parent) for module in (day_context, forecats_pipeline)]
+    + [EINK_ROOT]
 )
 
 # A stand-in for the diffusion CLI: it records what it was asked for and writes
@@ -303,7 +306,12 @@ def test_a_rendition_that_refused_is_a_placeholder_beside_the_one_that_arrived(
     records = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))["renditions"]
     assert records[refused]["placeholder"] == f"{refused}: the card went away"
     assert records[other]["placeholder"] is None
-    assert sorted(read_gallery(tmp_path)["days"][0]["variants"]) == ["banner", "full", "thumb"]
+    assert sorted(read_gallery(tmp_path)["days"][0]["variants"]) == [
+        "banner",
+        "eink",
+        "full",
+        "thumb",
+    ]
 
 
 @pytest.mark.parametrize(

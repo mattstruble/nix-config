@@ -252,7 +252,7 @@ photo paths, the weight paths and the report address, and it is served to nobody
       (dict "what" "viewer.published.manifest" "name" $published.manifest "dated" false)
       (dict "what" "viewer.published.freshness" "name" $published.freshness "dated" false)
       (dict "what" "viewer.published.prompt" "name" $published.prompt "dated" true) -}}
-{{- range $variant, $name := (required "viewer.published.variants: the public variant names and the files each is written under, keyed by the name a page shows beside the picture; a variant added there is served, linked and rendered by this chart without an edit to it" $published.variants) -}}
+{{- range $variant, $name := (required "viewer.published.variants: the public variant names and the files each is written under, keyed by the name a page shows beside the picture; a variant added there is served and linked by this chart without an edit to it, and drawn as a picture unless the page names it as a device file" $published.variants) -}}
 {{- $items = append $items (dict "what" (printf "viewer.published.variants.%s" $variant) "name" $name "dated" true) -}}
 {{- end -}}
 {{- $served := list -}}

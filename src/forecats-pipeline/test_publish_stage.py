@@ -33,6 +33,7 @@ from forecats_pipeline.publish_stage import (
     GALLERY_NAME,
     THUMB_MAX_PX,
     banner_name,
+    eink_name,
     existing_panel,
     panel_name,
     prompt_name,
@@ -50,6 +51,7 @@ from forecats_pipeline.render_stage import (
     Rendered,
     draw_placeholder,
 )
+from image_processing import SPECTRA6, recolor_image
 from PIL import Image
 
 PAYLOADS = {"api.open-meteo.com": {"daily": {"time": ["2026-03-08"]}}}
@@ -207,6 +209,12 @@ def left_edge(path: Path) -> list[tuple[int, int, int]]:
     """The pixels down a picture's left edge, which is what a crop cannot change."""
     with Image.open(path) as image:
         return [image.getpixel((0, y)) for y in range(image.height)]
+
+
+def raw_rgb(path: Path) -> bytes:
+    """A published picture's pixels, for telling a dither of a file from a copy."""
+    with Image.open(path) as image:
+        return image.convert("RGB").tobytes()
 
 
 def test_the_sidecar_names_the_template_the_seed_the_weights_and_the_photos(tmp_path: Path):
@@ -457,6 +465,7 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
     assert panel_name(DAY) == "panel-2026-03-08.png"
     assert banner_name(DAY) == "panel-2026-03-08-banner.png"
     assert thumb_name(DAY) == "panel-2026-03-08-thumb.png"
+    assert eink_name(DAY) == "panel-2026-03-08-eink.png"
     assert prompt_name(DAY) == "panel-2026-03-08.prompt.json"
     assert rendition_file(DAY, PANEL.name) == panel_name(DAY)
     assert rendition_file(DAY, BANNER.name) == banner_name(DAY)
@@ -467,12 +476,78 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
         panel_name(DAY),
         banner_name(DAY),
         thumb_name(DAY),
+        eink_name(DAY),
         prompt_name(DAY),
         provenance_name(DAY),
         FRESHNESS_NAME,
         GALLERY_NAME,
     ):
         assert (tmp_path / name).is_file(), name
+
+
+def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
+    """Re-running the pass over the published panel reproduces the published device file.
+
+    The device file is neither a third drawing of the scene nor the panel renamed:
+    it is those bytes and that one pass, which is the claim about it a reader can
+    check without the nightly.
+    """
+    publish(tmp_path)
+
+    device = tmp_path / eink_name(DAY)
+    assert image_size(device) == PANEL_PX
+
+    with Image.open(tmp_path / panel_name(DAY)) as panel:
+        assert raw_rgb(device) == recolor_image(panel, SPECTRA6).tobytes()
+    # A copy of the panel would satisfy the line above only if the pass were a
+    # no-op, and a six-colour dither of a gradient is not one.
+    assert raw_rgb(device) != raw_rgb(tmp_path / panel_name(DAY))
+
+
+def test_the_sidecar_records_no_device_file_the_run_may_not_have_written(tmp_path: Path):
+    """The sidecar is written before the dither runs, so it claims nothing about it.
+
+    A day whose dither failed and a day published before the device file existed are
+    two facts the sidecar cannot tell, and it is not the file that tries to: it is
+    the seed, the weights and the payload that made a drawing explainable, and the
+    gallery — rebuilt from the files on the volume — is what names a day's renditions.
+    """
+    publish(tmp_path)
+
+    record = provenance(tmp_path)
+    assert "device_file" not in record
+    assert record["renditions"][PANEL.name]["file"] == panel_name(DAY)
+
+
+def test_a_device_file_that_cannot_be_dithered_leaves_no_panel_and_no_scratch(
+    tmp_path, monkeypatch
+):
+    """The dither runs before the panel is named, and a failed one is staged away.
+
+    A day whose device file failed is a day the next run draws again; a day whose
+    panel arrived is a day nothing returns to, because a second run finds the panel
+    and skips. A half-written dither under the scratch name is the one thing that
+    must not stay: no page can be built from it and nothing will overwrite it.
+    """
+    save = Image.Image.save
+
+    def device_file_that_cannot_be_saved(self, fp, *args, **kwargs):
+        if eink_name(DAY) in str(fp):
+            raise OSError(28, "No space left on device")
+        return save(self, fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", device_file_that_cannot_be_saved)
+
+    with pytest.raises(OSError, match="No space left"):
+        publish(tmp_path)
+
+    assert not (tmp_path / panel_name(DAY)).exists()
+    assert not (tmp_path / GALLERY_NAME).exists()
+    assert list(tmp_path.glob("*.tmp")) == []
+    # The sidecar is the one artefact that got there before the failure, and the
+    # dither is not in it: what a reader may not be left believing is that a day
+    # has a device file because one was written.
+    assert "device_file" not in json.loads((tmp_path / provenance_name(DAY)).read_text(encoding="utf-8"))
 
 
 def test_the_banner_is_the_second_drawing_and_not_a_band_cut_from_the_panel(tmp_path: Path):
@@ -538,6 +613,7 @@ def test_the_gallery_lists_every_day_the_volume_holds(tmp_path: Path):
         "full": "panel-2026-03-08.png",
         "banner": "panel-2026-03-08-banner.png",
         "thumb": "panel-2026-03-08-thumb.png",
+        "eink": "panel-2026-03-08-eink.png",
     }
     assert gallery["days"][0]["prompt"] == "panel-2026-03-08.prompt.json"
 
@@ -546,11 +622,14 @@ def test_a_day_missing_a_variant_lists_only_the_variants_it_holds(tmp_path: Path
     """A day drawn before a variant existed is a day with the variants it has.
 
     Naming a file the volume does not hold turns one interrupted nightly into a
-    broken image on every page that reads the index.
+    broken image on every page that reads the index. The device file is the variant
+    this is load-bearing for: the archive holds days it was never run for, and none
+    is backfilled.
     """
     earlier = date(2026, 3, 7)
     publish(tmp_path, day=earlier)
     (tmp_path / banner_name(earlier)).unlink()
+    (tmp_path / eink_name(earlier)).unlink()
 
     publish(tmp_path)
 

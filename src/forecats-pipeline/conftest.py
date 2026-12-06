@@ -6,9 +6,21 @@ test; the calendar is the real `IcsCalendarProvider` over the real fixture,
 because recurrence expansion is exactly where a pipeline integration breaks.
 """
 
+import sys
+from pathlib import Path
+
+# The e-ink tree, named once. The publish stage imports the Spectra6 pass by
+# package name, and the command that runs this suite names the two pipeline trees
+# on PYTHONPATH and no third, so the tree is reached the way the calendar fixture
+# below is: by a path relative to these files, which is the same path in a checkout
+# and in the installed tree whose install check runs this suite. It goes on the
+# path before the imports that need it, which is the one reason this sits above
+# them, and the subprocess tests import it to put the same path in a child.
+EINK_ROOT = str(Path(__file__).parents[1] / "forecats-eink")
+sys.path.insert(0, EINK_ROOT)
+
 from datetime import UTC, date, datetime
 from io import BytesIO
-from pathlib import Path
 
 import pytest
 from day_context import Location

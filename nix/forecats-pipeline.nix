@@ -43,10 +43,12 @@
         export FORECATS_PHOTO_DIRECTORY="''${FORECATS_PHOTO_DIRECTORY:-${storage.volumes.photos.hostPath}}"
       '';
 
-      # The two trees, as the installed layout names them. Both entry points run
-      # one interpreter over both, and the path is written once so the wrappers
-      # cannot disagree about it.
-      pythonPath = "${placeholder "out"}/src/forecats-day-context:${placeholder "out"}/src/forecats-pipeline";
+      # The three trees, as the installed layout names them. Both entry points run
+      # one interpreter over all three, and the path is written once so the wrappers
+      # cannot disagree about it. The e-ink tree is one of them because the publish
+      # stage imports the Spectra6 pass by package name: the dither is a package the
+      # nightly consumes, not a script it shells out to.
+      pythonPath = "${placeholder "out"}/src/forecats-day-context:${placeholder "out"}/src/forecats-pipeline:${placeholder "out"}/src/forecats-eink";
     in
     {
       packages.pipeline-env = testPython;
@@ -55,7 +57,7 @@
       #   --latitude 40.7128 --longitude -74.006 --output-dir ~/panels
       #
       # One nightly render, on a host with no checkout: every path the run needs
-      # — the two source trees, the panel font, the household file — is a store
+      # — the three source trees, the panel font, the household file — is a store
       # path fixed in at build time, and the two volume directories the render reads
       # are exported above from the declaration that creates them. The diffusion CLI
       # is the one input that is not: the only nixpkgs build of it that renders on a
@@ -70,9 +72,10 @@
         srcs = [
           ../src/forecats-pipeline
           ../src/forecats-day-context
+          ../src/forecats-eink
         ];
-        # Two trees and no common root, so unpack leaves both in the build
-        # directory rather than under a directory neither of them is named.
+        # Three trees and no common root, so unpack leaves all three in the build
+        # directory rather than under a directory none of them is named.
         sourceRoot = ".";
         dontBuild = true;
 
@@ -85,7 +88,7 @@
           # suite reaches the calendar fixture and the household file by paths
           # relative to its own files, so a flattened install fails tests for
           # reasons of packaging rather than of code.
-          cp -r forecats-pipeline forecats-day-context "$out/src/"
+          cp -r forecats-pipeline forecats-day-context forecats-eink "$out/src/"
 
           # No diffusion CLI in this closure, and the install check below is what
           # keeps that a decision rather than an oversight. The render host
@@ -120,7 +123,7 @@
           # The placement step of RUNBOOK.md, as a command rather than a
           # `python3 -m` line a person has to assemble: the weights and the
           # reference photos are host data, and this is what puts them where a
-          # render looks. Same interpreter and same two trees as the nightly.
+          # render looks. Same interpreter and same three trees as the nightly.
           cat > "$out/bin/forecats-stage-inputs" <<'WRAPPER'
           #!/bin/sh
           set -eu
@@ -168,7 +171,7 @@
           # has no network and a feed address is a credential; the sky is
           # --weather because Open-Meteo is a socket; the renderer is the fake one
           # because a real render wants a card and 18 GB of weights. What is left
-          # under test is the packaging — the interpreter, both trees, the
+          # under test is the packaging — the interpreter, all three trees, the
           # household file the wrapper defaults to, and the font, which only
           # --draw-forecast-plate reads and which a mangled export turns into a
           # refusal rather than a panel. The day is one the fixture calendar has
@@ -202,6 +205,7 @@
           # wall is where that would surface.
           test -s "$panels/panel-$day-banner.png"
           test -s "$panels/panel-$day-thumb.png"
+          test -s "$panels/panel-$day-eink.png"
           test -s "$panels/panel-$day.prompt.json"
           test -s "$panels/gallery.json"
 
@@ -220,7 +224,7 @@
           gallery = json.loads((panels / "gallery.json").read_text(encoding="utf-8"))
           (entry,) = gallery["days"]
           assert entry["day"] == os.environ["PANEL_DAY"], entry
-          assert sorted(entry["variants"]) == ["banner", "full", "thumb"], entry
+          assert sorted(entry["variants"]) == ["banner", "eink", "full", "thumb"], entry
           for name in entry["variants"].values():
               assert (panels / name).is_file(), name
 
@@ -255,6 +259,34 @@
           # build already checks for, and fail only here.
           assert panel.width * 3 == panel.height * 5, panel.size
           assert banner.width == banner.height * 3, banner.size
+          PY
+
+          # Existence is not the dither. The device file is the published panel and
+          # this build's own pass over it, so re-running the pass here is what says
+          # the nightly wrote a dither rather than the panel under a second name. The
+          # import resolving at all is the other half: the e-ink tree has to have
+          # arrived in the closure the wrapper's PYTHONPATH names, and a build that
+          # shipped the publish stage without it fails here instead of on the nightly.
+          PANELS="$panels" PANEL_DAY="$day" PYTHONPATH="$installed/forecats-eink" python3 <<'PY'
+          import os
+          from pathlib import Path
+
+          from PIL import Image
+
+          from image_processing import SPECTRA6, recolor_image
+
+          panels = Path(os.environ["PANELS"])
+          name = f"panel-{os.environ['PANEL_DAY']}"
+          with Image.open(panels / f"{name}.png") as panel:
+              panel_size = panel.size
+              expected = recolor_image(panel, SPECTRA6).tobytes()
+          with Image.open(panels / f"{name}-eink.png") as device:
+              written = device.convert("RGB")
+
+          # The device file is the panel's shape, whatever that shape is: the render
+          # stage owns the size and the device file is what the panel is fed.
+          assert written.size == panel_size, (written.size, panel_size)
+          assert written.tobytes() == expected, f"{name}-eink.png is not the panel dithered"
           PY
 
           # Existence is not the report address. The grant obliges the owner to keep a
@@ -318,7 +350,7 @@
             exit 1
           }
 
-          # The other wrapper: same interpreter, same two trees, its own module
+          # The other wrapper: same interpreter, same three trees, its own module
           # name to get wrong.
           PYTHONDONTWRITEBYTECODE=1 "${placeholder "out"}/bin/forecats-stage-inputs" --help >/dev/null
 
@@ -350,12 +382,13 @@
       #
       # PYTHONPATH is relative to the repository root, which is where both
       # documented commands are run from. The pipeline imports the day-context
-      # layer by package name, so a shell that only had one of the two source
-      # directories on the path could not import the pipeline at all.
+      # layer and the Spectra6 pass by package name, so a shell that only had the
+      # pipeline's own source directory on the path could not import the pipeline
+      # at all.
       devShells.forecats-pipeline = pkgs.mkShell {
         packages = [ testPython ];
 
-        env.PYTHONPATH = "src/forecats-day-context:src/forecats-pipeline";
+        env.PYTHONPATH = "src/forecats-day-context:src/forecats-pipeline:src/forecats-eink";
         env.FORECATS_PANEL_FONT = panelFont;
         # The same two directories the installed wrappers export, so the suite
         # checks the household file and the staging defaults against the storage

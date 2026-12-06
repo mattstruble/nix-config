@@ -199,6 +199,7 @@ data:
       .variants figcaption { font-size: .78rem; color: #888; }
       .variants .banner { width: min(480px, 100%); }
       .variants .thumb { width: 128px; }
+      .variants .device { font-size: .78rem; }
       .gallery { display: flex; flex-wrap: wrap; gap: .5rem; }
       .gallery a { display: block; width: 96px; font-size: .7rem; color: #888; }
       .gallery img { width: 96px; height: 96px; object-fit: cover; }
@@ -240,6 +241,11 @@ data:
     // shown, after these; a name in this list the manifest does not carry is said
     // to be absent.
     const shownVariants = ['full', 'banner', 'thumb'];
+    // The variants written for a piece of hardware rather than for a reader. They
+    // are published, they are served at their own names, and the page links them;
+    // it never draws one, because the picture a browser is shown is the clean
+    // render they were made from and a dither is a worse picture of the same art.
+    const deviceVariants = ['eink'];
     const day = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
     const isDayPage = /^\d{4}-\d{2}-\d{2}$/.test(day);
 
@@ -333,14 +339,22 @@ data:
       return node;
     }
 
+    function deviceLink(name, label) {
+      const node = element('a', 'device', label);
+      node.href = '/' + name;
+      return node;
+    }
+
     function renderPanel(entry) {
       const panel = document.getElementById('panel');
       const variants = entry.variants || {};
       const others = document.getElementById('variants');
       // The names this page has a place for, then any the manifest carries that it
       // does not know — a variant the publish step adds is served and shown, and
-      // the page is not where a new crop has to be announced.
-      const names = shownVariants.concat(Object.keys(variants).filter((key) => !shownVariants.includes(key)));
+      // the page is not where a new crop has to be announced. A device variant is
+      // the exception it was always going to need: linked, never drawn.
+      const known = shownVariants.concat(deviceVariants);
+      const names = known.concat(Object.keys(variants).filter((key) => !known.includes(key)));
       for (const name of names) {
         const file = variants[name];
         if (name === 'full') {
@@ -348,8 +362,13 @@ data:
           else note(panel, 'the gallery names this day and it holds no full panel');
           continue;
         }
-        if (file) others.append(figure(file, entry.day + ' — ' + name, name));
-        else others.append(element('p', 'absent', 'no ' + name + ' published for this day'));
+        if (!file) {
+          others.append(element('p', 'absent', 'no ' + name + ' published for this day'));
+        } else if (deviceVariants.includes(name)) {
+          others.append(deviceLink(file, entry.day + ' — ' + name + ' (the device file, dithered from the panel)'));
+        } else {
+          others.append(figure(file, entry.day + ' — ' + name, name));
+        }
       }
     }
 

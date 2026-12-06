@@ -12,6 +12,13 @@ panel's own bytes: the gallery tile is the panel smaller and never a second
 drawing of the scene, and never the dithered device file either — a thumbnail of
 a dither is a thumbnail of a dither.
 
+The device file is the other rendition written from the panel's bytes, and it is
+the panel one Spectra6 dither pass away. The panel is drawn at the device's own
+shape, so nothing but the dither lies between the picture the wall shows and the
+picture the panel drives its inks with. It takes its own name and the panel keeps
+the name the day is fetched by, so the surface a browser reads is the clean
+render and the dither is only ever what the hardware is fed.
+
 The provenance sidecar is what makes a wrong picture explainable afterwards —
 which template, which seed, which weights, which reference photos, and the raw
 payload each source actually answered with, beside the address a viewer writes
@@ -48,13 +55,16 @@ from PIL import Image
 from forecats_pipeline.contracts import Caption, DayContext, Published, Scene, Staleness
 from forecats_pipeline.overlay_stage import panel_occasion
 from forecats_pipeline.render_stage import BANNER, PANEL, REPORT_ADDRESS_ENV, Rendered
+from image_processing import SPECTRA6, recolor_image
 
 __all__ = [
+    "EINK_VARIANT",
     "FRESHNESS_NAME",
     "GALLERY_NAME",
     "RETAINED_PANEL_DAYS",
     "THUMB_MAX_PX",
     "banner_name",
+    "eink_name",
     "existing_panel",
     "panel_name",
     "prompt_name",
@@ -79,6 +89,11 @@ RETAINED_PANEL_DAYS: int | None = None
 
 # The edge a gallery tile is drawn at.
 THUMB_MAX_PX = 512
+
+# The gallery's variant key for the device file. A key and not a schema change: a
+# day published before the device file existed holds no such key, and every reader
+# of the index has to tolerate that.
+EINK_VARIANT = "eink"
 
 # A day is a full panel under exactly this name. The banner and the thumbnail are
 # not days, so the match is on the whole name and not on a prefix.
@@ -110,6 +125,16 @@ def thumb_name(day: date) -> str:
     return panel_name(day).removesuffix(".png") + "-thumb.png"
 
 
+def eink_name(day: date) -> str:
+    """The device file's name: the panel's name plus the one pass between them.
+
+    Named off the panel and not off the device, because the file is that panel's
+    bytes dithered and a name saying only `eink` would not say what it is a dither
+    of.
+    """
+    return rendition_file(day, EINK_VARIANT)
+
+
 def prompt_name(day: date) -> str:
     return panel_name(day).removesuffix(".png") + ".prompt.json"
 
@@ -127,11 +152,14 @@ def variant_names(day: date) -> dict[str, str]:
 
     The keys are the viewer's, and `full` is the panel: what a page hangs beside
     the day's name is the whole picture, whatever shape the render drew it at.
+    `eink` is the one name here a page must not draw: the picture a browser is
+    shown is the clean render that file was dithered from.
     """
     return {
         "full": panel_name(day),
         "banner": banner_name(day),
         "thumb": thumb_name(day),
+        "eink": eink_name(day),
     }
 
 
@@ -210,6 +238,12 @@ def publish_panel(
             # and differ in the frame, the clause that asked for it, and whether
             # anything was drawn at all.
             "renditions": {name: _cli_record(context.for_day, source) for name, source in rendered.items()},
+            # No entry for the device file. This file is written before any of the
+            # day's pictures exist, and the dither carries no fact of its own to
+            # record — the panel's bytes and one profile are the whole recipe — so an
+            # entry here would be a claim about a file this run had not yet written.
+            # `gallery.json`, rebuilt from the files that are on the volume, is what
+            # says a day holds one.
             "rendered_at": rendered_at.isoformat(),
         },
     )
@@ -218,6 +252,7 @@ def publish_panel(
         _prompt_record(context, caption, rendered, scene),
     )
     _write_thumb(panel, context.for_day, output_dir)
+    _write_device_file(panel, context.for_day, output_dir)
     _write_json(
         output_dir / FRESHNESS_NAME,
         {
@@ -437,6 +472,33 @@ def _thumbnail(panel: Image.Image) -> Image.Image:
     return thumb
 
 
+def _write_device_file(source: Rendered, day: date, output_dir: Path) -> None:
+    """The day's Spectra6 device file, dithered from the panel's own bytes.
+
+    The dither and nothing else: the panel is drawn at the device's own shape, so a
+    crop or a resize here would answer a question the render stage had already
+    answered and would compound error Floyd-Steinberg has already committed.
+
+    Written from the panel's scratch bytes before the panel takes its published
+    name, so a dither that cannot be run leaves no half-published day behind — the
+    panel is the file a second run skips on. Staged and renamed for the same reason
+    the tile is: a save that died halfway is a file the hardware can fetch and
+    cannot drive its inks from.
+    """
+    name = eink_name(day)
+    scratch = output_dir / f"{name}.tmp"
+    try:
+        with Image.open(source.image_path) as panel:
+            recolor_image(panel, SPECTRA6).save(scratch, format="PNG")
+        replace(scratch, output_dir / name)
+    except BaseException:
+        # Rollback path, and it must re-raise whatever it caught: what may not
+        # survive is a scratch name in a directory whose pages read their names
+        # from a manifest.
+        scratch.unlink(missing_ok=True)
+        raise
+
+
 def _write_gallery(output_dir: Path, *, generated_at: datetime) -> None:
     _write_json(
         output_dir / GALLERY_NAME,
@@ -454,6 +516,10 @@ def _day_record(day: date, output_dir: Path) -> dict[str, object]:
     A day published before a variant existed lists the variants it has. Naming a
     file the volume does not hold turns one interrupted nightly into a broken
     image on every page that reads the index.
+
+    This is also the only record that can tell a rendition that was never due from
+    one that did not arrive, because the sidecar beside the panel is written before
+    any of these files exist and claims nothing about them.
     """
     variants = {
         variant: name
