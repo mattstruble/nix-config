@@ -44,7 +44,9 @@ REMOTE
 out=$(ssh "$build_host" "RPI_CLUSTER_AGE_KEY_FILE=$key nix build --impure -L --no-link --print-out-paths $repo#nixosConfigurations.$host.config.system.build.sdImage" | tail -n1)
 echo "built $out"
 
-rsync -a "$build_host:$out/sd-image/$host.img" "result-$host.img"
+# --partial --inplace: a several-GB image takes longer than one sitting, and
+# without this every interrupted pull restarts from zero.
+rsync -a --partial --inplace "$build_host:$out/sd-image/$host.img" "result-$host.img"
 echo "wrote result-$host.img"
 
 # shellcheck disable=SC2029
