@@ -176,14 +176,18 @@ nightly:
         memory: 2Gi
       limits:
         memory: 24Gi
-  # The forecast box is drawn by Pillow from the forecast the source reported,
-  # not painted by the model: a number the model invented is a wrong number on
-  # the wall of the house. Turning this off is a decision about the picture, not
-  # a knob for a host, so it is a value and not a flag the pipeline defaults.
-  # Off since 2026-11-27 by owner decision: the scene the model renders already
-  # carries the day's weather and occasion, and the semi-transparent plate over
-  # the lower-left corner read as a caption the picture did not need. What is
-  # given up is the one place the numbers were verified rather than interpreted.
+  # Off by owner decision since 2026-11-27, and the caption no longer asks the
+  # model for a box either: its text rule is "no text anywhere in the picture".
+  # So the forecast numbers surface on no surface at all — neither the plate nor
+  # the render — until the owner decides where they go, and the pipeline's
+  # Pillow overlay stage stays in the tree, dormant, as the candidate mechanism
+  # for that deferred decision.
+  #
+  # When the plate is switched back on the numbers come from the forecast the
+  # source reported, never from the model: a number the model invented is a
+  # wrong number on the wall of the house. Whether the plate is drawn is a
+  # decision about the picture, not a knob for a host, so it is a value and not
+  # a flag the pipeline defaults.
   drawForecastPlate: false
   # The gateway model the scene brief and the occasion research are asked of.
   # The fleet runs this model and a thinking variant of it; the comparison the

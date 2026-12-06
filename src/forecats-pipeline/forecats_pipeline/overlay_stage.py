@@ -1,13 +1,15 @@
 '''Stage 3b: draw the forecast into the panel's lower-left corner.
 
-forecats asks its image model to paint the weather box, and asks hard: three
-words, the high, the low, styled to match, kept off the edges. That works when
-the model is a hosted product that will render text legibly most of the time.
+The caption no longer asks the image model for a weather box at all — its text
+rule is "no text anywhere in the picture" — so this stage is dormant:
+`drawForecastPlate` is false and the pipeline passes no font. It is the
+candidate mechanism for compositing verified forecast numbers onto a render
+once the deferred decision about where those numbers surface is made.
 
-Here the box is drawn from the `DayContext` instead, for one reason: a model
-that can render `16°` can render `86°`, and a wrong temperature on a wall
-nobody is watching is a wrong temperature forever, with no log that says so.
-The render supplies the art; the numbers come from the forecast.
+The numbers come from the `DayContext` and never from the model, for one
+reason: a model that can render `16°` can render `86°`, and a wrong temperature
+on a wall nobody is watching is a wrong temperature forever, with no log that
+says so. The render supplies the art; the numbers come from the forecast.
 
 The plate behind the text is not decoration. Text over an arbitrary cartoon is
 text over an arbitrary background, and contrast cannot be negotiated after the
