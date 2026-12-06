@@ -148,17 +148,35 @@ nothing publishes one any more, and nothing will redraw it.
    its two records; `gallery.json` is rewritten by the next publish and lists only
    the days whose panel is still on the volume.
 
-2. Re-run the day through the nightly, so the card is claimed the same way.
+2. Re-run the day through the nightly, so the card is claimed the same way. The
+   day a run draws is one variable, `FORECATS_FOR_DAY` on the claimer container;
+   the claim hands it to the render pod beside the card, so nothing else takes
+   it. It has to be in the Job before the Job exists: a Job's pod template is
+   immutable once created, so `kubectl set env job/redraw-<date> …` is refused,
+   and the Job it refused is already running for today.
 
    ```sh
-   kubectl -n forecats create job redraw-<date> --from=cronjob/forecats-nightly
+   kubectl -n forecats create job redraw-<date> --from=cronjob/forecats-nightly \
+     --dry-run=client -o json |
+   jq --arg day <date> \
+     '.spec.template.spec.containers[0].env += [{"name":"FORECATS_FOR_DAY","value":$day}]' |
+   kubectl -n forecats create -f -
    ```
 
-   Check: the job's log ends `published /var/lib/forecats/panels/panel-<date>.png`.
+   Check: `kubectl -n forecats logs job/redraw-<date>` ends with the day that was
+   asked for:
 
-   A day that is not today has to be named in the Job: `FORECATS_FOR_DAY=<date>` on
-   the claimer container is the override the run script reads and the render pod is
-   handed beside the card.
+   ```
+   forecats-nightly: attempt N published panel-<date>.png
+   ```
+
+   With the override missing the claimer recomputes today, finds today's panel,
+   prints `forecats-nightly: panel-<today>.png is already published; no card
+   claimed` and exits 0, so the Job reports `Complete` with the requested day
+   untouched. Both lines hold the word `published`; the check is the whole line
+   and the date in it.
+
+   `scripts/forecats-backfill.sh <date> …` is this step over a list of days.
 
 The seed is the date, so unless the caption or the reference photo changed, the
 redraw draws the picture that was there.
