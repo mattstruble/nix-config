@@ -540,8 +540,10 @@ def _researcher(output_dir: Path) -> OccasionResearcher | None:
         # The 03:00 model is asleep: a wake is a card claim plus a cold MTP
         # load, ~150 s measured. The stage default of 60 s expired mid-wake,
         # and the brief that followed timed out against a model still
-        # loading — two silent fallbacks a night. The run deadline is 7200 s;
-        # two 300 s calls fit inside one attempt with the render to spare.
+        # loading — two silent fallbacks a night. The budget is not written
+        # here: nightly.render.activeDeadlineSeconds in the chart sums these
+        # two calls ahead of the renditions, and two of them fit one attempt
+        # with the render to spare.
         timeout=300.0,
     )
 

@@ -171,9 +171,14 @@ nightly:
     # Below the sum the pod is killed partway into a rendition instead of that
     # rendition returning a PipelineRefusal that names its cause: the card is
     # taken, the model evicted, ~20 min of GPU work discarded, and the claimer's
-    # log says nothing about why. Nor may this grow freely: templates/_helpers.tpl
-    # prices one attempt with it and `run.deadlineSeconds` has to hold two attempts
-    # and the gap.
+    # log says nothing about why. Nor may the slack above the sum be spent: the
+    # gather's timeouts are socket-operation timeouts that reset on every
+    # successful recv, and a child wedged in uninterruptible GPU I/O does not
+    # honour `subprocess.run`'s kill, so a stage can overrun any sum written
+    # beside this number and the pod deadline is the only thing that fires
+    # there. Nor may this grow freely: templates/_helpers.tpl prices one
+    # attempt with it and `run.deadlineSeconds` has to hold two attempts and
+    # the gap.
     activeDeadlineSeconds: 3300
     ttlSecondsAfterFinished: 86400
     # The prefix Kubernetes puts the Job's own suffix behind. It is a value and
