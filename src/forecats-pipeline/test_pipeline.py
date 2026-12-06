@@ -256,7 +256,7 @@ def test_one_run_publishes_the_panel_the_sidecar_and_the_freshness_file(tmp_path
     assert (tmp_path / FRESHNESS_NAME).is_file()
 
 
-def test_one_run_cuts_the_banner_and_the_thumbnail_and_indexes_the_day(tmp_path: Path):
+def test_one_run_publishes_the_banner_and_the_thumbnail_and_indexes_the_day(tmp_path: Path):
     run(tmp_path)
 
     for name in (banner_name(DAY), thumb_name(DAY), prompt_name(DAY), GALLERY_NAME):

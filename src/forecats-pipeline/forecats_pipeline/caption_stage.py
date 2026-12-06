@@ -48,11 +48,11 @@ PANEL_STYLE = (
     "colours, deep readable depth"
 )
 
-# The composition a household that names none gets: the square, eye-level, both
-# animals in frame view that every panel before the list was drawn in — and the
-# view the owner read as "two cats flanking a prop", because it is what the
-# square asks the model to give.
-DEFAULT_COMPOSITION = "a square, eye-level view with both animals fully in frame"
+# The camera for a day that invented none: a table scene has no generator to ask.
+# Deliberately silent about the shape of the picture — the rendition clause below
+# states it once per caption, and a shape word here tells the model a square and
+# the rendition's ratio in the same breath on every fallback day.
+DEFAULT_COMPOSITION = "an eye-level view with both animals fully in frame"
 
 # The frame each rendition is drawn to, in the words the model is given. A
 # diffusion model draws one seed at one aspect ratio and cannot redraw that same

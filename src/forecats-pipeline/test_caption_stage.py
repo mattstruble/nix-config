@@ -448,11 +448,22 @@ def test_the_scene_camera_rides_in_the_composition_line():
     assert "Compose the picture as: a low angle from the floor" in caption.text
 
 
-def test_a_table_scene_gets_the_square_it_always_had():
-    """The default is the view every panel before the list was drawn in."""
-    caption = draft_caption(context(), two_pets(), table_scene(context(), two_pets()))
+def test_a_table_scene_names_its_shape_once():
+    """The default composition is a camera; the rendition clause owns the shape.
 
-    assert "Compose the picture as: a square, eye-level view" in caption.text
+    A shape word in the default told the model a square and the rendition's ratio
+    in one prompt on every fallback day, and a test that quoted the square back is
+    how that stayed green.
+    """
+    for rendition in COMPOSITION_BY_RENDITION:
+        caption = draft_caption(context(), two_pets(), rendition=rendition)
+        clause = COMPOSITION_BY_RENDITION[rendition]
+        shape = re.search(r"\b\d+:\d+\b", clause)[0]
+
+        assert caption.text.count(shape) == 1, f"{rendition} names {shape} twice"
+        assert caption.text.count(clause) == 1
+        assert "square" not in caption.text
+        assert "Compose the picture as: an eye-level view" in caption.text
 
 
 def test_each_rendition_is_composed_for_the_shape_it_is_drawn_at():
