@@ -198,7 +198,9 @@ def publish_panel(
     `rendered` is keyed by rendition name and holds what the render stage drew —
     a placeholder is a `Rendered` too, carrying the reason it stands in for a
     drawing, and the day publishes with it rather than without the rendition that
-    refused. The panel is never one of those placeholders: see `_panel_of`.
+    refused. The panel is never one of those placeholders: see `_panel_of`. A
+    rendition whose own bytes cannot be read is published as neither a drawing nor a
+    placeholder: see `_publishable_renditions`.
     """
     _named_not_addressed(payloads)
     if not report_address.strip():
@@ -212,8 +214,7 @@ def publish_panel(
             "nothing is published beside the panel until it is set"
         )
     panel = _panel_of(rendered)
-    for source in rendered.values():
-        _decodable(source)
+    publishable = _publishable_renditions(rendered)
     rendered_at = published_at or datetime.now(UTC)
     if rendered_at.tzinfo is None or rendered_at.utcoffset() is None:
         raise ValueError("published_at must be timezone-aware; it is what staleness is measured from")
@@ -242,11 +243,15 @@ def publish_panel(
             "weather_refusals": list(context.weather_refusals),
             "calendar_refusals": list(context.calendar_refusals),
             "payloads": payloads,
-            # One entry per rendition, each the payload that rendition's own render
-            # was drawn from: the two share a seed, a style and a set of weights,
-            # and differ in the frame, the clause that asked for it, and whether
-            # anything was drawn at all.
-            "renditions": {name: _cli_record(context.for_day, source) for name, source in rendered.items()},
+            # One entry per published rendition, each the payload that rendition's
+            # own render was drawn from: the two share a seed, a style and a set of
+            # weights, and differ in the frame, the clause that asked for it, and
+            # whether anything was drawn at all. A rendition the guard refused has no
+            # entry, because an entry names the file it would have been published
+            # under and this file is written before any of them exist.
+            "renditions": {
+                name: _cli_record(context.for_day, source) for name, source in publishable.items()
+            },
             # No entry for the device file. This file is written before any of the
             # day's pictures exist, and the dither carries no fact of its own to
             # record — the panel's bytes and one profile are the whole recipe — so an
@@ -258,7 +263,7 @@ def publish_panel(
     )
     _write_json(
         output_dir / prompt_name(context.for_day),
-        _prompt_record(context, caption, rendered, scene),
+        _prompt_record(context, caption, publishable, scene),
     )
     _write_thumb(panel, context.for_day, output_dir)
     _write_device_file(panel, context.for_day, output_dir)
@@ -280,7 +285,7 @@ def publish_panel(
     # skips on: a banner that arrived with no panel beside it is invisible to the
     # gallery and is overwritten by the next run, and a panel with no banner is a
     # day that can never be finished.
-    for name, source in rendered.items():
+    for name, source in publishable.items():
         if name != PANEL.name:
             move(source.image_path, output_dir / rendition_file(context.for_day, name))
     move(panel.image_path, panel_path)
@@ -329,22 +334,64 @@ def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:
     return panel
 
 
-def _decodable(source: Rendered) -> None:
-    """Refuse to publish bytes that are not an image at all.
+def _publishable_renditions(rendered: Mapping[str, Rendered]) -> dict[str, Rendered]:
+    """The renditions whose bytes are the picture they would be published as.
 
-    The render writes its own file and exits 0, and the file it left may be a
-    header it never finished. Checked before anything is written, because a day that
-    published one has no later run to correct it — a second run for the date finds
-    the panel and skips.
+    A rendition whose bytes are refused stays under its scratch name and the day
+    publishes without it: `gallery.json` is rebuilt from the files on the volume, so
+    the day lists the variants it holds and no page is handed a tile it cannot
+    decode. The cost is paid knowingly — a panel with no banner is a day no later
+    run finishes, because a second run finds the panel and skips — and it is paid
+    against a drawing that did arrive and would otherwise be thrown away with the
+    rendition that did not.
+
+    The panel is refused whole instead, as a placeholder panel already is: its name
+    is the day, so wrong bytes under it are that day for good.
+    """
+    publishable: dict[str, Rendered] = {}
+    for name, source in rendered.items():
+        refusal = _bytes_refusal(source)
+        if refusal is None:
+            publishable[name] = source
+        elif name == PANEL.name:
+            raise ValueError(refusal)
+        else:
+            # The refusal is printed because nothing published says it: the sidecar
+            # records the renditions that were written, and a dropped one leaves no
+            # entry to read. A nightly's whole log is its stdout.
+            print(f"publish: {name} is not published ({refusal})")
+    return publishable
+
+
+def _bytes_refusal(source: Rendered) -> str | None:
+    """Why these bytes cannot be published, or `None` when they can.
+
+    The pixels are read and not only the header: `Image.open` parses the IHDR and
+    defers the IDAT, so a file the render stopped writing halfway opens as a picture
+    of the shape its header claims and only `load()` finds the bytes that are
+    missing. The shape is checked against the rendition because `Rendered.width_px`
+    echoes the `-W` the CLI was handed, never what it wrote.
+
+    `DecompressionBombError` is named in the `except` because it subclasses
+    `Exception` and not `OSError`, and escaping here it is a traceback where the
+    nightly's log is otherwise one line naming a file.
     """
     try:
-        with Image.open(source.image_path):
-            pass
-    except OSError as problem:
-        raise ValueError(
+        with Image.open(source.image_path) as picture:
+            picture.load()
+            shape = picture.size
+    except (OSError, Image.DecompressionBombError) as problem:
+        return (
             f"{source.image_path} is not a picture the {source.rendition} rendition can be "
             f"published as: {problem}; the render stays under its scratch name"
-        ) from problem
+        )
+    if shape != (source.width_px, source.height_px):
+        return (
+            f"{source.image_path} decodes to {shape[0]}x{shape[1]} and not the "
+            f"{source.width_px}x{source.height_px} the {source.rendition} render was asked "
+            f"to draw; the render stays under its scratch name"
+        )
+    return None
 
 
 def _cli_record(day: date, source: Rendered) -> dict[str, object]:

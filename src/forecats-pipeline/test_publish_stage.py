@@ -14,6 +14,7 @@ and every record names both.
 import json
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -155,6 +156,21 @@ def drawn(
             prompt=BANNER_PROMPT,
         ),
     }
+
+
+def truncated_png(width: int, height: int) -> bytes:
+    """A valid PNG cut off inside its IDAT: the header decodes, the pixels do not.
+
+    Written whole and then truncated, because the state a render that died halfway
+    leaves is an honest header over bytes that never arrived. A fixture that was
+    never a valid PNG at all is refused by the header parse and says nothing about
+    the pixels, so this asserts the cut file still opens before handing it over.
+    """
+    whole = gradient_png(width, height)
+    cut = whole[: len(whole) // 3]
+    with BytesIO(cut) as buffer, Image.open(buffer) as picture:
+        assert picture.size == (width, height), "the cut file no longer opens: it tests the header"
+    return cut
 
 
 def publish(
@@ -389,22 +405,103 @@ def test_a_banner_that_cannot_be_moved_leaves_no_panel_behind(tmp_path, monkeypa
     assert not (tmp_path / GALLERY_NAME).exists()
 
 
-def test_a_render_whose_bytes_are_not_a_picture_publishes_nothing(tmp_path: Path):
+def test_a_panel_whose_bytes_are_not_a_picture_publishes_nothing(tmp_path: Path):
     """A render that exits 0 having written half a file is a state no later run fixes.
 
     The publish is the only place that can see it: the gallery is built from the
-    files on the volume, and a panel that decodes to nothing is listed exactly like
-    a panel that decodes. Checked before anything is written, so the day that
-    failed is a day the next run draws again.
+    files on the volume, and a panel that decodes to nothing is listed exactly like a
+    panel that decodes. Checked before anything is written, so the day that failed is
+    a day the next run draws again.
     """
     renditions = drawn(tmp_path)
-    renditions[BANNER.name].image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    renditions[PANEL.name].image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
 
     with pytest.raises(ValueError, match="not a picture"):
         publish(tmp_path, renditions=renditions)
 
     assert list(tmp_path.glob("panel-*")) == []
     assert list(tmp_path.glob("*.json")) == []
+
+
+def test_a_banner_whose_pixels_never_arrived_publishes_the_panel_alone(tmp_path, capsys):
+    """A truncated IDAT opens as a picture and loads as none, so the pixels are read.
+
+    `Image.open` parses the header and defers the data, so a guard that only opened
+    the file published what a render left behind when it died halfway through: the
+    banner was listed by the gallery and decoded by nothing, and the panel beside it
+    is the file a second run skips on. The panel that did arrive is published, and
+    the day is listed without a banner.
+    """
+    renditions = drawn(tmp_path)
+    scratch = renditions[BANNER.name].image_path
+    scratch.write_bytes(truncated_png(*BANNER_PX))
+
+    publish(tmp_path, renditions=renditions)
+
+    assert not (tmp_path / banner_name(DAY)).exists()
+    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
+    assert scratch.is_file()
+    assert sorted(provenance(tmp_path)["renditions"]) == [PANEL.name]
+    assert read_gallery(tmp_path)["days"][0]["variants"] == {
+        "full": panel_name(DAY),
+        "thumb": thumb_name(DAY),
+        "eink": eink_name(DAY),
+    }
+    printed = capsys.readouterr().out
+    assert "truncated" in printed
+    assert scratch.name in printed
+
+
+def test_bytes_of_a_shape_the_render_was_not_asked_for_are_not_published(tmp_path, capsys):
+    """A rendition's size is the size the CLI was handed, never the size it wrote.
+
+    A banner drawn at the panel's shape is a band across the scene published under
+    the 3:1 name, and nothing downstream of the render looks at those bytes again.
+    """
+    renditions = drawn(tmp_path)
+    renditions[BANNER.name].image_path.write_bytes(gradient_png(BANNER_PX[1], BANNER_PX[0]))
+
+    publish(tmp_path, renditions=renditions)
+
+    assert not (tmp_path / banner_name(DAY)).exists()
+    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
+    assert f"decodes to {BANNER_PX[1]}x{BANNER_PX[0]}" in capsys.readouterr().out
+
+
+def test_a_panel_of_a_shape_it_was_not_asked_for_is_no_day(tmp_path: Path):
+    """The panel keeps the day-lock a placeholder panel has: wrong bytes refuse the day.
+
+    A banner's wrong shape costs a rendition; the panel's is published under the date
+    and a second run for that date finds the file and skips, so the wrong shape is
+    that day for good.
+    """
+    renditions = drawn(tmp_path)
+    renditions[PANEL.name].image_path.write_bytes(gradient_png(PANEL_PX[0] * 2, PANEL_PX[1]))
+
+    with pytest.raises(ValueError, match=f"not the {PANEL_PX[0]}x{PANEL_PX[1]}"):
+        publish(tmp_path, renditions=renditions)
+
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_a_banner_that_would_blow_up_the_decoder_is_not_published(tmp_path, monkeypatch, capsys):
+    """`DecompressionBombError` is caught by name because it is not an `OSError`.
+
+    The limit is lowered rather than a giant picture drawn: what is under test is
+    that the publish turns what `Image.open` raises into a refusal naming the scratch
+    file, and the panel's pixels stay under the lowered limit so the day publishes.
+    """
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 5_000)
+    renditions = drawn(tmp_path)
+
+    publish(tmp_path, renditions=renditions)
+
+    assert not (tmp_path / banner_name(DAY)).exists()
+    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
+    printed = capsys.readouterr().out
+    assert "decompression bomb" in printed
+    assert renditions[BANNER.name].image_path.name in printed
 
 
 def test_a_day_with_no_panel_is_not_a_day(tmp_path: Path):

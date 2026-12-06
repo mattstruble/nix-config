@@ -78,18 +78,25 @@ SOURCE_ROOTS = os.pathsep.join(
 
 # A stand-in for the diffusion CLI: it records what it was asked for and writes
 # the picture it was promised. `sys.executable` rather than `/bin/sh` because a
-# shebang has to name an interpreter that exists wherever the suite runs. The
-# picture it writes is a real PNG read off disk: the publish step cuts its gallery
-# tile out of the bytes a render left behind, so a file that is only a PNG header
-# is a panel that cannot be scaled.
+# shebang has to name an interpreter that exists wherever the suite runs. It draws
+# at the `-W` and `-H` it was handed instead of copying one fixed file off disk: the
+# publish step reads the pixels of what a render left behind and refuses a rendition
+# whose bytes are another shape than the render was told to draw, so a fake that
+# ignored its own arguments is a CLI the nightly rightly refuses to publish.
 #
 # One line of JSON per invocation, appended: a nightly runs the CLI once per
 # rendition, and a log the second call overwrote would hide the first.
 FAKE_CLI = '''#!{interpreter}
 import json, os, pathlib, sys
+from io import BytesIO
+
+from PIL import Image
 
 argv = sys.argv[1:]
-pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(pathlib.Path({panel!r}).read_bytes())
+shape = (int(argv[argv.index("-W") + 1]), int(argv[argv.index("-H") + 1]))
+buffer = BytesIO()
+Image.linear_gradient("L").resize(shape).convert("RGB").save(buffer, format="PNG")
+pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(buffer.getvalue())
 with open(os.environ["FAKE_CLI_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps({{
         "argv": argv,
@@ -798,11 +805,7 @@ def test_the_entry_point_renders_with_no_host_and_no_ssh_credentials(tmp_path: P
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake_cli = bin_dir / "sd-cli"
-    drawn = tmp_path / "cli-drew.png"
-    drawn.write_bytes(gradient_png(16, 16))
-    fake_cli.write_text(
-        FAKE_CLI.format(interpreter=sys.executable, panel=str(drawn)), encoding="utf-8"
-    )
+    fake_cli.write_text(FAKE_CLI.format(interpreter=sys.executable), encoding="utf-8")
     fake_cli.chmod(0o755)
     log = tmp_path / "cli.json"
 
