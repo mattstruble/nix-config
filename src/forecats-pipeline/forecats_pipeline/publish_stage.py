@@ -58,6 +58,7 @@ from forecats_pipeline.render_stage import BANNER, PANEL, REPORT_ADDRESS_ENV, Re
 from image_processing import SPECTRA6, recolor_image
 
 __all__ = [
+    "DEVICE_VARIANTS",
     "EINK_VARIANT",
     "FRESHNESS_NAME",
     "GALLERY_NAME",
@@ -94,6 +95,13 @@ THUMB_MAX_PX = 512
 # day published before the device file existed holds no such key, and every reader
 # of the index has to tolerate that.
 EINK_VARIANT = "eink"
+
+# The variants written for a piece of hardware rather than for a reader, and so
+# the names a page must never draw: what a browser is shown is the clean render a
+# device file was dithered from. `published-artefacts.json` carries this tuple to
+# the chart, which reads that file and imports no Python; the publish suite fails
+# the day the two stop saying the same thing.
+DEVICE_VARIANTS: tuple[str, ...] = (EINK_VARIANT,)
 
 # A day is a full panel under exactly this name. The banner and the thumbnail are
 # not days, so the match is on the whole name and not on a prefix.
@@ -152,8 +160,7 @@ def variant_names(day: date) -> dict[str, str]:
 
     The keys are the viewer's, and `full` is the panel: what a page hangs beside
     the day's name is the whole picture, whatever shape the render drew it at.
-    `eink` is the one name here a page must not draw: the picture a browser is
-    shown is the clean render that file was dithered from.
+    `DEVICE_VARIANTS` is which of these keys a page must not draw.
     """
     return {
         "full": panel_name(day),

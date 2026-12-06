@@ -230,12 +230,14 @@ The published names the viewer answers, or a refusal.
 
 `viewer.published` is not this chart's to write. nix renders it from
 `src/forecats-pipeline/forecats_pipeline/published-artefacts.json`, the same file
-the publish step names its own writes with, and this helper renders both halves
-of the viewer out of it: the whitelist `server.py` matches a request against, and
-the two names `index.html` fetches before it knows a date. A path the page asks
-for that the publish step does not write is therefore not a bug this chart can
-introduce — it has no other source for a name — which is why there is no checker
-for the agreement and a great deal of refusal here.
+the publish step names its own writes with, and this helper renders the whole
+vocabulary of the viewer out of it: the whitelist `server.py` matches a request
+against, the two names `index.html` fetches before it knows a date, and the two
+lists that decide what the page does with a variant — `viewer.pictureVariants`,
+which it draws, and `viewer.published.device_variants`, which it links. A path
+the page asks for that the publish step does not write is therefore not a bug
+this chart can introduce — it has no other source for a name — which is why there
+is no checker for the agreement and a great deal of refusal here.
 
 What is refused is what a name could otherwise be: a path (`../`, a slash), a
 staging name (the publish step writes under a dot-prefixed sibling and renames,
@@ -245,14 +247,49 @@ fetches it before it knows a date), two artefacts answering one path, or a
 private name that walked into the served list. The last of those is the boundary
 the tailnet-only decision rests on: the provenance sidecar carries the reference
 photo paths, the weight paths and the report address, and it is served to nobody.
+
+The two classification lists are refused unless between them they split the
+published variants exactly. A name in both is a dither drawn as a picture, where
+the clean render it was dithered from is the one the wall has; a name in neither
+is a served file the page would have to guess a place for. `index.html` makes an
+`<img>` only for a name it was handed as a picture, so this split is what keeps a
+dither off the wall — and what a green render does not claim is that the gallery
+index names no variant outside it, which is the publish step's file to say. Run
+the render once with a device variant moved into the drawn list: it fails, and
+names the name:
+
+    helm template forecats k8s/apps/forecats -f k8s/apps/forecats/values.yaml \
+      -f <(nix eval --raw .#nixosConfigurations.mjolnir.config.services.k3s.appChartValues.forecats) \
+      --set 'viewer.published.device_variants[0]=banner'
 */ -}}
 {{- define "forecats.publishedArtefacts" -}}
 {{- $published := required "viewer.published: set by services.k3s.appChartValues.forecats in nix/services/k3s.nix, which reads src/forecats-pipeline/forecats_pipeline/published-artefacts.json — the names the publish step writes and the names the page fetches are that one file, and a copy of it here is the drift this excludes" .Values.viewer.published -}}
+{{- $variants := required "viewer.published.variants: the public variant names and the files each is written under. Every one of them is served; the two lists below are what decides whether the page draws it or links it, and neither of them is this chart's to invent" $published.variants -}}
+{{- $deviceVariants := required "viewer.published.device_variants: the variants the publish step writes for a piece of hardware rather than for a reader — DEVICE_VARIANTS in publish_stage.py, carried in the file nix reads because the chart imports no Python. The page links these names and never draws them" $published.device_variants -}}
+{{- $pictureVariants := required "viewer.pictureVariants: the variants the page draws, in the order they are worth seeing, in k8s/apps/forecats/values.yaml. Which of them are device files is the publish step's list, not this one" .Values.viewer.pictureVariants -}}
+{{- range $variant := $deviceVariants -}}
+{{- if not (hasKey $variants $variant) -}}
+{{- fail (printf "viewer.published.device_variants names %q and viewer.published.variants has no such variant: the page would link a file the whitelist refuses, and a variant renamed on one side of published-artefacts.json is a variant nothing classifies" $variant) -}}
+{{- end -}}
+{{- end -}}
+{{- range $variant := $pictureVariants -}}
+{{- if not (hasKey $variants $variant) -}}
+{{- fail (printf "viewer.pictureVariants names %q and viewer.published.variants has no such variant: the page would tell every day that it holds no %q, because nothing publishes one under that name" $variant $variant) -}}
+{{- end -}}
+{{- if has $variant $deviceVariants -}}
+{{- fail (printf "viewer.pictureVariants draws %q and viewer.published.device_variants says it is a device file: a browser would be shown the dither the hardware is fed, which is a worse picture of the same art than the clean render it was dithered from. Take %q out of one of the two lists" $variant $variant) -}}
+{{- end -}}
+{{- end -}}
+{{- range $variant := keys $variants | sortAlpha -}}
+{{- if and (not (has $variant $pictureVariants)) (not (has $variant $deviceVariants)) -}}
+{{- fail (printf "viewer.published.variants serves %q and neither list classifies it: viewer.pictureVariants in k8s/apps/forecats/values.yaml is where a variant is drawn, viewer.published.device_variants in published-artefacts.json is where one is linked, and a served name in neither is a name the page would have to guess a place for" $variant) -}}
+{{- end -}}
+{{- end -}}
 {{- $items := list
       (dict "what" "viewer.published.manifest" "name" $published.manifest "dated" false)
       (dict "what" "viewer.published.freshness" "name" $published.freshness "dated" false)
       (dict "what" "viewer.published.prompt" "name" $published.prompt "dated" true) -}}
-{{- range $variant, $name := (required "viewer.published.variants: the public variant names and the files each is written under, keyed by the name a page shows beside the picture; a variant added there is served and linked by this chart without an edit to it, and drawn as a picture unless the page names it as a device file" $published.variants) -}}
+{{- range $variant, $name := $variants -}}
 {{- $items = append $items (dict "what" (printf "viewer.published.variants.%s" $variant) "name" $name "dated" true) -}}
 {{- end -}}
 {{- $served := list -}}
@@ -274,7 +311,7 @@ photo paths, the weight paths and the report address, and it is served to nobody
 {{- end -}}
 {{- $privateNames = append $privateNames $name -}}
 {{- end -}}
-{{- dict "manifest" $published.manifest "freshness" $published.freshness "variants" $published.variants "served" $served "private" $privateNames | toYaml -}}
+{{- dict "manifest" $published.manifest "freshness" $published.freshness "variants" $variants "served" $served "pictureVariants" $pictureVariants "deviceVariants" $deviceVariants "private" $privateNames | toYaml -}}
 {{- end -}}
 
 {{- /*

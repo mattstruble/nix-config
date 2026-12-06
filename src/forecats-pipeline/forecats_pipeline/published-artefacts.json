@@ -7,6 +7,9 @@
     "thumb": "panel-{date}-thumb.png",
     "eink": "panel-{date}-eink.png"
   },
+  "device_variants": [
+    "eink"
+  ],
   "prompt": "panel-{date}.prompt.json",
   "private": [
     "panel-{date}.provenance.json"

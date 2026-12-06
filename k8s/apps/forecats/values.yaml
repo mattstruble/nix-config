@@ -204,11 +204,20 @@ viewer:
   # mechanism reads: nix renders it from
   # src/forecats-pipeline/forecats_pipeline/published-artefacts.json, the file the
   # publish step names its own writes with. The whitelist the server matches a
-  # request against and the two names the page fetches are both rendered out of it
+  # request against, the two names the page fetches before it knows a date, and
+  # which published variants are device files are all rendered out of it
   # (templates/_helpers.tpl), so a name written here as well would be a second
   # answer to "what is the gallery called" — and the page would fetch a path
   # nothing writes, which is a broken picture that no test on either side of the
   # boundary can see.
+  #
+  # Which published variants the page draws, in the order they are worth seeing:
+  # the first is the day's own panel and is drawn above the day's name, and the
+  # gallery tile is the last of them a day holds. Which variants are device files
+  # is the publish step's decision and is not here; templates/_helpers.tpl refuses
+  # a render in which a name is in both lists — a browser shown the dither the
+  # hardware is fed — or in which a published variant is in neither.
+  pictureVariants: [full, banner, thumb]
   resources:
     requests:
       cpu: 10m

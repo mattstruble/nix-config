@@ -199,7 +199,7 @@ data:
       .variants figcaption { font-size: .78rem; color: #888; }
       .variants .banner { width: min(480px, 100%); }
       .variants .thumb { width: 128px; }
-      .variants .device { font-size: .78rem; }
+      .variants .linked { font-size: .78rem; }
       .gallery { display: flex; flex-wrap: wrap; gap: .5rem; }
       .gallery a { display: block; width: 96px; font-size: .7rem; color: #888; }
       .gallery img { width: 96px; height: 96px; object-fit: cover; }
@@ -236,16 +236,22 @@ data:
     const manifestName = '{{ $published.manifest }}';
     const freshnessName = '{{ $published.freshness }}';
     const staleAfterHours = {{ int .Values.notice.staleAfterHours }};
-    // The variants a viewer expects to see beside the picture, in the order they
-    // are worth seeing. A name the manifest adds that is not in this list is still
-    // shown, after these; a name in this list the manifest does not carry is said
-    // to be absent.
-    const shownVariants = ['full', 'banner', 'thumb'];
-    // The variants written for a piece of hardware rather than for a reader. They
-    // are published, they are served at their own names, and the page links them;
-    // it never draws one, because the picture a browser is shown is the clean
-    // render they were made from and a dither is a worse picture of the same art.
-    const deviceVariants = ['eink'];
+    // The two lists the chart renders in, and all this page needs to know about a
+    // variant before deciding what to do with it: `deviceVariants` is the publish
+    // step's own classification, carried from published-artefacts.json, and
+    // `pictureVariants` is the chart's ordering of what a reader is shown
+    // (viewer.pictureVariants). An `<img>` is made for a name in `pictureVariants`
+    // and for no other name, so a device file — the dither the hardware is fed,
+    // whose clean render is the picture a browser is shown — arrives as a link or
+    // not at all, and templates/_helpers.tpl refuses a render in which a name is
+    // in both lists or in which a published variant is in neither. Seen by hand,
+    // on a day whose gallery entry names a device file: that file's name is in an
+    // `href` and in no `src`.
+    const pictureVariants = {{ $published.pictureVariants | toJson }};
+    const deviceVariants = {{ $published.deviceVariants | toJson }};
+    // The order of the first list is the page's: its first name is the day's
+    // panel, drawn above the day's name, and the last one a day holds is its tile.
+    const panelVariant = pictureVariants[0];
     const day = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
     const isDayPage = /^\d{4}-\d{2}-\d{2}$/.test(day);
 
@@ -339,8 +345,8 @@ data:
       return node;
     }
 
-    function deviceLink(name, label) {
-      const node = element('a', 'device', label);
+    function fileLink(name, label) {
+      const node = element('a', 'linked', label);
       node.href = '/' + name;
       return node;
     }
@@ -349,27 +355,39 @@ data:
       const panel = document.getElementById('panel');
       const variants = entry.variants || {};
       const others = document.getElementById('variants');
-      // The names this page has a place for, then any the manifest carries that it
-      // does not know — a variant the publish step adds is served and shown, and
-      // the page is not where a new crop has to be announced. A device variant is
-      // the exception it was always going to need: linked, never drawn.
-      const known = shownVariants.concat(deviceVariants);
-      const names = known.concat(Object.keys(variants).filter((key) => !known.includes(key)));
-      for (const name of names) {
+      // A name the manifest carries that neither list classifies is a variant the
+      // published file does not name at all, and the page has no picture of it: it
+      // is linked, the way a device file is, and never drawn.
+      const unclassified = Object.keys(variants)
+        .filter((key) => !pictureVariants.includes(key) && !deviceVariants.includes(key));
+      for (const name of pictureVariants.concat(deviceVariants, unclassified)) {
         const file = variants[name];
-        if (name === 'full') {
+        if (name === panelVariant) {
           if (file) panel.append(figure(file, entry.day + ' — the panel', 'panel'));
-          else note(panel, 'the gallery names this day and it holds no full panel');
+          else note(panel, 'the gallery names this day and it holds no ' + name + ' panel');
           continue;
         }
         if (!file) {
           others.append(element('p', 'absent', 'no ' + name + ' published for this day'));
         } else if (deviceVariants.includes(name)) {
-          others.append(deviceLink(file, entry.day + ' — ' + name + ' (the device file, dithered from the panel)'));
+          others.append(fileLink(file, entry.day + ' — ' + name + ' (the device file, dithered from the panel)'));
+        } else if (!pictureVariants.includes(name)) {
+          others.append(fileLink(file, entry.day + ' — ' + name + ' (a variant the published list does not classify)'));
         } else {
           others.append(figure(file, entry.day + ' — ' + name, name));
         }
       }
+    }
+
+    // The smallest picture the day holds, falling back through the bigger crops to
+    // the panel itself. A device file is not in the list this is chosen from, so a
+    // gallery tile is never a dither, and every name it can return is one the
+    // publish step wrote.
+    function tileOf(variants) {
+      for (const name of [...pictureVariants].reverse()) {
+        if (variants[name]) return variants[name];
+      }
+      return null;
     }
 
     function renderGallery(days) {
@@ -378,10 +396,7 @@ data:
       for (const entry of days) {
         const link = element('a', null);
         link.href = '/' + entry.day;
-        const variants = entry.variants || {};
-        // The thumbnail the manifest names, or the panel it names instead: both are
-        // names the publish step wrote, and neither is a guess at a file.
-        const name = variants.thumb || variants.full;
+        const name = tileOf(entry.variants || {});
         if (name) link.append(image(name, entry.day, 'day'));
         link.append(element('span', null, entry.day));
         list.append(link);

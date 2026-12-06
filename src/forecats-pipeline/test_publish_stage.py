@@ -29,6 +29,7 @@ from forecats_pipeline.contracts import (
     WeatherToday,
 )
 from forecats_pipeline.publish_stage import (
+    DEVICE_VARIANTS,
     FRESHNESS_NAME,
     GALLERY_NAME,
     THUMB_MAX_PX,
@@ -43,6 +44,7 @@ from forecats_pipeline.publish_stage import (
     read_gallery,
     rendition_file,
     thumb_name,
+    variant_names,
 )
 from forecats_pipeline.render_stage import (
     BANNER,
@@ -508,6 +510,28 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
         GALLERY_NAME,
     ):
         assert (tmp_path / name).is_file(), name
+
+
+def test_the_published_artefacts_name_every_variant_the_publish_writes():
+    """`published-artefacts.json` is how the chart learns a variant exists.
+
+    nix renders that one file into the viewer's whitelist, the names the page
+    fetches, and the split between what the page draws and what it links, and the
+    chart imports no Python. A variant this module writes and the file does not
+    name is therefore a file no page can be shown, and a device file the file does
+    not name is one a page would draw. The mirror is what reaches the chart, and
+    this is where the mirror is pinned.
+    """
+    spec = json.loads(
+        (Path(publish_stage.__file__).with_name("published-artefacts.json")).read_text(encoding="utf-8")
+    )
+
+    day_iso = DAY.isoformat()
+    written = {variant: name.replace(day_iso, "{date}") for variant, name in variant_names(DAY).items()}
+
+    assert spec["variants"] == written
+    assert sorted(spec["device_variants"]) == sorted(DEVICE_VARIANTS)
+    assert set(spec["device_variants"]) <= set(spec["variants"])
 
 
 def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
