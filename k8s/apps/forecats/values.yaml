@@ -150,10 +150,15 @@ nightly:
     # into it: a second render on a card nothing has claimed since, and possibly one
     # a model has taken back.
     backoffLimit: 0
-    # Measured on the render host at 14.86 s for the GPU phase; the gather stages
-    # in front of it are HTTP. This is the bound on a hung feed or a wedged
-    # driver, not on a normal run, so it is generous by design.
-    activeDeadlineSeconds: 1800
+    # The nightly draws the day twice and prices each drawing itself:
+    # RENDER_TIMEOUT_SECONDS in render_stage.py is 1120 s a rendition, so 2240 s
+    # is the night's render budget and this is the bound above it. Below the sum
+    # the pod dies before the pipeline can say why, and a rendition's own timeout
+    # is the mechanism that leaves a refused day redrawable with its cause named.
+    # Nor may this grow freely: templates/_helpers.tpl prices one attempt with it
+    # and `run.deadlineSeconds` has to hold two attempts and the gap, so the slack
+    # over the sum is the gather stages' HTTP, not room for a third drawing.
+    activeDeadlineSeconds: 2400
     ttlSecondsAfterFinished: 86400
     # The prefix Kubernetes puts the Job's own suffix behind. It is a value and
     # not a literal because the failure alert selects Jobs on it: a render that
@@ -162,8 +167,11 @@ nightly:
     # nightly unalertable — the claimer's Job or the render's, depending on which
     # file was edited.
     jobGenerateName: forecats-render-
-    # The panel is drawn at the e-ink display's aspect; the pipeline owns the
-    # size, the plate and the seed, so nothing here restates them.
+    # The day is drawn twice — the panel the wall hangs, at the e-ink display's
+    # shape, and the banner a page loads beside it — and the publish step adds the
+    # device file the display is fed, dithered from the panel at the panel's own
+    # shape. The pipeline owns every shape, the plate and the seed, so nothing here
+    # restates them.
     # sd-cli holds the H3 GGUF and the text encoder in memfd shmem, which the
     # cgroup cannot reclaim: the kernel oom log of 2026-11-30 shows both loads
     # resident together at 14.7 GiB shmem + 1.2 GiB anon before the kill — the

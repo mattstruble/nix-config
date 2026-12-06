@@ -200,9 +200,14 @@ data:
       .variants .banner { width: min(480px, 100%); }
       .variants .thumb { width: 128px; }
       .variants .linked { font-size: .78rem; }
-      .gallery { display: flex; flex-wrap: wrap; gap: .5rem; }
+      .gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem; }
       .gallery a { display: block; width: 96px; font-size: .7rem; color: #888; }
-      .gallery img { width: 96px; height: 96px; object-fit: cover; }
+      /* A width and never a height, here and above: the archive holds days drawn
+         at more than one shape — every panel square before the two-render nightly
+         and wider after, every banner a crop before and a drawing of its own
+         after — and a box with two fixed edges crops whichever era it was not
+         written for. */
+      .gallery img { width: 96px; height: auto; }
       dl.prompt { display: grid; grid-template-columns: max-content 1fr; gap: .1rem .9rem; font-size: .9rem; max-width: 60rem; }
       dl.prompt dt { color: #888; }
       dl.prompt dd { margin: 0; overflow-wrap: anywhere; }
@@ -379,10 +384,10 @@ data:
       }
     }
 
-    // The smallest picture the day holds, falling back through the bigger crops to
-    // the panel itself. A device file is not in the list this is chosen from, so a
-    // gallery tile is never a dither, and every name it can return is one the
-    // publish step wrote.
+    // The smallest picture the day holds, falling back through the bigger
+    // renditions to the panel itself. A device file is not in the list this is
+    // chosen from, so a gallery tile is never a dither, and every name it can
+    // return is one the publish step wrote.
     function tileOf(variants) {
       for (const name of [...pictureVariants].reverse()) {
         if (variants[name]) return variants[name];
