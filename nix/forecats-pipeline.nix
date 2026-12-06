@@ -161,7 +161,7 @@
           PYTHONPATH="$installed/forecats-day-context:$installed/forecats-pipeline" python3 -m pytest -q .
 
           # The suite above imports the package; it never runs a wrapper, and the
-          # wrappers are where the packaging is: the two PYTHONPATH entries, the
+          # wrappers are where the packaging is: the three PYTHONPATH entries, the
           # font export, the household default, the module name, the quoting of
           # every one of them. Each is a store path or an escape that builds green
           # when it is wrong and fails on the nightly, so one nightly runs here,
@@ -285,10 +285,10 @@
 
           # The device file is the panel's shape because it is the panel: this line
           # compares a dither against the bytes it was dithered from, so what a green
-          # run does not claim is that the shape is the one the glass has. Two modules
-          # name that shape — the render stage's PANEL and image_processing.PANEL_SIZE
-          # — and the suite above is where the two are pinned to each other
-          # (test_the_panel_is_drawn_at_the_shape_the_device_is_driven_at).
+          # run does not claim is that the shape is the one the glass has. The render
+          # stage's PANEL is built from image_processing.PANEL_SIZE, so the shape the
+          # nightly draws at and the shape the dither is written at are one value and
+          # nothing here can move one alone.
           assert written.size == panel_size, (written.size, panel_size)
           assert written.tobytes() == expected, f"{name}-eink.png is not the panel dithered"
           PY

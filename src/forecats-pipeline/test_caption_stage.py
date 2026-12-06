@@ -22,6 +22,7 @@ from conftest import two_pets
 from forecats_pipeline.contracts import Household, Pet
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday, day_seed
 from forecats_pipeline.household import load_household
+from forecats_pipeline.render_stage import RENDITIONS
 from day_context.weather import WeatherCondition
 
 MORNING = datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
@@ -505,6 +506,17 @@ def test_every_composition_clause_names_the_shape_it_draws_to():
     """
     for rendition, clause in COMPOSITION_BY_RENDITION.items():
         assert re.search(r"\b\d+:\d+\b", clause), f"{rendition} names no shape"
+
+
+def test_every_surface_the_pipeline_draws_has_a_frame_here():
+    """A rendition added to the render stage with no clause here is a refusal.
+
+    The table is keyed off the rendition constants, so the only way this fails is
+    a surface missing from the table: the first caption of the night raises rather
+    than a banner being drawn at the panel's shape. Whether each clause names the
+    shape its rendition is drawn at is the test above's.
+    """
+    assert set(COMPOSITION_BY_RENDITION) == {rendition.name for rendition in RENDITIONS}
 
 
 def test_a_surface_this_stage_has_no_frame_for_is_refused():

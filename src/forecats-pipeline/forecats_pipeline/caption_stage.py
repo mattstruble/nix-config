@@ -26,6 +26,7 @@ import hashlib
 from datetime import date
 
 from forecats_pipeline.contracts import Caption, DayContext, Household, Scene, WeatherToday, day_seed
+from forecats_pipeline.render_stage import BANNER, PANEL
 
 __all__ = [
     "PANEL_STYLE",
@@ -61,10 +62,11 @@ DEFAULT_COMPOSITION = "an eye-level view with both animals fully in frame"
 # the wall holds the whole scene, a dashboard header is read at the height it has.
 #
 # Keyed by the rendition rather than by the ratio: a caller names the surface it
-# is filling and the ratio it implies travels with the answer.
+# is filling and the ratio it implies travels with the answer. The keys are the
+# renditions' own names, so a clause cannot outlive the surface it frames.
 COMPOSITION_BY_RENDITION = {
-    "panel": "Compose for a 5:3 landscape picture; keep nothing important near the edges.",
-    "banner": "Compose for a 3:1 landscape strip; keep the animals' faces on the centre "
+    PANEL.name: "Compose for a 5:3 landscape picture; keep nothing important near the edges.",
+    BANNER.name: "Compose for a 3:1 landscape strip; keep the animals' faces on the centre "
     "line and nothing important near the top or bottom edges.",
 }
 
@@ -356,7 +358,7 @@ def draft_caption(
     scene: Scene,
     *,
     location: str = "home",
-    rendition: str = "panel",
+    rendition: str = PANEL.name,
 ) -> Caption:
     """Write the caption for one day, given the scene someone chose for it.
 

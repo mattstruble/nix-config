@@ -30,6 +30,7 @@ from typing import Protocol
 from zlib import crc32, compressobj
 
 from forecats_pipeline.contracts import Caption, PipelineRefusal
+from image_processing import PANEL_SIZE
 
 __all__ = [
     "BANNER",
@@ -147,7 +148,7 @@ class Rendition:
 # The device file is this rendition dithered with nothing resized between them, so
 # the shape is the Spectra6 glass's own — `image_processing.PANEL_SIZE` — and not a
 # preference the render stage holds alone.
-PANEL = Rendition("panel", 800, 480)
+PANEL = Rendition("panel", PANEL_SIZE.width, PANEL_SIZE.height)
 BANNER = Rendition("banner", 1536, 512)
 
 # Drawn in this order, and the panel first: it is the file a day is named by, and
