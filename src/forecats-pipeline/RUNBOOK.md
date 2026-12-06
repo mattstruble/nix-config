@@ -1,7 +1,8 @@
 # forecats — render input runbook
 
-The nightly render is one child process, inside the pod that holds the card. It
-reads the weights and the reference photos from mounted volumes and the diffusion
+The nightly render is one child process per rendition — the panel and the banner,
+two drawings of one scene — inside the pod that holds the card. Each one reads
+the weights and the reference photos from mounted volumes and the diffusion
 CLI from `PATH`, and it opens no connection to another machine — so a render pod
 needs no hostname, no key and no SSH agent, and mounting credentials into one
 would be a bug rather than a convenience.
@@ -147,13 +148,13 @@ this repository is public; the owner sets it in config that is not pushed here.
 **On notice, the owner takes that day's panel off the wall before anything else:
 delete `panel-<date>.png`, `panel-<date>-banner.png`, `panel-<date>-thumb.png` and
 `panel-<date>.provenance.json` from the panels volume, then answer the person who
-reported it and say that it is down.** The banner and the thumbnail are the same
-picture at the shapes a page can hold, so they come down with it; `gallery.json`
-is rewritten by the next nightly and names only the days whose full panel is still
-on the volume.
+reported it and say that it is down.** The banner is the same scene drawn again for
+a wider surface and the thumbnail is the panel smaller, so they come down with it;
+`gallery.json` is rewritten by the next nightly and names only the days whose full
+panel is still on the volume.
 
 What prompt action cannot mean is deleting the file and expecting the picture to
 stay gone. The seed is the date and the caption is built from the household file,
-so a re-render of a taken-down day draws the same panel from the same inputs; what
-changes is the caption, the reference photo, or the decision not to render that day
-again.
+so a re-render of a taken-down day draws the same two pictures from the same
+inputs; what changes is the caption, the reference photo, or the decision not to
+render that day again.

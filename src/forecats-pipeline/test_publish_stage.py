@@ -4,9 +4,15 @@ The sidecar, the prompt artefact, the freshness record and the gallery are all
 written here, and only two of them may ever be served: what separates the public
 ones from the private one is that nothing published is a path, an address or a
 mailbox.
+
+The day arrives as two drawings — the panel and the banner — and only the
+thumbnail is derived here. Which is the whole shape of this file: two sets of
+bytes move to their published names, one picture is scaled off the panel's own,
+and every record names both.
 """
 
 import json
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -23,7 +29,6 @@ from forecats_pipeline.contracts import (
     WeatherToday,
 )
 from forecats_pipeline.publish_stage import (
-    BANNER_ASPECT,
     FRESHNESS_NAME,
     GALLERY_NAME,
     THUMB_MAX_PX,
@@ -35,9 +40,16 @@ from forecats_pipeline.publish_stage import (
     publish_panel,
     read_freshness,
     read_gallery,
+    rendition_file,
     thumb_name,
 )
-from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, Rendered
+from forecats_pipeline.render_stage import (
+    BANNER,
+    PANEL,
+    REPORT_ADDRESS_ENV,
+    Rendered,
+    draw_placeholder,
+)
 from PIL import Image
 
 PAYLOADS = {"api.open-meteo.com": {"daily": {"time": ["2026-03-08"]}}}
@@ -59,6 +71,14 @@ FEED_ADDRESS = "https://cloud.example.invalid/dav/public-calendars/token-abc123?
 # paths the render read, the address a viewer writes to, the feed address a
 # payload could be filed under.
 PRIVATE = (REPORT_INBOX, WEIGHT, REFERENCE_PHOTO, FEED_ADDRESS)
+
+# The day's two drawings, at the shapes the fixtures are drawn at. The banner is
+# wider than the panel is in every one of them, which is what lets a test tell the
+# second render's bytes from a band cut out of the first.
+PANEL_PX = (64, 64)
+BANNER_PX = (192, 64)
+PANEL_PROMPT = "a rainy street, composed 5:3"
+BANNER_PROMPT = "a rainy street, composed 3:1"
 
 
 def weather() -> WeatherToday:
@@ -83,33 +103,70 @@ def context(day: date = DAY) -> DayContext:
     )
 
 
-def caption() -> Caption:
-    return Caption(text="a rainy street", template_hash="deadbeef0000", style="risograph")
+def caption(text: str = "a rainy street") -> Caption:
+    return Caption(text=text, template_hash="deadbeef0000", style="risograph")
 
 
-def rendered(tmp_path: Path, *, size: int = 64) -> Rendered:
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    source = tmp_path / "scratch.png"
-    source.write_bytes(gradient_png(size))
+def rendered(
+    tmp_path: Path,
+    rendition: str,
+    *,
+    width_px: int,
+    height_px: int,
+    prompt: str,
+) -> Rendered:
+    """One rendition's bytes, under the scratch name the render left them at."""
+    source = tmp_path / f"render-{DAY.isoformat()}-{rendition}.png"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(gradient_png(width_px, height_px))
     return Rendered(
-        panel_path=source,
+        rendition=rendition,
+        image_path=source,
         renderer="sd-cli",
+        prompt=prompt,
         seed=20260308,
-        width_px=size,
-        height_px=size,
+        width_px=width_px,
+        height_px=height_px,
         weights=(WEIGHT,),
         reference_photos=(Path(REFERENCE_PHOTO),),
     )
 
 
-def publish(tmp_path: Path, *, day: date = DAY, panel: Rendered | None = None, **over) -> Published:
-    """One day published into `tmp_path`, with the run's own scene and variants."""
+def drawn(
+    tmp_path: Path,
+    *,
+    panel_px: tuple[int, int] = PANEL_PX,
+    banner_px: tuple[int, int] = BANNER_PX,
+) -> dict[str, Rendered]:
+    """Both of the day's drawings, as the render stage hands them over."""
+    return {
+        PANEL.name: rendered(
+            tmp_path, PANEL.name, width_px=panel_px[0], height_px=panel_px[1], prompt=PANEL_PROMPT
+        ),
+        BANNER.name: rendered(
+            tmp_path,
+            BANNER.name,
+            width_px=banner_px[0],
+            height_px=banner_px[1],
+            prompt=BANNER_PROMPT,
+        ),
+    }
+
+
+def publish(
+    tmp_path: Path,
+    *,
+    day: date = DAY,
+    renditions: Mapping[str, Rendered] | None = None,
+    **over,
+) -> Published:
+    """One day published into `tmp_path`, with the run's own scene and renditions."""
     over.setdefault("report_address", REPORT_INBOX)
     payloads = over.pop("payloads", {})
     return publish_panel(
         context(day),
         caption(),
-        panel or rendered(tmp_path),
+        renditions if renditions is not None else drawn(tmp_path),
         payloads,
         scene=SCENE,
         output_dir=tmp_path,
@@ -156,11 +213,32 @@ def test_the_sidecar_names_the_template_the_seed_the_weights_and_the_photos(tmp_
     publish(tmp_path)
 
     record = provenance(tmp_path)
+    panel = record["renditions"][PANEL.name]
     assert record["template_hash"] == "deadbeef0000"
     assert record["style"] == "risograph"
-    assert record["seed"] == 20260308
-    assert record["weights"] == [WEIGHT]
-    assert record["reference_photos"] == [REFERENCE_PHOTO]
+    assert panel["seed"] == 20260308
+    assert panel["weights"] == [WEIGHT]
+    assert panel["reference_photos"] == [REFERENCE_PHOTO]
+
+
+def test_the_sidecar_carries_both_drawings_and_the_frame_each_was_drawn_at(tmp_path: Path):
+    """One sidecar, two CLI payloads: the frame is the part they cannot share.
+
+    The seed, the weights and the photos are the same for both because the day is
+    one scene drawn twice; the size and the prompt are not, and a picture that came
+    out wrong is explained by the payload that drew it and not by the other one.
+    """
+    publish(tmp_path)
+
+    renditions = provenance(tmp_path)["renditions"]
+    assert sorted(renditions) == ["banner", "panel"]
+    assert renditions[PANEL.name]["width_px"] == PANEL_PX[0]
+    assert renditions[BANNER.name]["width_px"] == BANNER_PX[0]
+    assert renditions[BANNER.name]["height_px"] == BANNER_PX[1]
+    assert renditions[PANEL.name]["prompt"] == PANEL_PROMPT
+    assert renditions[BANNER.name]["prompt"] == BANNER_PROMPT
+    assert renditions[PANEL.name]["file"] == panel_name(DAY)
+    assert renditions[BANNER.name]["file"] == banner_name(DAY)
 
 
 def test_the_sidecar_holds_the_payloads_the_sources_actually_sent(tmp_path: Path):
@@ -212,9 +290,11 @@ def test_a_sidecar_that_cannot_be_written_leaves_no_panel_on_the_wall(tmp_path, 
     A published PNG with no sidecar is a picture nobody can explain or report, and
     the nightly cannot notice: a second run for the date finds the panel and skips.
     Failing the other way round costs a sidecar naming a panel that never arrived
-    and a render still under its scratch name, both of which the next run replaces.
+    and two renders still under their scratch names, both of which the next run
+    replaces.
     """
     writes = publish_stage._write_json
+    scratch = tmp_path / f"render-{DAY.isoformat()}-{PANEL.name}.png"
 
     def sidecar_that_fails(path, record):
         if str(path).endswith(provenance_name(DAY)):
@@ -227,36 +307,37 @@ def test_a_sidecar_that_cannot_be_written_leaves_no_panel_on_the_wall(tmp_path, 
         publish(tmp_path)
 
     assert list(tmp_path.glob("panel-*")) == []
-    assert (tmp_path / "scratch.png").is_file()
+    assert scratch.is_file()
 
 
-def test_a_variant_that_cannot_be_cut_leaves_no_panel_on_the_wall(tmp_path, monkeypatch):
-    """The renditions come off the render's scratch bytes, before the panel is named.
+def test_a_thumbnail_that_cannot_be_cut_leaves_no_panel_on_the_wall(tmp_path, monkeypatch):
+    """The thumbnail comes off the render's scratch bytes, before the panel is named.
 
-    A banner that failed to be cut costs a sidecar naming a panel that never
-    arrived, which is the failure the nightly already tolerates: nothing is listed,
-    nothing is served, and the next run for the date writes them again. The panel
-    is the file that must not appear, because a second run would find it and skip.
+    A tile that failed to save costs a sidecar naming a panel that never arrived,
+    which is the failure the nightly already tolerates: nothing is listed, nothing
+    is served, and the next run for the date writes them again. The panel is the
+    file that must not appear, because a second run would find it and skip.
     """
 
-    def no_crop(source, day, output_dir):
+    def no_tile(source, day, output_dir):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(publish_stage, "_write_variants", no_crop)
+    monkeypatch.setattr(publish_stage, "_write_thumb", no_tile)
 
     with pytest.raises(OSError, match="No space left"):
         publish(tmp_path)
 
     assert list(tmp_path.glob("panel-*.png")) == []
     assert not (tmp_path / GALLERY_NAME).exists()
-    assert (tmp_path / "scratch.png").is_file()
+    assert (tmp_path / f"render-{DAY.isoformat()}-{PANEL.name}.png").is_file()
 
 
-def test_a_variant_that_cannot_be_saved_takes_the_other_ones_scratch_with_it(tmp_path, monkeypatch):
-    """Both renditions are renamed only once both are written.
+def test_a_thumbnail_that_cannot_be_saved_leaves_no_scratch_behind(tmp_path, monkeypatch):
+    """A tile is staged under a scratch name and renamed, never written in place.
 
-    A save that fails halfway is the state this exists to refuse: a banner beside no
-    thumbnail is a day half published, and no later run for the date returns to it.
+    A save that dies halfway is a file a page can fetch and decode badly, and the
+    gallery lists only files that exist: what a failure may leave is the scratch
+    name, which no page can be built from.
     """
     save = Image.Image.save
 
@@ -270,36 +351,63 @@ def test_a_variant_that_cannot_be_saved_takes_the_other_ones_scratch_with_it(tmp
     with pytest.raises(OSError, match="No space left"):
         publish(tmp_path)
 
-    assert not (tmp_path / banner_name(DAY)).exists()
     assert not (tmp_path / thumb_name(DAY)).exists()
     assert list(tmp_path.glob("*.tmp")) == []
 
 
-def test_a_rename_that_fails_after_another_succeeded_rolls_the_day_back(tmp_path, monkeypatch):
-    """The renames roll back as a group, not as independent steps.
+def test_a_banner_that_cannot_be_moved_leaves_no_panel_behind(tmp_path, monkeypatch):
+    """The panel is moved last, so a banner that failed to arrive is a redrawable day.
 
-    The save-first-rename-second pattern only holds if a rename failing after an
-    earlier one succeeded is undone: otherwise the banner sits at its final name,
-    the thumbnail is missing, and the manifest names both - the half-published
-    day, reached through the rename loop rather than through a save.
+    The panel is the file a second run looks for and skips on, so moving it after
+    the banner is what keeps a half-published day recoverable: a banner that got
+    there with no panel beside it is invisible to the gallery and is overwritten by
+    the next run, and a panel with no banner is a day nothing returns to.
     """
-    replace_calls: list[str] = []
-    real_replace = publish_stage.replace
+    real_move = publish_stage.move
 
-    def replacing_second_fails(src, dst):
-        replace_calls.append(dst.name)
-        if len(replace_calls) == 2:
+    def banner_that_cannot_be_moved(source, target):
+        if str(target).endswith(banner_name(DAY)):
             raise OSError(28, "No space left on device")
-        return real_replace(src, dst)
+        return real_move(source, target)
 
-    monkeypatch.setattr(publish_stage, "replace", replacing_second_fails)
+    monkeypatch.setattr(publish_stage, "move", banner_that_cannot_be_moved)
 
     with pytest.raises(OSError, match="No space left"):
         publish(tmp_path)
 
-    assert not (tmp_path / banner_name(DAY)).exists()
-    assert not (tmp_path / thumb_name(DAY)).exists()
-    assert list(tmp_path.glob("*.tmp")) == []
+    assert not (tmp_path / panel_name(DAY)).exists()
+    assert not (tmp_path / GALLERY_NAME).exists()
+
+
+def test_a_render_whose_bytes_are_not_a_picture_publishes_nothing(tmp_path: Path):
+    """A render that exits 0 having written half a file is a state no later run fixes.
+
+    The publish is the only place that can see it: the gallery is built from the
+    files on the volume, and a panel that decodes to nothing is listed exactly like
+    a panel that decodes. Checked before anything is written, so the day that
+    failed is a day the next run draws again.
+    """
+    renditions = drawn(tmp_path)
+    renditions[BANNER.name].image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    with pytest.raises(ValueError, match="not a picture"):
+        publish(tmp_path, renditions=renditions)
+
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_a_day_with_no_panel_is_not_a_day(tmp_path: Path):
+    """The panel is the name the day is published under and the tile is cut from.
+
+    A `KeyError` would name a Python detail; what the caller has to be told is
+    which rendition the call left out.
+    """
+    renditions = drawn(tmp_path)
+    del renditions[PANEL.name]
+
+    with pytest.raises(ValueError, match=f"{PANEL.name} rendition"):
+        publish(tmp_path, renditions=renditions)
 
 
 def test_a_viewer_can_date_the_panel_that_is_hanging_up(tmp_path: Path):
@@ -350,6 +458,8 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
     assert banner_name(DAY) == "panel-2026-03-08-banner.png"
     assert thumb_name(DAY) == "panel-2026-03-08-thumb.png"
     assert prompt_name(DAY) == "panel-2026-03-08.prompt.json"
+    assert rendition_file(DAY, PANEL.name) == panel_name(DAY)
+    assert rendition_file(DAY, BANNER.name) == banner_name(DAY)
 
     publish(tmp_path)
 
@@ -365,28 +475,56 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
         assert (tmp_path / name).is_file(), name
 
 
-def test_the_banner_is_a_band_cut_from_the_panel_and_not_a_second_render(tmp_path: Path):
-    published = publish(tmp_path)
+def test_the_banner_is_the_second_drawing_and_not_a_band_cut_from_the_panel(tmp_path: Path):
+    """The banner's pixels are the banner render's pixels, and cannot be the panel's.
+
+    The panel these fixtures are drawn at is 64 px wide and the banner is 192, so no
+    crop of the one is the other — which is the property the crop machinery used to
+    guarantee the opposite of, and the reason it is deleted rather than defaulted.
+    """
+    renditions = drawn(tmp_path)
+    drawn_edge = left_edge(renditions[BANNER.name].image_path)
+
+    publish(tmp_path, renditions=renditions)
 
     banner = tmp_path / banner_name(DAY)
-    band = left_edge(banner)
-    edge = left_edge(published.panel_path)
+    assert image_size(banner) == BANNER_PX
+    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
+    assert left_edge(banner) == drawn_edge
 
-    assert image_size(banner)[1] < image_size(published.panel_path)[1]
-    assert abs(image_size(banner)[0] - image_size(banner)[1] * BANNER_ASPECT) <= 1
-    # Every pixel of the banner is a pixel of the panel, in one run of the panel's
-    # own rows: a crop. A redraw could not promise that, and would not be free.
-    assert any(edge[i : i + len(band)] == band for i in range(len(edge) - len(band) + 1))
+
+def test_the_publish_stage_cuts_no_banner_any_more(tmp_path: Path):
+    """The crop is gone, and a reintroduced one would be published as a drawing.
+
+    A band cut from the panel and saved under `panel-<day>-banner.png` claims to be
+    the 3:1 drawing the caption composed for and is a third of one; the published
+    names cannot tell the two apart, so this assertion is what can.
+    """
+    for gone in ("BANNER_ASPECT", "BANNER_ANCHOR", "_banner_crop"):
+        assert not hasattr(publish_stage, gone), gone
 
 
 def test_the_thumbnail_is_the_panel_smaller_and_never_bigger(tmp_path: Path):
     big = tmp_path / "big"
-    publish(big, panel=rendered(big, size=1024))
-    assert image_size(big / thumb_name(DAY)) == (THUMB_MAX_PX, THUMB_MAX_PX)
+    publish(big, renditions=drawn(big, panel_px=(800, 480)))
+    assert image_size(big / thumb_name(DAY)) == (THUMB_MAX_PX, 307)
 
     small = tmp_path / "small"
-    publish(small, panel=rendered(small, size=64))
+    publish(small, renditions=drawn(small, panel_px=(64, 64)))
     assert image_size(small / thumb_name(DAY)) == (64, 64)
+
+
+def test_the_thumbnail_is_cut_from_the_panel_and_not_from_the_banner(tmp_path: Path):
+    """The tile is the wall's picture smaller, so it carries the panel's shape.
+
+    The banner is 3:1 and the panel 5:3, and a tile of either is 512 px wide: the
+    aspect ratio is the only thing that shows which bytes it was cut from.
+    """
+    publish(tmp_path, renditions=drawn(tmp_path, panel_px=(800, 480), banner_px=(1536, 512)))
+
+    width, height = image_size(tmp_path / thumb_name(DAY))
+    assert (width, height) == (THUMB_MAX_PX, 307)
+    assert abs(width / height - 800 / 480) < 0.01
 
 
 def test_the_gallery_lists_every_day_the_volume_holds(tmp_path: Path):
@@ -423,8 +561,8 @@ def test_a_day_missing_a_variant_lists_only_the_variants_it_holds(tmp_path: Path
 
 def test_a_banner_is_not_a_day(tmp_path: Path):
     """The index is built from full panels; a variant hangs off a day, it is not one."""
-    (tmp_path / "panel-2026-03-09-banner.png").write_bytes(gradient_png(8))
-    (tmp_path / "panel-2026-13-45.png").write_bytes(gradient_png(8))
+    (tmp_path / "panel-2026-03-09-banner.png").write_bytes(gradient_png(8, 8))
+    (tmp_path / "panel-2026-13-45.png").write_bytes(gradient_png(8, 8))
 
     publish(tmp_path)
 
@@ -456,6 +594,22 @@ def test_the_prompt_artefact_is_the_public_half_of_the_sidecar(tmp_path: Path):
         "activity": "an ambush from behind the sofa",
         "weather_words": "Rain, wet ground",
         "occasion": "Birthday dinner",
+        "renditions": {
+            "panel": {
+                "file": "panel-2026-03-08.png",
+                "prompt": PANEL_PROMPT,
+                "width_px": PANEL_PX[0],
+                "height_px": PANEL_PX[1],
+                "placeholder": False,
+            },
+            "banner": {
+                "file": "panel-2026-03-08-banner.png",
+                "prompt": BANNER_PROMPT,
+                "width_px": BANNER_PX[0],
+                "height_px": BANNER_PX[1],
+                "placeholder": False,
+            },
+        },
     }
 
 
@@ -483,6 +637,36 @@ def test_the_prompt_artefact_holds_no_path_and_no_report_address(tmp_path: Path)
     assert REFERENCE_PHOTO in sidecar
 
 
+def test_a_placeholder_rendition_is_published_beside_the_one_that_arrived(tmp_path: Path):
+    """One drawing that refused is a flat band beside the drawing that did not.
+
+    The day still publishes, and both records say which of the two is flat: a
+    placeholder nobody can identify afterwards is a picture of nothing hanging on
+    the wall with a sidecar that claims it was drawn.
+    """
+    renditions = drawn(tmp_path)
+    renditions[BANNER.name] = draw_placeholder(
+        BANNER,
+        caption(BANNER_PROMPT),
+        seed=20260308,
+        destination=tmp_path / f"render-{DAY.isoformat()}-{BANNER.name}.png",
+        renderer="sd-cli",
+        reason="sd-cli: sd-cli exited 139: CUDA out of memory",
+    )
+
+    publish(tmp_path, renditions=renditions)
+
+    assert image_size(tmp_path / banner_name(DAY)) == (BANNER.width_px, BANNER.height_px)
+    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
+
+    records = provenance(tmp_path)["renditions"]
+    assert records[BANNER.name]["placeholder"] == "sd-cli: sd-cli exited 139: CUDA out of memory"
+    assert records[BANNER.name]["weights"] == []
+    assert records[PANEL.name]["placeholder"] is None
+    assert prompt(tmp_path)["renditions"][BANNER.name]["placeholder"] is True
+    assert prompt(tmp_path)["renditions"][PANEL.name]["placeholder"] is False
+
+
 def test_a_day_with_no_sky_publishes_no_weather_words(tmp_path: Path):
     """A refused sky has no words to publish, and the artefact says so rather than inventing."""
     skyless = DayContext(
@@ -495,7 +679,7 @@ def test_a_day_with_no_sky_publishes_no_weather_words(tmp_path: Path):
     publish_panel(
         skyless,
         caption(),
-        rendered(tmp_path),
+        drawn(tmp_path),
         {},
         scene=SCENE,
         output_dir=tmp_path,

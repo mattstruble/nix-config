@@ -1,10 +1,15 @@
-"""Stage 3: make the picture.
+"""Stage 3: make the pictures.
 
-Two implementations of one `Renderer` contract. `FakeRenderer` writes a
-placeholder PNG and is what the suite runs against — the chain is testable with
-no GPU and no weights on disk. `SdCliRenderer` is the real one: it runs the
-diffusion CLI as a child process, in this container, on the card this container
-was placed on.
+A day is drawn twice: the panel the wall hangs, and the banner a page loads above
+its text. A diffusion model draws one seed at one aspect ratio and cannot redraw
+that same picture wider, so the two shapes are two drawings of one scene brief,
+and the seed is the only thing they are promised to share.
+
+Two implementations of one `Renderer` contract, called once per rendition.
+`FakeRenderer` writes a placeholder PNG and is what the suite runs against — the
+chain is testable with no GPU and no weights on disk. `SdCliRenderer` is the real
+one: it runs the diffusion CLI as a child process, in this container, on the card
+this container was placed on.
 
 Nothing here reaches another host. The stage used to SSH to the box with the
 cards and scp the PNG back, which asked a pod for a hostname and an SSH key in
@@ -27,15 +32,20 @@ from zlib import crc32, compressobj
 from forecats_pipeline.contracts import Caption, PipelineRefusal
 
 __all__ = [
+    "BANNER",
     "MODEL_DIRECTORY_ENV",
+    "PANEL",
     "PHOTO_DIRECTORY_ENV",
+    "RENDITIONS",
     "REPORT_ADDRESS_ENV",
     "WEIGHT_FILE_NAMES",
     "FakeRenderer",
     "Rendered",
+    "Rendition",
     "Renderer",
     "SdCliRenderer",
     "SdCliSettings",
+    "draw_placeholder",
 ]
 
 # sd-cli needs the real `libcuda.so.1` on `LD_LIBRARY_PATH`. Without it CUDA does
@@ -94,6 +104,11 @@ CFG_SCALE = 3.5
 # resident. The allowance is for loading 18 GB of weights on a host whose page
 # cache is competing with a serving model, which has been observed to cost
 # minutes rather than seconds.
+#
+# The budget is one render call's and a nightly spends it once per rendition. The
+# widest rendition drawn, 1536x512, measured 232 s end to end on a TITAN on
+# 2026-12-05 — fewer pixels than the 1024x1024 the 35 s was measured at — so what
+# the allowance buys is the weight load, not the sampling.
 SECONDS_PER_STEP = 35.0
 WEIGHT_LOAD_ALLOWANCE_SECONDS = 420.0
 
@@ -103,26 +118,68 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 @dataclass(frozen=True)
+class Rendition:
+    """One surface the day is drawn for, and the shape it is drawn at.
+
+    The name is the key `COMPOSITION_BY_RENDITION` in the caption stage is keyed
+    by: a surface added here with no clause there is a caption stage that refuses,
+    not a picture drawn at one shape and published under another.
+
+    The sizes are measurements and not preferences. The panel is the e-ink
+    display's 5:3 because the display is the surface the archive is kept for. The
+    banner is 1536x512: of the two 3:1 sizes tried on 2026-12-05 the wider held
+    identity and line work at 232 s on a TITAN, and the narrower 1440x480 fallback
+    the decision carried was never needed.
+    """
+
+    name: str
+    width_px: int
+    height_px: int
+
+    def __post_init__(self) -> None:
+        if not self.name.strip() or self.width_px <= 0 or self.height_px <= 0:
+            raise ValueError(
+                f"{self.name!r} is not a rendition: it needs the name of the surface "
+                "it is drawn for and a positive width and height to draw it at"
+            )
+
+
+PANEL = Rendition("panel", 800, 480)
+BANNER = Rendition("banner", 1536, 512)
+
+# Drawn in this order, and the panel first: it is the file a day is named by, and
+# the bytes every derived rendition is cut from.
+RENDITIONS: tuple[Rendition, ...] = (PANEL, BANNER)
+
+
+@dataclass(frozen=True)
 class Rendered:
-    """A panel that exists, and what it took to draw it.
+    """One rendition that exists, and what it took to draw it.
 
     `weights` and `reference_photos` are paths, not digests: a provenance field
     must not cost a read of the 18 GB it describes, and the digests of what is on
     the volume are the placement step's job (`stage_inputs.py`), taken when the
     bytes arrived.
+
+    `placeholder_reason` is set when nothing was drawn. It rides on the value
+    rather than beside it because a flat colour that cannot be told from a render
+    afterwards is the state this record exists to prevent.
     """
 
-    panel_path: Path
+    rendition: str
+    image_path: Path
     renderer: str
+    prompt: str
     seed: int
     width_px: int
     height_px: int
     weights: tuple[str, ...]
     reference_photos: tuple[Path, ...]
+    placeholder_reason: str | None = None
 
 
 class Renderer(Protocol):
-    """Answers "draw this caption" and says which picture it drew."""
+    """Answers "draw this caption for this surface" and says which picture it drew."""
 
     name: str
 
@@ -130,6 +187,7 @@ class Renderer(Protocol):
         self,
         caption: Caption,
         *,
+        rendition: Rendition,
         seed: int,
         reference_photos: Sequence[Path],
         destination: Path,
@@ -139,9 +197,9 @@ class Renderer(Protocol):
 class FakeRenderer:
     """A `Renderer` that writes a flat-colour PNG and never asks for a GPU.
 
-    The placeholder is a real, decodable PNG at the requested size so that
+    The placeholder is a real, decodable PNG at the rendition's own size so that
     everything downstream — copying, sidecars, the e-ink conversion — sees a
-    panel shaped like the real thing.
+    picture shaped like the real thing, at the shape that rendition has.
     """
 
     name = "fake"
@@ -153,22 +211,70 @@ class FakeRenderer:
         self,
         caption: Caption,
         *,
+        rendition: Rendition,
         seed: int,
         reference_photos: Sequence[Path],
         destination: Path,
     ) -> Rendered:
-        width, height = 64, 64
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(_placeholder_png(width, height, caption.text))
+        destination.write_bytes(
+            _placeholder_png(rendition.width_px, rendition.height_px, caption.text)
+        )
         return Rendered(
-            panel_path=destination,
+            rendition=rendition.name,
+            image_path=destination,
             renderer=self.name,
+            prompt=caption.text,
             seed=seed,
-            width_px=width,
-            height_px=height,
+            width_px=rendition.width_px,
+            height_px=rendition.height_px,
             weights=self._weights,
             reference_photos=tuple(reference_photos),
         )
+
+
+def draw_placeholder(
+    rendition: Rendition,
+    caption: Caption,
+    *,
+    seed: int,
+    destination: Path,
+    renderer: str,
+    reason: str,
+) -> Rendered:
+    """The bytes a rendition that refused is published with.
+
+    A refusal that publishes nothing takes the day's other rendition down with
+    it, and the one that arrived is worth hanging: the wall shows the panel it has,
+    and the band beside it is flat until the next night. The placeholder is a real,
+    decodable PNG at the rendition's own size, so the page, the derived thumbnail
+    and the device pass all see a picture shaped like the one that is missing.
+
+    `reason` travels with it, which is why this returns a `Rendered` and not the
+    bytes: a flat colour is honest only while the sidecar beside it says what it is
+    and why.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(
+        _placeholder_png(
+            rendition.width_px, rendition.height_px, f"{rendition.name}:{caption.text}"
+        )
+    )
+    return Rendered(
+        rendition=rendition.name,
+        image_path=destination,
+        renderer=renderer,
+        prompt=caption.text,
+        seed=seed,
+        width_px=rendition.width_px,
+        height_px=rendition.height_px,
+        # Nothing was drawn, so no weight file was opened and no reference photo
+        # was read: naming the ones the render would have used would let the
+        # sidecar describe a command that never ran.
+        weights=(),
+        reference_photos=(),
+        placeholder_reason=reason,
+    )
 
 
 @dataclass(frozen=True)
@@ -253,22 +359,19 @@ class SdCliRenderer:
         binary: str,
         settings: SdCliSettings,
         *,
-        width_px: int = 1024,
-        height_px: int = 1024,
         timeout_seconds: float = RENDER_TIMEOUT_SECONDS,
     ) -> None:
         if not binary.strip():
             raise ValueError("binary must be the diffusion CLI to run")
         self._binary = binary
         self._settings = settings
-        self._width_px = width_px
-        self._height_px = height_px
         self._timeout_seconds = timeout_seconds
 
     def render(
         self,
         caption: Caption,
         *,
+        rendition: Rendition,
         seed: int,
         reference_photos: Sequence[Path],
         destination: Path,
@@ -280,10 +383,12 @@ class SdCliRenderer:
         if absent:
             return PipelineRefusal(stage="render", reason=self._absent_reason(absent))
 
-        # The CLI writes the panel itself, so the directory has to exist first
+        # The CLI writes the picture itself, so the directory has to exist first
         # and a refusal after this point may leave a partial file behind.
         destination.parent.mkdir(parents=True, exist_ok=True)
-        argv = self._command(caption, seed=seed, reference_photos=reference_photos, destination=destination)
+        argv = self._command(
+            caption, rendition, seed=seed, reference_photos=reference_photos, destination=destination
+        )
         log = self._run(argv)
         if isinstance(log, PipelineRefusal):
             return log
@@ -305,11 +410,13 @@ class SdCliRenderer:
             )
 
         return Rendered(
-            panel_path=destination,
+            rendition=rendition.name,
+            image_path=destination,
             renderer=self.name,
+            prompt=caption.text,
             seed=seed,
-            width_px=self._width_px,
-            height_px=self._height_px,
+            width_px=rendition.width_px,
+            height_px=rendition.height_px,
             weights=self._settings.weights,
             reference_photos=tuple(reference_photos),
         )
@@ -366,6 +473,7 @@ class SdCliRenderer:
     def _command(
         self,
         caption: Caption,
+        rendition: Rendition,
         *,
         seed: int,
         reference_photos: Sequence[Path],
@@ -398,9 +506,9 @@ class SdCliRenderer:
             "--seed",
             str(seed),
             "-W",
-            str(self._width_px),
+            str(rendition.width_px),
             "-H",
-            str(self._height_px),
+            str(rendition.height_px),
             "-o",
             str(destination),
         ]

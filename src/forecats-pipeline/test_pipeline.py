@@ -9,10 +9,12 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import day_context
 import forecats_pipeline
+import pytest
 from conftest import (
     DAY,
     DAY_ICS,
@@ -55,11 +57,15 @@ from forecats_pipeline.publish_stage import (
     thumb_name,
 )
 from forecats_pipeline.render_stage import (
+    BANNER,
     MODEL_DIRECTORY_ENV,
+    PANEL,
+    RENDITIONS,
     REPORT_ADDRESS_ENV,
     FakeRenderer,
     SdCliSettings,
 )
+from PIL import Image
 
 # The two source trees, as the interpreter running the suite found them: the
 # subprocess tests below start the entry point the way the package's wrapper does.
@@ -70,19 +76,23 @@ SOURCE_ROOTS = os.pathsep.join(
 # A stand-in for the diffusion CLI: it records what it was asked for and writes
 # the picture it was promised. `sys.executable` rather than `/bin/sh` because a
 # shebang has to name an interpreter that exists wherever the suite runs. The
-# picture it writes is a real PNG read off disk: the publish step cuts its banner
-# and thumbnail out of the bytes the render left behind, so a file that is only a
-# PNG header is a panel that cannot be cropped.
+# picture it writes is a real PNG read off disk: the publish step cuts its gallery
+# tile out of the bytes a render left behind, so a file that is only a PNG header
+# is a panel that cannot be scaled.
+#
+# One line of JSON per invocation, appended: a nightly runs the CLI once per
+# rendition, and a log the second call overwrote would hide the first.
 FAKE_CLI = '''#!{interpreter}
 import json, os, pathlib, sys
 
 argv = sys.argv[1:]
 pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(pathlib.Path({panel!r}).read_bytes())
-pathlib.Path(os.environ["FAKE_CLI_LOG"]).write_text(json.dumps({{
-    "argv": argv,
-    "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
-    "nvidia_visible_devices": os.environ.get("NVIDIA_VISIBLE_DEVICES"),
-}}), encoding="utf-8")
+with open(os.environ["FAKE_CLI_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({{
+        "argv": argv,
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+        "nvidia_visible_devices": os.environ.get("NVIDIA_VISIBLE_DEVICES"),
+    }}) + "\\n")
 '''
 
 # Read by the pipeline from its environment, and absent from a render pod: no
@@ -131,6 +141,33 @@ def _rain() -> Fetched[WeatherDay]:
 
 def place() -> Location:
     return Location("New York", 40.7128, -74.006, "America/New_York")
+
+
+class SelectiveRenderer:
+    """A `Renderer` that refuses the renditions it was told to and draws the rest."""
+
+    name = "selective"
+
+    def __init__(self, refuses: Sequence[str] = ()) -> None:
+        self._refuses = set(refuses)
+        self._draws = FakeRenderer(weights=("/refs/model.gguf",))
+
+    def render(self, caption, *, rendition, seed, reference_photos, destination):
+        if rendition.name in self._refuses:
+            return PipelineRefusal(stage="render", reason=f"{rendition.name}: the card went away")
+        return self._draws.render(
+            caption,
+            rendition=rendition,
+            seed=seed,
+            reference_photos=reference_photos,
+            destination=destination,
+        )
+
+
+def image_size(path: Path) -> tuple[int, int]:
+    """The shape a published file actually is, read off its own header."""
+    with Image.open(path) as image:
+        return image.size
 
 
 def nightly_argv(output_dir: Path, day: str = DAY.isoformat()) -> list[str]:
@@ -228,6 +265,100 @@ def test_one_run_cuts_the_banner_and_the_thumbnail_and_indexes_the_day(tmp_path:
     assert entry["prompt"] == prompt_name(DAY)
 
 
+def test_one_run_draws_the_panel_and_the_banner_and_no_square(tmp_path: Path):
+    """The night's whole output, at the shapes the two surfaces have.
+
+    The 1024x1024 square is not deprecated but gone, so the assertion that matters
+    is the negative one: nothing this run published is square, and the tile is the
+    panel's 5:3 rather than a second drawing.
+    """
+    run(tmp_path)
+
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
+    assert image_size(tmp_path / banner_name(DAY)) == (1536, 512)
+    assert image_size(tmp_path / thumb_name(DAY)) == (512, 307)
+    assert [path.name for path in tmp_path.glob("*.png") if image_size(path) == (1024, 1024)] == []
+
+
+@pytest.mark.parametrize("refused", [PANEL.name, BANNER.name])
+def test_a_rendition_that_refused_is_a_placeholder_beside_the_one_that_arrived(
+    tmp_path: Path, refused: str
+):
+    """One drawing down is a day with one drawing, not a day with no files.
+
+    Either of the two may be the one the card lost, and the day publishes either
+    way: the wall hangs what arrived, the flat band says which one did not, and the
+    gallery tile is still cut at the panel's shape even when the panel is the flat
+    one.
+    """
+    other = BANNER.name if refused == PANEL.name else PANEL.name
+
+    published = run(tmp_path, renderer=SelectiveRenderer(refuses=[refused]))
+
+    assert isinstance(published, Published)
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
+    assert image_size(tmp_path / banner_name(DAY)) == (1536, 512)
+    assert image_size(tmp_path / thumb_name(DAY)) == (512, 307)
+
+    records = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))["renditions"]
+    assert records[refused]["placeholder"] == f"{refused}: the card went away"
+    assert records[other]["placeholder"] is None
+    assert sorted(read_gallery(tmp_path)["days"][0]["variants"]) == ["banner", "full", "thumb"]
+
+
+@pytest.mark.parametrize(
+    ("refuses", "plated"),
+    [([], True), ([PANEL.name], False)],
+    ids=["the panel was drawn", "the panel refused"],
+)
+def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
+    tmp_path: Path, monkeypatch, refuses: list[str], plated: bool
+):
+    """A weather box over a flat colour states a forecast on a picture that is not there.
+
+    The plate is the one place the numbers were verified rather than interpreted, so
+    it goes on the panel when there is a panel; a placeholder's whole claim is that
+    nothing was drawn, and a plate on it would be the one published thing about that
+    day contradicting the sidecar beside it.
+    """
+    asked_for: list[Path] = []
+    plate_bytes = gradient_png(800, 480)
+
+    def plate(panel, weather, for_day, occasions, *, font_path=None):
+        asked_for.append(panel)
+        return plate_bytes
+
+    monkeypatch.setattr("forecats_pipeline.pipeline.overlay_forecast", plate)
+
+    run(
+        tmp_path,
+        renderer=SelectiveRenderer(refuses=refuses),
+        overlay_font=Path("/nix/store/x-dejavu-fonts/share/fonts/truetype/DejaVuSans-Bold.ttf"),
+    )
+
+    published = tmp_path / panel_name(DAY)
+    if plated:
+        assert published.read_bytes() == plate_bytes
+    else:
+        assert asked_for == []
+        assert image_size(published) == (800, 480)
+        assert published.read_bytes() != plate_bytes
+
+
+def test_a_day_whose_every_rendition_refused_publishes_nothing(tmp_path: Path):
+    """Two placeholders is not a day: it is a day the next run cannot redraw.
+
+    The panel is the file a second run looks for and skips on, so a published flat
+    colour is permanent. Refusing instead leaves the date unwritten and the nightly
+    free to draw it on the next attempt.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[r.name for r in RENDITIONS]))
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "render"
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_the_published_prompt_names_no_path_and_no_address(tmp_path: Path):
     """The caption is published; the paths the render read and the inbox are not.
 
@@ -266,9 +397,10 @@ def test_the_sidecar_records_the_style_the_day_was_drawn_in(tmp_path: Path):
 
     record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
     styles = two_pets().art_styles
+    seed = record["renditions"][PANEL.name]["seed"]
 
     assert record["style"] in styles
-    assert record["style"] == styles[record["seed"] % len(styles)]
+    assert record["style"] == styles[seed % len(styles)]
 
 
 def test_the_sidecar_names_a_private_feed_by_its_label_not_its_address(
@@ -638,7 +770,7 @@ def test_the_entry_point_renders_with_no_host_and_no_ssh_credentials(tmp_path: P
     bin_dir.mkdir()
     fake_cli = bin_dir / "sd-cli"
     drawn = tmp_path / "cli-drew.png"
-    drawn.write_bytes(gradient_png(16))
+    drawn.write_bytes(gradient_png(16, 16))
     fake_cli.write_text(
         FAKE_CLI.format(interpreter=sys.executable, panel=str(drawn)), encoding="utf-8"
     )
@@ -717,16 +849,29 @@ def test_the_entry_point_renders_with_no_host_and_no_ssh_credentials(tmp_path: P
     assert run.returncode == 0, run.stdout + run.stderr
     assert (tmp_path / "panels" / panel_name(DAY)).is_file()
 
-    asked = json.loads(log.read_text(encoding="utf-8"))
-    assert asked["nvidia_visible_devices"] == "1"
-    assert asked["cuda_visible_devices"] is None
-    assert asked["argv"].count("-r") == 2
+    # One line per rendition: the nightly runs the CLI once for the panel and once
+    # for the banner, and the only evidence of the first is the line it left.
+    asked = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    shapes = [
+        (command["argv"][command["argv"].index("-W") + 1], command["argv"][command["argv"].index("-H") + 1])
+        for command in asked
+    ]
+    assert shapes == [("800", "480"), ("1536", "512")]
+    assert [command["nvidia_visible_devices"] for command in asked] == ["1", "1"]
+    assert [command["cuda_visible_devices"] for command in asked] == [None, None]
+    assert all(command["argv"].count("-r") == 2 for command in asked)
 
     record = json.loads((tmp_path / "panels" / provenance_name(DAY)).read_text(encoding="utf-8"))
-    assert record["renderer"] == "sd-cli"
+    renditions = record["renditions"]
+    assert [entry["renderer"] for entry in renditions.values()] == ["sd-cli", "sd-cli"]
     assert record["report_address"] == "owner@example.invalid"
-    assert record["weights"] == [settings.diffusion_model, settings.vae, settings.text_encoder]
-    assert record["reference_photos"] == [
+    assert renditions[PANEL.name]["weights"] == [
+        settings.diffusion_model,
+        settings.vae,
+        settings.text_encoder,
+    ]
+    assert renditions[PANEL.name]["reference_photos"] == [
         str(pictures / "milo.jpg"),
         str(pictures / "mochi.jpg"),
     ]
+    assert renditions[BANNER.name]["seed"] == renditions[PANEL.name]["seed"]

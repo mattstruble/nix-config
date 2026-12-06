@@ -10,7 +10,17 @@ import pytest
 from conftest import REPORT_INBOX
 from forecats_pipeline import render_stage
 from forecats_pipeline.contracts import Caption, PipelineRefusal
-from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, FakeRenderer, SdCliRenderer, SdCliSettings
+from forecats_pipeline.render_stage import (
+    BANNER,
+    PANEL,
+    RENDITIONS,
+    REPORT_ADDRESS_ENV,
+    FakeRenderer,
+    Rendition,
+    SdCliRenderer,
+    SdCliSettings,
+    draw_placeholder,
+)
 
 CAPTION = Caption(text="a rainy street", template_hash="abc", style="risograph")
 CLI = "/nix/store/x/bin/sd-cli"
@@ -49,6 +59,21 @@ class FakeProcesses:
         return [command[0] for command in self.calls]
 
 
+class DrawingProcesses(FakeProcesses):
+    """The CLI answered with a success and the picture it promised.
+
+    A render that exits 0 having written nothing is refused, so a test that wants
+    the returned `Rendered` has to hand over the file too.
+    """
+
+    def __call__(self, argv, *args, **kwargs) -> subprocess.CompletedProcess:
+        result = super().__call__(argv, *args, **kwargs)
+        if result.returncode == 0:
+            command = list(argv)
+            Path(command[command.index("-o") + 1]).write_bytes(b"\x89PNG\r\n\x1a\n")
+        return result
+
+
 def weights(root: Path) -> SdCliSettings:
     """The four weight files a render opens, as files that exist under `root`."""
     settings = SdCliSettings(root, report_address=REPORT_INBOX)
@@ -79,10 +104,10 @@ def one_card_pinned(monkeypatch):
 
 def test_the_fake_renderer_draws_a_panel_of_the_size_it_claims(tmp_path: Path):
     rendered = FakeRenderer().render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
-    assert png_size(rendered.panel_path) == (rendered.width_px, rendered.height_px)
+    assert png_size(rendered.image_path) == (rendered.width_px, rendered.height_px)
     assert rendered.renderer == "fake"
 
 
@@ -92,7 +117,7 @@ def test_the_real_renderer_runs_the_cli_with_the_named_weights(tmp_path: Path, m
     settings = weights(tmp_path / "weights")
 
     SdCliRenderer(CLI, settings).render(
-        CAPTION, seed=20260308, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=20260308, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     command = processes.calls[0]
@@ -119,7 +144,7 @@ def test_the_render_is_one_local_process_and_no_remote_shell(tmp_path: Path, mon
     monkeypatch.setattr(render_stage.subprocess, "run", processes)
 
     SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert processes.started == [CLI]
@@ -136,10 +161,10 @@ def test_the_picture_lands_where_the_pipeline_said_it_would(tmp_path: Path, monk
     destination = tmp_path / "out" / "render-2026-03-08.png"
 
     rendered = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=destination
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=destination
     )
 
-    assert rendered.panel_path == destination
+    assert rendered.image_path == destination
     assert destination.is_file()
 
 
@@ -149,7 +174,7 @@ def test_the_reference_photos_travel_by_path_and_switch_on_index(tmp_path: Path,
     pictures = photos(tmp_path / "photos", "milo.jpg", "mochi.jpg")
 
     SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=pictures, destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=pictures, destination=tmp_path / "panel.png"
     )
 
     command = processes.calls[0]
@@ -164,7 +189,7 @@ def test_no_photos_means_no_reference_flags(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(render_stage.subprocess, "run", processes)
 
     SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert "-r" not in processes.calls[0]
@@ -182,7 +207,7 @@ def test_a_missing_reference_photo_refuses_rather_than_inventing_a_cat(tmp_path,
     absent = tmp_path / "photos" / "mochi.jpg"
 
     refusal = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[absent], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[absent], destination=tmp_path / "panel.png"
     )
 
     assert isinstance(refusal, PipelineRefusal)
@@ -207,7 +232,7 @@ def test_a_directory_holding_no_weights_refuses_before_the_cli_is_spawned(tmp_pa
     empty.mkdir()
 
     refusal = SdCliRenderer(CLI, SdCliSettings(empty, report_address=REPORT_INBOX)).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert isinstance(refusal, PipelineRefusal)
@@ -224,7 +249,7 @@ def test_a_weight_the_volume_does_not_carry_is_refused_before_the_cli(tmp_path, 
     Path(settings.diffusion_model).unlink()
 
     refusal = SdCliRenderer(CLI, settings).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert settings.diffusion_model in refusal.reason
@@ -237,7 +262,7 @@ def test_a_render_that_dies_is_a_refusal_naming_the_exit_and_the_cause(tmp_path:
     monkeypatch.setattr(render_stage.subprocess, "run", processes)
 
     refusal = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert refusal.stage == "render"
@@ -252,7 +277,7 @@ def test_a_render_that_outlives_its_budget_is_a_refusal(tmp_path: Path, monkeypa
     monkeypatch.setattr(render_stage.subprocess, "run", hang)
 
     refusal = SdCliRenderer(CLI, weights(tmp_path / "weights"), timeout_seconds=600.0).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert "exceeded 600s" in refusal.reason
@@ -292,7 +317,7 @@ def test_a_cpu_fallback_is_refused_rather_than_rendered(
     (tmp_path / "panel.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 
     outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert isinstance(outcome, PipelineRefusal)
@@ -306,7 +331,7 @@ def test_a_zero_exit_that_wrote_no_picture_is_a_refusal(tmp_path: Path, monkeypa
     monkeypatch.setattr(render_stage.subprocess, "run", processes)
 
     outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert isinstance(outcome, PipelineRefusal)
@@ -330,7 +355,7 @@ def test_no_card_pinned_refuses_before_the_model_is_loaded(tmp_path: Path, monke
         monkeypatch.setenv(render_stage.DEVICE_PIN_ENV, pin)
 
     outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     assert isinstance(outcome, PipelineRefusal)
@@ -358,7 +383,7 @@ def test_the_pinned_card_reaches_the_cli_unchanged(tmp_path: Path, monkeypatch, 
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
 
     SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     environment = processes.environments[0]
@@ -381,7 +406,7 @@ def test_the_cli_inherits_the_card_this_process_was_given(tmp_path: Path, monkey
     monkeypatch.setattr(render_stage, "GPU_DRIVER_DIRECTORY", str(tmp_path))
 
     SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
-        CAPTION, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
     )
 
     environment = processes.environments[0]
@@ -405,6 +430,7 @@ def test_a_card_is_named_only_when_the_caller_asks_for_one(tmp_path: Path, monke
 
     SdCliRenderer(CLI, settings).render(
         CAPTION,
+        rendition=PANEL,
         seed=1,
         reference_photos=photos(tmp_path / "photos", "milo.jpg"),
         destination=tmp_path / "panel.png",
@@ -452,3 +478,111 @@ def test_the_timeout_covers_the_schedule_it_is_given():
 
     assert render_stage.RENDER_TIMEOUT_SECONDS > sampling
     assert render_stage.RENDER_TIMEOUT_SECONDS < sampling * 2, "not a licence to hang forever"
+
+
+def test_the_day_is_drawn_at_the_shapes_its_two_surfaces_have():
+    """The panel is the e-ink display's 5:3 and the banner a dashboard's 3:1.
+
+    Both numbers are measurements of a surface, not preferences, and the square
+    they replaced is what no longer exists: a run that drew it would publish a
+    picture no surface of the house is the right shape for.
+    """
+    assert [(r.name, r.width_px, r.height_px) for r in RENDITIONS] == [
+        ("panel", 800, 480),
+        ("banner", 1536, 512),
+    ]
+
+
+def test_a_rendition_without_a_surface_or_a_shape_is_refused_where_it_is_named():
+    with pytest.raises(ValueError, match="positive width and height"):
+        Rendition("   ", 800, 480)
+    with pytest.raises(ValueError, match="positive width and height"):
+        Rendition("banner", 1536, 0)
+
+
+def test_each_rendition_reaches_the_cli_at_its_own_shape(tmp_path: Path, monkeypatch):
+    """One CLI call per rendition, and the shape is the only thing that differs.
+
+    A diffusion model draws one seed at one aspect ratio, so the two surfaces are
+    two calls; the frame each is asked for is the line that decides which of the
+    two pictures a caller gets back.
+    """
+    processes = FakeProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    settings = weights(tmp_path / "weights")
+    renderer = SdCliRenderer(CLI, settings)
+
+    for rendition in RENDITIONS:
+        renderer.render(
+            CAPTION,
+            rendition=rendition,
+            seed=20260308,
+            reference_photos=[],
+            destination=tmp_path / f"{rendition.name}.png",
+        )
+
+    shapes = [
+        (command[command.index("-W") + 1], command[command.index("-H") + 1])
+        for command in processes.calls
+    ]
+    assert shapes == [("800", "480"), ("1536", "512")]
+    assert "1024" not in " ".join(processes.calls[0])
+
+
+def test_both_renditions_are_drawn_from_one_seed_one_style_and_one_set_of_photos(
+    tmp_path: Path, monkeypatch
+):
+    """Two drawings of one scene: everything but the frame is the same call.
+
+    The seed is the date and the reference photos are the animals, so a banner that
+    drifted from the panel in either of those is a different day's picture, and the
+    sidecar would name one payload for two files.
+    """
+    processes = DrawingProcesses()
+    monkeypatch.setattr(render_stage.subprocess, "run", processes)
+    settings = weights(tmp_path / "weights")
+    pictures = photos(tmp_path / "photos", "milo.jpg", "mochi.jpg")
+    renderer = SdCliRenderer(CLI, settings)
+
+    drawn = [
+        renderer.render(
+            CAPTION,
+            rendition=rendition,
+            seed=20260308,
+            reference_photos=pictures,
+            destination=tmp_path / f"{rendition.name}.png",
+        )
+        for rendition in RENDITIONS
+    ]
+
+    assert len(processes.calls) == 2
+    seeds = {command[command.index("--seed") + 1] for command in processes.calls}
+    assert seeds == {"20260308"}
+    assert {tuple(r.reference_photos) for r in drawn} == {tuple(pictures)}
+    assert {r.seed for r in drawn} == {20260308}
+    assert [(r.rendition, r.width_px, r.height_px) for r in drawn] == [
+        ("panel", 800, 480),
+        ("banner", 1536, 512),
+    ]
+
+
+def test_a_placeholder_is_a_picture_at_the_shape_of_the_one_that_refused(tmp_path: Path):
+    """A rendition that refused still has to be a file the page can lay out.
+
+    The placeholder is drawn at the size the missing picture would have been, and
+    carries the reason rather than the weights: a sidecar that named the weight
+    files a render never ran would describe a command that never happened.
+    """
+    rendered = draw_placeholder(
+        BANNER,
+        CAPTION,
+        seed=20260308,
+        destination=tmp_path / "out" / "render-2026-03-08-banner.png",
+        renderer="sd-cli",
+        reason="sd-cli: no card pinned",
+    )
+
+    assert png_size(rendered.image_path) == (1536, 512)
+    assert rendered.placeholder_reason == "sd-cli: no card pinned"
+    assert rendered.weights == ()
+    assert rendered.prompt == CAPTION.text

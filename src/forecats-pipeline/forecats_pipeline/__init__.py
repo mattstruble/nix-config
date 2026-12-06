@@ -4,8 +4,8 @@ Public interface, one callable per stage boundary so an n8n node can wrap each
 one without reaching inside:
 
   build_day_context(day, location, ...)  -> DayContext | PipelineRefusal
-  draft_caption(context, household, scene) -> Caption
-  renderer.render(caption, ...)          -> Rendered | PipelineRefusal
+  draft_caption(context, household, scene, rendition=...) -> Caption
+  renderer.render(caption, rendition, ...) -> Rendered | PipelineRefusal
   overlay_forecast(panel, weather, ...)  -> bytes
   publish_panel(...)                     -> Published
 
@@ -38,9 +38,17 @@ from forecats_pipeline.household import load_household
 from forecats_pipeline.overlay_stage import overlay_forecast
 from forecats_pipeline.pipeline import Skipped, run_nightly
 from forecats_pipeline.publish_stage import publish_panel, read_freshness
-from forecats_pipeline.render_stage import FakeRenderer, Renderer, SdCliRenderer
+from forecats_pipeline.render_stage import (
+    PANEL,
+    RENDITIONS,
+    FakeRenderer,
+    Rendition,
+    Renderer,
+    SdCliRenderer,
+)
 
 __all__ = [
+    "PANEL",
     "Caption",
     "DayContext",
     "FakeRenderer",
@@ -50,7 +58,9 @@ __all__ = [
     "Pet",
     "PipelineRefusal",
     "Published",
+    "RENDITIONS",
     "Renderer",
+    "Rendition",
     "SdCliRenderer",
     "Skipped",
     "Staleness",

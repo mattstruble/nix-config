@@ -4,6 +4,8 @@ Running this twice for the same date is not a bug and not a re-render. The
 second run finds the panel that is already published and stops, because the
 file is named by date and a second render would replace the only record of the
 first — the provenance sidecar would describe a picture that no longer exists.
+The day it draws is two pictures, the panel and the banner, and the panel is the
+one that date is named by: it is the file this check looks for.
 
 Everything that touches the outside world is constructed here and nowhere
 else: the providers, the fetcher, the renderer, the calendar feed URL. The
@@ -13,7 +15,7 @@ stub feed and a fake renderer and no GPU in sight.
 
 import argparse
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -25,7 +27,7 @@ from day_context.weather_open_meteo import OpenMeteoWeatherProvider
 from forecats_pipeline.activity_stage import ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
 from forecats_pipeline.caption_stage import draft_caption, table_scene
-from forecats_pipeline.contracts import Household, PipelineRefusal, Published, day_seed
+from forecats_pipeline.contracts import Caption, Household, PipelineRefusal, Published, day_seed
 from forecats_pipeline.day_context_stage import (
     CachingFetcher,
     PayloadLog,
@@ -39,11 +41,15 @@ from forecats_pipeline.overlay_stage import overlay_forecast
 from forecats_pipeline.publish_stage import FRESHNESS_NAME, existing_panel, publish_panel
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
+    PANEL,
+    RENDITIONS,
     REPORT_ADDRESS_ENV,
     FakeRenderer,
+    Rendered,
     Renderer,
     SdCliRenderer,
     SdCliSettings,
+    draw_placeholder,
 )
 
 __all__ = [
@@ -199,32 +205,75 @@ def run_nightly(
         )
         print(f"scene: table fallback ({why})")
         scene = table_scene(context, household)
-    caption = draft_caption(context, household, scene, location=location.name)
     # The seed is the date: re-running a date would reproduce the same picture,
     # and a provenance file that names a seed names the day it belongs to. The
     # day's art style comes from the same number, so a re-render reproduces the
-    # style its sidecar names too.
+    # style its sidecar names too. It is one number for both surfaces, and the
+    # only thing the two drawings are promised to have in common: a diffusion
+    # model draws one seed at one aspect ratio and cannot redraw it wider.
     seed = day_seed(day)
-    rendered = renderer.render(
-        caption,
+    # Derived from the pets, not passed separately: the prompt numbers the
+    # reference images by position, so a list that could be reordered apart
+    # from the caption would point `<Picture 1>` at the wrong animal.
+    reference_photos = [pet.reference_photo for pet in household.pets]
+    # One scene brief, one caption per surface: the composition clause is the only
+    # line a rendition changes, and it is the line that names the shape to draw.
+    captions = {
+        rendition.name: draft_caption(
+            context, household, scene, location=location.name, rendition=rendition.name
+        )
+        for rendition in RENDITIONS
+    }
+    drawn = _draw_day(
+        renderer,
+        captions,
+        for_day=day,
         seed=seed,
-        # Derived from the pets, not passed separately: the prompt numbers the
-        # reference images by position, so a list that could be reordered apart
-        # from the caption would point `<Picture 1>` at the wrong animal.
-        reference_photos=[pet.reference_photo for pet in household.pets],
-        destination=output_dir / f"render-{day.isoformat()}.png",
+        reference_photos=reference_photos,
+        output_dir=output_dir,
     )
-    if isinstance(rendered, PipelineRefusal):
-        return rendered
+    refused = {name: source.placeholder_reason for name, source in drawn.items()}
+    if all(reason is not None for reason in refused.values()):
+        # A placeholder exists so that one refused drawing does not take the other
+        # down. With nothing drawn there is no picture to hang, and publishing two
+        # flat colours would end the night for good: the next run finds the panel and
+        # skips, so the day could never be drawn. Refusing keeps it redrawable, and
+        # the placeholders that stood in for the day are taken back with the refusal —
+        # a flat colour left in the published directory is a file a hand may hang.
+        for source in drawn.values():
+            source.image_path.unlink(missing_ok=True)
+        # One copy of each reason: two renders of one day usually fail for one
+        # cause — a volume that mounted empty, a card that was never pinned — and a
+        # nightly's whole output is the one line it leaves in a log.
+        causes = list(dict.fromkeys(reason for reason in refused.values() if reason is not None))
+        return PipelineRefusal(
+            stage="render",
+            reason=(
+                f"nothing was drawn for {day} — {'; '.join(causes)} — and a day of "
+                "placeholders is a day no later run would redraw"
+            ),
+        )
 
     # The overlay is opt-in: pass a font and the numbers are drawn by us and
     # cannot be wrong. Pass nothing and the picture carries no numbers at all —
     # the caption no longer asks the model to paint a weather box, and where the
-    # forecast surfaces instead is a decision the owner has not taken.
-    if overlay_font is not None and context.weather is not None:
-        rendered.panel_path.write_bytes(
+    # forecast surfaces instead is a decision the owner has not taken. It is drawn
+    # on the panel alone: the plate is the wall's, and a banner carrying a second
+    # copy of the same numbers would be two plates to keep legible.
+    #
+    # And it follows the drawing rather than the surface. A plate is a forecast
+    # stated as fact over a picture, and over a placeholder it would be a weather
+    # box on a flat colour — the one published thing about that day that claimed a
+    # render had happened.
+    panel = drawn[PANEL.name]
+    if (
+        overlay_font is not None
+        and context.weather is not None
+        and panel.placeholder_reason is None
+    ):
+        panel.image_path.write_bytes(
             overlay_forecast(
-                rendered.panel_path,
+                panel.image_path,
                 context.weather,
                 day,
                 context.occasions,
@@ -234,8 +283,8 @@ def run_nightly(
 
     return publish_panel(
         context,
-        caption,
-        rendered,
+        captions[PANEL.name],
+        drawn,
         payloads.bodies() if payloads else {},
         # The scene the caption was written from, passed on because the published
         # prompt artefact names the activity: the words a viewer reads beside the
@@ -245,6 +294,51 @@ def run_nightly(
         report_address=report_address,
         published_at=published_at,
     )
+
+
+def _draw_day(
+    renderer: Renderer,
+    captions: Mapping[str, Caption],
+    *,
+    for_day: date,
+    seed: int,
+    reference_photos: Sequence[Path],
+    output_dir: Path,
+) -> dict[str, Rendered]:
+    """Draw every rendition of the day, one render call each, and never stop at one.
+
+    A rendition that refused is published as a placeholder rather than ending the
+    run: the day's other drawing arrived, and the wall shows what it has. The
+    reason is printed and travels into the sidecar, because a flat band that reads
+    as a picture is the one failure this stage must not leave unmarked.
+
+    The scratch name is per rendition. Two renders of one date sharing one name
+    would write over each other before either was published, and the second would
+    be published as the first.
+    """
+    drawn: dict[str, Rendered] = {}
+    for rendition in RENDITIONS:
+        caption = captions[rendition.name]
+        destination = output_dir / f"render-{for_day.isoformat()}-{rendition.name}.png"
+        outcome = renderer.render(
+            caption,
+            rendition=rendition,
+            seed=seed,
+            reference_photos=reference_photos,
+            destination=destination,
+        )
+        if isinstance(outcome, PipelineRefusal):
+            print(f"render: {rendition.name} is a placeholder ({outcome.reason})")
+            outcome = draw_placeholder(
+                rendition,
+                caption,
+                seed=seed,
+                destination=destination,
+                renderer=renderer.name,
+                reason=outcome.reason,
+            )
+        drawn[rendition.name] = outcome
+    return drawn
 
 
 def main(argv: Sequence[str] | None = None) -> int:

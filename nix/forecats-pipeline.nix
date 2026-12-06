@@ -236,16 +236,25 @@
           # colour, so a published file carrying more than one is what says the
           # overlay ran and opened the font it was handed: a panel published with
           # its plate missing is otherwise a panel that looks published.
-          PANEL="$panels/panel-$day.png" python3 <<'PY'
+          PANEL="$panels/panel-$day.png" BANNER="$panels/panel-$day-banner.png" python3 <<'PY'
           import os
 
           from PIL import Image
 
           panel = Image.open(os.environ["PANEL"]).convert("RGB")
+          banner = Image.open(os.environ["BANNER"]).convert("RGB")
           # A w×h image holds at most w×h colours, so this is the one bound
           # `getcolors` cannot answer with None.
           plate = panel.getcolors(maxcolors=panel.width * panel.height)
           assert len(plate) > 1, f"{os.environ['PANEL']} is a flat field: no forecast plate"
+
+          # The two drawings are drawn and not derived: the wall's 5:3 and the
+          # dashboard header's 3:1. Asserted as ratios, because the numbers belong to
+          # the render stage and a copy of them here is a value free to drift. A night
+          # that went back to one square and cropped it would publish every file this
+          # build already checks for, and fail only here.
+          assert panel.width * 3 == panel.height * 5, panel.size
+          assert banner.width == banner.height * 3, banner.size
           PY
 
           # Existence is not the report address. The grant obliges the owner to keep a
@@ -272,7 +281,11 @@
           # it drew in, and named it from the list the owner edits.
           with open(os.environ["HOUSEHOLD"], encoding="utf-8") as handle:
               styles = yaml.safe_load(handle)["art_styles"]
-          assert record["style"] == styles[record["seed"] % len(styles)], record["style"]
+          # The seed and the style are the day's and both are recorded once per
+          # rendition: the pair is what a re-render reproduces, so the check reads the
+          # panel's own entry rather than a copy of it above the renditions.
+          seed = record["renditions"]["panel"]["seed"]
+          assert record["style"] == styles[seed % len(styles)], record["style"]
           PY
 
           # A build has no weights, so the real renderer has nowhere to read from —

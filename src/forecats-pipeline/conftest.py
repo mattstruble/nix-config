@@ -26,15 +26,18 @@ MORNING = datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
 REPORT_INBOX = "owner@example.invalid"
 
 
-def gradient_png(size: int) -> bytes:
+def gradient_png(width: int, height: int) -> bytes:
     """A decodable PNG whose every row differs from the row above it.
 
-    The publish step cuts the banner and the thumbnail out of a panel's own bytes,
-    so a stand-in for a rendered panel has to be a picture Pillow can open, and a
-    flat field could not tell a crop of it from a redraw of something else.
+    The publish step cuts the gallery tile out of a panel's own bytes and moves the
+    banner render's bytes to their published name, so a stand-in for a drawn picture
+    has to be a picture Pillow can open, and a flat field could not tell a tile of
+    it from a redraw of something else. The two sizes are separate arguments because
+    the day's two drawings are not square, and which one a fixture stands for is
+    what its tests read off the aspect ratio.
     """
     buffer = BytesIO()
-    Image.linear_gradient("L").resize((size, size)).convert("RGB").save(buffer, format="PNG")
+    Image.linear_gradient("L").resize((width, height)).convert("RGB").save(buffer, format="PNG")
     return buffer.getvalue()
 
 

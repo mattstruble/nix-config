@@ -1,8 +1,16 @@
-"""Stage 4: put the panel where it is read, and write down how it was made.
+"""Stage 4: put the day where it is read, and write down how it was made.
 
-The panel is what the viewer sees, and the banner and the thumbnail are the same
-picture at the shapes a page can hold — cropped and scaled from those bytes, so
-what hangs on the wall and what loads in a banner are one drawing and not two.
+The day arrives as two drawings of one scene brief: the panel, at the shape the
+wall has, and the banner, at the 3:1 shape a page's header has. They are two
+drawings because a diffusion model draws one seed at one aspect ratio and cannot
+redraw that same picture wider; the crop this stage used to cut from the panel's
+bytes is what they replaced, and it cost two-thirds of a picture to get a band
+across the faces.
+
+The thumbnail is the one rendition still derived, and it is derived from the
+panel's own bytes: the gallery tile is the panel smaller and never a second
+drawing of the scene, and never the dithered device file either — a thumbnail of
+a dither is a thumbnail of a dither.
 
 The provenance sidecar is what makes a wrong picture explainable afterwards —
 which template, which seed, which weights, which reference photos, and the raw
@@ -28,6 +36,7 @@ whitelist exists to refuse.
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from os import replace
@@ -38,10 +47,9 @@ from PIL import Image
 
 from forecats_pipeline.contracts import Caption, DayContext, Published, Scene, Staleness
 from forecats_pipeline.overlay_stage import panel_occasion
-from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, Rendered
+from forecats_pipeline.render_stage import BANNER, PANEL, REPORT_ADDRESS_ENV, Rendered
 
 __all__ = [
-    "BANNER_ASPECT",
     "FRESHNESS_NAME",
     "GALLERY_NAME",
     "RETAINED_PANEL_DAYS",
@@ -54,6 +62,7 @@ __all__ = [
     "publish_panel",
     "read_freshness",
     "read_gallery",
+    "rendition_file",
     "retained_days",
     "thumb_name",
     "variant_names",
@@ -68,17 +77,6 @@ GALLERY_NAME = "gallery.json"
 # and unlisted, until somebody decides what to do with them.
 RETAINED_PANEL_DAYS: int | None = None
 
-# The shape of the strip a page has above the panel, and the reason it is a crop
-# and not a second render: a render costs the card, and would draw a different
-# picture from the one already hanging on the wall.
-BANNER_ASPECT = 3.0
-
-# How far down the square the banner band's centre sits: 0.35, above the middle,
-# because the faces are what a banner is for and a square composition puts them
-# in the upper third. A fraction of the height, not pixels, so the anchor holds
-# at any resolution the model renders.
-BANNER_ANCHOR = 0.35
-
 # The edge a gallery tile is drawn at.
 THUMB_MAX_PX = 512
 
@@ -87,12 +85,25 @@ THUMB_MAX_PX = 512
 _PANEL_DAY = re.compile(r"\Apanel-(\d{4}-\d{2}-\d{2})\.png\Z")
 
 
+def rendition_file(day: date, rendition: str) -> str:
+    """The published name one rendered rendition of `day` is written under.
+
+    The panel is the day's own file and every other rendition hangs off it with
+    the rendition's name before the extension — the shape the archive, the gallery
+    and the viewer's whitelist already hold. A rendition nobody rendered has no
+    name here: the thumbnail is derived, and it is named by `thumb_name`.
+    """
+    if rendition == PANEL.name:
+        return panel_name(day)
+    return panel_name(day).removesuffix(".png") + f"-{rendition}.png"
+
+
 def panel_name(day: date) -> str:
     return f"panel-{day.isoformat()}.png"
 
 
 def banner_name(day: date) -> str:
-    return panel_name(day).removesuffix(".png") + "-banner.png"
+    return rendition_file(day, BANNER.name)
 
 
 def thumb_name(day: date) -> str:
@@ -113,6 +124,9 @@ def variant_names(day: date) -> dict[str, str]:
     A map keyed by the variant rather than one field per rendition, because the
     e-ink derivative is a key and not a schema change: the gallery, and anything
     reading it, takes whatever variants a day holds.
+
+    The keys are the viewer's, and `full` is the panel: what a page hangs beside
+    the day's name is the whole picture, whatever shape the render drew it at.
     """
     return {
         "full": panel_name(day),
@@ -134,7 +148,7 @@ def existing_panel(day: date, output_dir: Path) -> Path | None:
 def publish_panel(
     context: DayContext,
     caption: Caption,
-    rendered: Rendered,
+    rendered: Mapping[str, Rendered],
     payloads: dict[str, object],
     *,
     scene: Scene,
@@ -142,7 +156,13 @@ def publish_panel(
     report_address: str,
     published_at: datetime | None = None,
 ) -> Published:
-    """Write the day's panel, its renditions, its two records, and the gallery."""
+    """Write the day's renditions, their two records, and the gallery.
+
+    `rendered` is keyed by rendition name and holds what the render stage drew —
+    a placeholder is a `Rendered` too, carrying the reason it stands in for a
+    drawing, and the day publishes with it rather than without the rendition that
+    refused.
+    """
     _named_not_addressed(payloads)
     if not report_address.strip():
         # The obligation is on the published picture, so the check sits at the write
@@ -154,6 +174,9 @@ def publish_panel(
             f"the model grant to; {REPORT_ADDRESS_ENV} carries it to the pipeline, and "
             "nothing is published beside the panel until it is set"
         )
+    panel = _panel_of(rendered)
+    for source in rendered.values():
+        _decodable(source)
     rendered_at = published_at or datetime.now(UTC)
     if rendered_at.tzinfo is None or rendered_at.utcoffset() is None:
         raise ValueError("published_at must be timezone-aware; it is what staleness is measured from")
@@ -167,29 +190,26 @@ def publish_panel(
     # nobody can explain and nobody can report — the state the model grant forbids —
     # and the nightly cannot recover from it, because a second run for a date finds
     # the PNG and skips. Anything else that failed to be written is the failure left
-    # behind instead: nothing shows, the render is still under its scratch name, and
-    # the next run writes all of them again.
+    # behind instead: nothing shows, the renders are still under their scratch names,
+    # and the next run writes all of them again.
     _write_json(
         provenance_path,
         {
             "for_day": context.for_day.isoformat(),
             "timezone": context.timezone,
-            "panel": panel_path.name,
-            "renderer": rendered.renderer,
-            "seed": rendered.seed,
-            "width_px": rendered.width_px,
-            "height_px": rendered.height_px,
             "template_hash": caption.template_hash,
             "style": caption.style,
-            "caption": caption.text,
             "report_address": report_address.strip(),
-            "weights": list(rendered.weights),
-            "reference_photos": [str(photo) for photo in rendered.reference_photos],
             "weather": asdict(context.weather) if context.weather else None,
             "occasions": [asdict(occasion) for occasion in context.occasions],
             "weather_refusals": list(context.weather_refusals),
             "calendar_refusals": list(context.calendar_refusals),
             "payloads": payloads,
+            # One entry per rendition, each the payload that rendition's own render
+            # was drawn from: the two share a seed, a style and a set of weights,
+            # and differ in the frame, the clause that asked for it, and whether
+            # anything was drawn at all.
+            "renditions": {name: _cli_record(context.for_day, source) for name, source in rendered.items()},
             "rendered_at": rendered_at.isoformat(),
         },
     )
@@ -197,22 +217,29 @@ def publish_panel(
         output_dir / prompt_name(context.for_day),
         _prompt_record(context, caption, rendered, scene),
     )
-    _write_variants(rendered.panel_path, context.for_day, output_dir)
+    _write_thumb(panel, context.for_day, output_dir)
     _write_json(
         output_dir / FRESHNESS_NAME,
         {
             "for_day": context.for_day.isoformat(),
             "panel": panel_path.name,
             "rendered_at": rendered_at.isoformat(),
-            "renderer": rendered.renderer,
+            "renderer": panel.renderer,
             "template_hash": caption.template_hash,
             "age_hours_at_write": staleness.age_hours,
         },
     )
-    # Moved, not copied: the scratch name it was drawn under is a renderer
+    # Moved, not copied: the scratch name a render drew under is a renderer
     # detail, and a published directory that keeps both is a directory where a
-    # viewer has to guess which PNG is the panel.
-    move(rendered.panel_path, panel_path)
+    # viewer has to guess which PNG is the panel. The panel goes last and the
+    # others before it, because the panel is the file a second run looks for and
+    # skips on: a banner that arrived with no panel beside it is invisible to the
+    # gallery and is overwritten by the next run, and a panel with no banner is a
+    # day that can never be finished.
+    for name, source in rendered.items():
+        if name != PANEL.name:
+            move(source.image_path, output_dir / rendition_file(context.for_day, name))
+    move(panel.image_path, panel_path)
     # The gallery is the one file written after the panel, because it describes the
     # directory rather than the day: it lists the days whose full panel is on the
     # volume, so today counts only once it has arrived, and a rendition left
@@ -226,6 +253,55 @@ def publish_panel(
         for_day=context.for_day,
         staleness=staleness,
     )
+
+
+def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:
+    """The day's panel rendition, which is the file the day is named by.
+
+    A `KeyError` here would name a Python detail; what the caller needs is that a
+    day without a panel has no name to be published under and no bytes a thumbnail
+    can be cut from.
+    """
+    if PANEL.name not in rendered:
+        raise ValueError(
+            f"a day is published under its {PANEL.name}'s name and its thumbnail is cut "
+            f"from those bytes, so publishing needs a {PANEL.name} rendition; this call "
+            f"holds {', '.join(sorted(rendered)) or 'nothing'}"
+        )
+    return rendered[PANEL.name]
+
+
+def _decodable(source: Rendered) -> None:
+    """Refuse to publish bytes that are not an image at all.
+
+    The render writes its own file and exits 0, and the file it left may be a
+    header it never finished. Checked before anything is written, because a day that
+    published one has no later run to correct it — a second run for the date finds
+    the panel and skips.
+    """
+    try:
+        with Image.open(source.image_path):
+            pass
+    except OSError as problem:
+        raise ValueError(
+            f"{source.image_path} is not a picture the {source.rendition} rendition can be "
+            f"published as: {problem}; the render stays under its scratch name"
+        ) from problem
+
+
+def _cli_record(day: date, source: Rendered) -> dict[str, object]:
+    """One rendition's own CLI payload, as the render stage reported sending it."""
+    return {
+        "file": rendition_file(day, source.rendition),
+        "renderer": source.renderer,
+        "prompt": source.prompt,
+        "seed": source.seed,
+        "width_px": source.width_px,
+        "height_px": source.height_px,
+        "weights": list(source.weights),
+        "reference_photos": [str(photo) for photo in source.reference_photos],
+        "placeholder": source.placeholder_reason,
+    }
 
 
 def retained_days(output_dir: Path) -> tuple[date, ...]:
@@ -287,7 +363,10 @@ def _named_not_addressed(payloads: dict[str, object]) -> None:
 
 
 def _prompt_record(
-    context: DayContext, caption: Caption, rendered: Rendered, scene: Scene
+    context: DayContext,
+    caption: Caption,
+    rendered: Mapping[str, Rendered],
+    scene: Scene,
 ) -> dict[str, object]:
     """The public half of what made this panel.
 
@@ -297,83 +376,57 @@ def _prompt_record(
     the style, and what the day was — and none of its fields is a path or an
     address, which is the line between the two files and the whole reason both
     exist.
+
+    The top-level prompt is the panel's, because it is the picture the page hangs;
+    `renditions` names every rendition the day holds and the clause each was drawn
+    from, which is the part a viewer reads when the banner and the panel disagree.
+    A placeholder is said as a fact and not as a reason: a refusal quotes the paths
+    the render could not open, and nothing published quotes a path.
     """
     return {
         "for_day": context.for_day.isoformat(),
         "prompt": caption.text,
-        "seed": rendered.seed,
+        "seed": _panel_of(rendered).seed,
         "style": caption.style,
         "activity": scene.activity,
         "weather_words": context.weather.forecast_words if context.weather else None,
         "occasion": panel_occasion(context.occasions),
+        "renditions": {
+            name: {
+                "file": rendition_file(context.for_day, source.rendition),
+                "prompt": source.prompt,
+                "width_px": source.width_px,
+                "height_px": source.height_px,
+                "placeholder": source.placeholder_reason is not None,
+            }
+            for name, source in rendered.items()
+        },
     }
 
 
-def _write_variants(source: Path, day: date, output_dir: Path) -> None:
-    """Crop and scale the panel that was just drawn; never ask the model again.
+def _write_thumb(source: Rendered, day: date, output_dir: Path) -> None:
+    """The gallery tile, cut from the panel's own bytes.
 
-    Each rendition is saved under a scratch name and none of them is renamed until
-    all of them exist, so a thumbnail that failed to save takes the banner's bytes
-    with it: a directory holding one crop and not the other is a day half published,
-    and nothing later goes back for the missing half. A scratch name is what a
-    failure may leave, and no page can be built from one.
+    From the panel and from nothing else: the tile is the day's picture smaller,
+    and a thumbnail of the dithered device file is a thumbnail of a dither. It is
+    written before the panel takes its published name, so a tile that cannot be
+    written leaves no half-published day behind.
 
-    From the render's own bytes, before they take the panel's name, so a variant
-    that cannot be written leaves no half-published day behind. A file Pillow
-    cannot open is not a panel: the publish refuses, and the render stays under its
-    scratch name where the next run will find it.
+    Staged under a scratch name and renamed, because a save that died halfway is a
+    file a page can fetch and cannot decode.
     """
-    staged: list[tuple[str, Path]] = []
-    renamed: list[tuple[str, Path]] = []
-    published = False
+    name = thumb_name(day)
+    scratch = output_dir / f"{name}.tmp"
     try:
-        with Image.open(source) as panel:
-            renditions = ((banner_name(day), _banner_crop(panel)), (thumb_name(day), _thumbnail(panel)))
-            for name, image in renditions:
-                scratch = output_dir / f"{name}.tmp"
-                image.save(scratch, format="PNG")
-                staged.append((name, scratch))
-        try:
-            for name, scratch in staged:
-                replace(scratch, output_dir / name)
-                renamed.append((name, scratch))
-        except BaseException:
-            # A replace that failed with an earlier one already done has half
-            # published the day: the banner at its final name, the thumbnail
-            # missing, and the manifest naming both. Roll the finished renames
-            # back to their scratch names so the finally block below removes
-            # every scratch and the directory holds no variant at all - a day
-            # with no banner is what the next run corrects, not one with half
-            # of one.
-            for name, scratch in renamed:
-                replace(output_dir / name, scratch)
-            raise
-        published = True
-    finally:
-        if not published:
-            for _, scratch in staged:
-                scratch.unlink(missing_ok=True)
-
-
-def _banner_crop(panel: Image.Image) -> Image.Image:
-    """The widest band of `BANNER_ASPECT` the panel holds, anchored high.
-
-    The band is anchored at `BANNER_ANCHOR` of the height rather than centred,
-    because what a wide crop is for is the faces: a square render puts the
-    animals' heads in the upper-middle third, and the centre-anchored crop the
-    first banners used could cut below them entirely — the owner's banner was
-    a random band of middle. The rule the caption gives the model (compose for
-    a square, keep nothing important near the edges) is what makes a fixed
-    anchor safe: nothing the picture is about lives at the bottom edge.
-    """
-    width, height = panel.size
-    if width >= height * BANNER_ASPECT:
-        band = max(1, int(height * BANNER_ASPECT))
-        offset = (width - band) // 2
-        return panel.crop((offset, 0, offset + band, height))
-    band = max(1, int(width / BANNER_ASPECT))
-    offset = min(height - band, max(0, int(height * BANNER_ANCHOR - band / 2)))
-    return panel.crop((0, offset, width, offset + band))
+        with Image.open(source.image_path) as panel:
+            _thumbnail(panel).save(scratch, format="PNG")
+        replace(scratch, output_dir / name)
+    except BaseException:
+        # Rollback path: the tile is absent, the next run for the date writes it,
+        # and the gallery lists only files that exist. What must not survive is a
+        # scratch file in a directory whose pages read their names from a manifest.
+        scratch.unlink(missing_ok=True)
+        raise
 
 
 def _thumbnail(panel: Image.Image) -> Image.Image:
