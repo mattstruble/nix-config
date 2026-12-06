@@ -62,8 +62,10 @@ __all__ = [
     "EINK_VARIANT",
     "FRESHNESS_NAME",
     "GALLERY_NAME",
+    "PANEL_VARIANT",
     "RETAINED_PANEL_DAYS",
     "THUMB_MAX_PX",
+    "THUMB_VARIANT",
     "banner_name",
     "eink_name",
     "existing_panel",
@@ -79,6 +81,20 @@ __all__ = [
     "variant_names",
 ]
 
+# The published vocabulary, read out of the file that ships beside this module:
+# every variant, the name each is written under, and which of them are device
+# files. nix renders that same file into the viewer's whitelist
+# (`nix/services/k3s.nix`) and the chart refuses a name outside it, so a second
+# copy of the vocabulary here would be a second answer to "what is the banner
+# called" — and the two disagree on the day one of them is edited, which is a
+# panel a page cannot fetch.
+_PUBLISHED = json.loads(
+    (Path(__file__).with_name("published-artefacts.json")).read_text(encoding="utf-8")
+)
+
+# The one part of a published name that moves from day to day.
+_DATE_PLACEHOLDER = "{date}"
+
 FRESHNESS_NAME = "freshness.json"
 GALLERY_NAME = "gallery.json"
 
@@ -91,38 +107,78 @@ RETAINED_PANEL_DAYS: int | None = None
 # The edge a gallery tile is drawn at.
 THUMB_MAX_PX = 512
 
-# The gallery's variant key for the device file. A key and not a schema change: a
-# day published before the device file existed holds no such key, and every reader
-# of the index has to tolerate that.
+# The variant keys this module writes a file under by name rather than by
+# enumeration. They are keys of `variants` in the artefacts file, which is what
+# names them: renaming one there renames the published file and the served path
+# together, and a key the file no longer carries is refused by `_variant_file`
+# rather than published under a name invented here.
+PANEL_VARIANT = "full"
+THUMB_VARIANT = "thumb"
 EINK_VARIANT = "eink"
 
 # The variants written for a piece of hardware rather than for a reader, and so
 # the names a page must never draw: what a browser is shown is the clean render a
-# device file was dithered from. `published-artefacts.json` carries this tuple to
-# the chart, which reads that file and imports no Python; the publish suite fails
-# the day the two stop saying the same thing.
-DEVICE_VARIANTS: tuple[str, ...] = (EINK_VARIANT,)
+# device file was dithered from. The artefacts file classifies once and carries
+# that classification to the chart, which reads the file and imports no Python;
+# this is the same answer read out of it, not a second one to keep in step.
+DEVICE_VARIANTS: tuple[str, ...] = tuple(_PUBLISHED["device_variants"])
 
 # A day is a full panel under exactly this name. The banner and the thumbnail are
 # not days, so the match is on the whole name and not on a prefix.
 _PANEL_DAY = re.compile(r"\Apanel-(\d{4}-\d{2}-\d{2})\.png\Z")
 
 
+def variant_names(day: date) -> dict[str, str]:
+    """Every rendition of one day's panel, keyed by variant.
+
+    The names are the artefacts file's with the day stamped into them, and that
+    file is the whole vocabulary: a variant is added by writing its name there and
+    nowhere else here, because it is also the file nix renders the viewer's
+    whitelist from.
+
+    A map keyed by the variant rather than one field per rendition, because the
+    e-ink derivative is a key and not a schema change: the gallery, and anything
+    reading it, takes whatever variants a day holds.
+    """
+    stamp = day.isoformat()
+    return {
+        variant: name.replace(_DATE_PLACEHOLDER, stamp)
+        for variant, name in _PUBLISHED["variants"].items()
+    }
+
+
+def _variant_file(day: date, variant: str) -> str:
+    """The published name of one variant, or a refusal naming the file to edit.
+
+    A name built here for a variant the artefacts file does not carry is a file no
+    page can be shown — the viewer answers the whitelist nix renders from that file
+    and nothing else — so a missing variant is said at the write instead.
+    """
+    names = variant_names(day)
+    if variant not in names:
+        raise ValueError(
+            f"published-artefacts.json names no {variant!r} variant, so nothing publishes a "
+            "file a page could fetch for it; that file "
+            "(src/forecats-pipeline/forecats_pipeline/published-artefacts.json) is what "
+            f"names a variant, and it holds {', '.join(sorted(names))}"
+        )
+    return names[variant]
+
+
 def rendition_file(day: date, rendition: str) -> str:
     """The published name one rendered rendition of `day` is written under.
 
-    The panel is the day's own file and every other rendition hangs off it with
-    the rendition's name before the extension — the shape the archive, the gallery
-    and the viewer's whitelist already hold. A rendition nobody rendered has no
-    name here: the thumbnail is derived, and it is named by `thumb_name`.
+    A rendition's name is its variant key, except the day's own drawing: the render
+    stage calls it `panel` and the day is published under `full`, because what a
+    page hangs beside the day's name is the whole picture whatever shape the render
+    drew it at. A rendition the artefacts file does not name is refused rather than
+    written under a name derived from the rendition's own.
     """
-    if rendition == PANEL.name:
-        return panel_name(day)
-    return panel_name(day).removesuffix(".png") + f"-{rendition}.png"
+    return _variant_file(day, PANEL_VARIANT if rendition == PANEL.name else rendition)
 
 
 def panel_name(day: date) -> str:
-    return f"panel-{day.isoformat()}.png"
+    return _variant_file(day, PANEL_VARIANT)
 
 
 def banner_name(day: date) -> str:
@@ -130,17 +186,16 @@ def banner_name(day: date) -> str:
 
 
 def thumb_name(day: date) -> str:
-    return panel_name(day).removesuffix(".png") + "-thumb.png"
+    return _variant_file(day, THUMB_VARIANT)
 
 
 def eink_name(day: date) -> str:
-    """The device file's name: the panel's name plus the one pass between them.
+    """The device file's name: the panel's bytes one dither pass away.
 
-    Named off the panel and not off the device, because the file is that panel's
-    bytes dithered and a name saying only `eink` would not say what it is a dither
-    of.
+    Named by its own variant and not off the panel, because the file is what the
+    hardware is fed and never the surface a browser reads.
     """
-    return rendition_file(day, EINK_VARIANT)
+    return _variant_file(day, EINK_VARIANT)
 
 
 def prompt_name(day: date) -> str:
@@ -149,25 +204,6 @@ def prompt_name(day: date) -> str:
 
 def provenance_name(day: date) -> str:
     return panel_name(day).removesuffix(".png") + ".provenance.json"
-
-
-def variant_names(day: date) -> dict[str, str]:
-    """Every rendition of one day's panel, keyed by variant.
-
-    A map keyed by the variant rather than one field per rendition, because the
-    e-ink derivative is a key and not a schema change: the gallery, and anything
-    reading it, takes whatever variants a day holds.
-
-    The keys are the viewer's, and `full` is the panel: what a page hangs beside
-    the day's name is the whole picture, whatever shape the render drew it at.
-    `DEVICE_VARIANTS` is which of these keys a page must not draw.
-    """
-    return {
-        "full": panel_name(day),
-        "banner": banner_name(day),
-        "thumb": thumb_name(day),
-        "eink": eink_name(day),
-    }
 
 
 def existing_panel(day: date, output_dir: Path) -> Path | None:

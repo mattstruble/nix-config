@@ -31,6 +31,7 @@ from forecats_pipeline.contracts import (
 )
 from forecats_pipeline.publish_stage import (
     DEVICE_VARIANTS,
+    EINK_VARIANT,
     FRESHNESS_NAME,
     GALLERY_NAME,
     THUMB_MAX_PX,
@@ -45,7 +46,6 @@ from forecats_pipeline.publish_stage import (
     read_gallery,
     rendition_file,
     thumb_name,
-    variant_names,
 )
 from forecats_pipeline.render_stage import (
     BANNER,
@@ -609,26 +609,48 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
         assert (tmp_path / name).is_file(), name
 
 
-def test_the_published_artefacts_name_every_variant_the_publish_writes():
-    """`published-artefacts.json` is how the chart learns a variant exists.
+def test_the_published_artefacts_file_names_every_variant_a_dated_slug():
+    """The artefacts file is the source the publish writes from, so it is read alone.
 
-    nix renders that one file into the viewer's whitelist, the names the page
-    fetches, and the split between what the page draws and what it links, and the
-    chart imports no Python. A variant this module writes and the file does not
-    name is therefore a file no page can be shown, and a device file the file does
-    not name is one a page would draw. The mirror is what reaches the chart, and
-    this is where the mirror is pinned.
+    Nothing here holds a second list for it to be compared against: the names the
+    publish writes, the gallery's keys and the viewer's whitelist are all read out of
+    this file, and a checker of their agreement would be a fourth copy that passed
+    while all of them were wrong. What is pinned is what a wrong entry costs and
+    nothing else can catch — a name with no `{date}` is one file every day
+    overwrites, a name with a directory in it or a leading dot is a write outside the
+    published volume or a half-written staging artefact served as a picture, and a
+    device file nothing classifies is a dither drawn in a browser.
     """
     spec = json.loads(
         (Path(publish_stage.__file__).with_name("published-artefacts.json")).read_text(encoding="utf-8")
     )
 
-    day_iso = DAY.isoformat()
-    written = {variant: name.replace(day_iso, "{date}") for variant, name in variant_names(DAY).items()}
+    for variant, name in spec["variants"].items():
+        assert name.count("{date}") == 1, variant
+        assert Path(name).name == name, variant
+        assert not name.startswith("."), variant
 
-    assert spec["variants"] == written
-    assert sorted(spec["device_variants"]) == sorted(DEVICE_VARIANTS)
-    assert set(spec["device_variants"]) <= set(spec["variants"])
+    assert EINK_VARIANT in DEVICE_VARIANTS
+
+
+def test_a_rendition_the_artefacts_file_does_not_name_refuses_the_day(tmp_path: Path):
+    """A rendition is published under the variant named for it, or under none.
+
+    The viewer answers the whitelist nix renders from the artefacts file and nothing
+    else, so a third rendition the render stage grew without an entry there is a file
+    on the volume no page can be shown. The refusal lands before the sidecar is
+    written, so the day is never left half-published under a name no page has.
+    """
+    renditions = drawn(tmp_path)
+    renditions["postcard"] = rendered(
+        tmp_path, "postcard", width_px=64, height_px=64, prompt="a rainy street, composed 1:1"
+    )
+
+    with pytest.raises(ValueError, match="names no 'postcard' variant"):
+        publish(tmp_path, renditions=renditions)
+
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
 
 
 def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
