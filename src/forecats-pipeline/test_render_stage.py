@@ -21,6 +21,7 @@ from forecats_pipeline.render_stage import (
     SdCliSettings,
     draw_placeholder,
 )
+from image_processing import PANEL_SIZE
 
 CAPTION = Caption(text="a rainy street", template_hash="abc", style="risograph")
 CLI = "/nix/store/x/bin/sd-cli"
@@ -491,6 +492,20 @@ def test_the_day_is_drawn_at_the_shapes_its_two_surfaces_have():
         ("panel", 800, 480),
         ("banner", 1536, 512),
     ]
+
+
+def test_the_panel_is_drawn_at_the_shape_the_device_is_driven_at():
+    """The device file is the panel dithered, and no resize lies between them.
+
+    `publish_stage` writes the Spectra6 file with `recolor_image` over the panel's
+    own bytes, so the frame the hardware is fed is `PANEL`'s frame and not
+    `PANEL_SIZE`'s: the two module-level shapes agree by contract, where the crop
+    through `resize_image` that used to produce the device file agreed by
+    construction. Either side moving alone ships a file the glass cannot drive its
+    inks with, and every artefact the build compares is a panel against a dither of
+    that same panel, so a build stays green either way.
+    """
+    assert (PANEL.width_px, PANEL.height_px) == (PANEL_SIZE.width, PANEL_SIZE.height)
 
 
 def test_a_rendition_without_a_surface_or_a_shape_is_refused_where_it_is_named():

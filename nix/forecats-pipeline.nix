@@ -283,8 +283,12 @@
           with Image.open(panels / f"{name}-eink.png") as device:
               written = device.convert("RGB")
 
-          # The device file is the panel's shape, whatever that shape is: the render
-          # stage owns the size and the device file is what the panel is fed.
+          # The device file is the panel's shape because it is the panel: this line
+          # compares a dither against the bytes it was dithered from, so what a green
+          # run does not claim is that the shape is the one the glass has. Two modules
+          # name that shape — the render stage's PANEL and image_processing.PANEL_SIZE
+          # — and the suite above is where the two are pinned to each other
+          # (test_the_panel_is_drawn_at_the_shape_the_device_is_driven_at).
           assert written.size == panel_size, (written.size, panel_size)
           assert written.tobytes() == expected, f"{name}-eink.png is not the panel dithered"
           PY
