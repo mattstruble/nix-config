@@ -167,7 +167,9 @@ def existing_panel(day: date, output_dir: Path) -> Path | None:
     """The panel this run would have written, if it is already there.
 
     Existence is the whole test: the file is named by date, so a second run for
-    a date would overwrite the only record of the first one.
+    a date would overwrite the only record of the first one. It is the test for a
+    backfill too, and nothing in this repository deletes a published file — the
+    recovery sequence in `RUNBOOK.md` is a hand deleting it.
     """
     candidate = output_dir / panel_name(day)
     return candidate if candidate.is_file() else None
@@ -189,7 +191,7 @@ def publish_panel(
     `rendered` is keyed by rendition name and holds what the render stage drew —
     a placeholder is a `Rendered` too, carrying the reason it stands in for a
     drawing, and the day publishes with it rather than without the rendition that
-    refused.
+    refused. The panel is never one of those placeholders: see `_panel_of`.
     """
     _named_not_addressed(payloads)
     if not report_address.strip():
@@ -296,6 +298,12 @@ def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:
     A `KeyError` here would name a Python detail; what the caller needs is that a
     day without a panel has no name to be published under and no bytes a thumbnail
     can be cut from.
+
+    A placeholder panel is refused at the write for the cost the pipeline already
+    refuses it at: the panel's name is the day's name, a later run for that date
+    finds the file and skips, so a flat panel is a day that can never be drawn — and
+    `freshness.json` would name the renderer of a picture nobody drew, which is the
+    state the staleness alert reads as a healthy night.
     """
     if PANEL.name not in rendered:
         raise ValueError(
@@ -303,7 +311,15 @@ def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:
             f"from those bytes, so publishing needs a {PANEL.name} rendition; this call "
             f"holds {', '.join(sorted(rendered)) or 'nothing'}"
         )
-    return rendered[PANEL.name]
+    panel = rendered[PANEL.name]
+    if panel.placeholder_reason is not None:
+        raise ValueError(
+            f"the {PANEL.name} rendition is a placeholder and not a drawing: publishing "
+            "it under the day's own name leaves a day no later run redraws, beside a "
+            f"freshness record naming the renderer of a picture nobody drew; refuse the "
+            f"day instead ({panel.placeholder_reason})"
+        )
+    return panel
 
 
 def _decodable(source: Rendered) -> None:

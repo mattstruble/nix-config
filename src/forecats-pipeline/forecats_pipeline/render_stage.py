@@ -244,11 +244,15 @@ def draw_placeholder(
 ) -> Rendered:
     """The bytes a rendition that refused is published with.
 
-    A refusal that publishes nothing takes the day's other rendition down with
-    it, and the one that arrived is worth hanging: the wall shows the panel it has,
-    and the band beside it is flat until the next night. The placeholder is a real,
-    decodable PNG at the rendition's own size, so the page, the derived thumbnail
-    and the device pass all see a picture shaped like the one that is missing.
+    The placeholder stands in for the rendition that refused, for the day it is
+    published under and for no other: a published date is never drawn again, because
+    every later run finds the panel and skips, so the flat band is that day's banner
+    for good and not a state the next night returns from. Only a rendition whose
+    absence leaves the day's own file a real drawing reaches a published directory;
+    a placeholder for the panel refuses the day instead of standing in for it.
+
+    It is a real, decodable PNG at the rendition's own size, so the page, the derived
+    thumbnail and the device pass all see a picture shaped like the one missing.
 
     `reason` travels with it, which is why this returns a `Rendered` and not the
     bytes: a flat colour is honest only while the sidecar beside it says what it is

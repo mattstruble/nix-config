@@ -5,7 +5,9 @@ second run finds the panel that is already published and stops, because the
 file is named by date and a second render would replace the only record of the
 first — the provenance sidecar would describe a picture that no longer exists.
 The day it draws is two pictures, the panel and the banner, and the panel is the
-one that date is named by: it is the file this check looks for.
+one that date is named by: it is the file this check looks for, and the one rendition
+a refusal may not leave flat — a published flat panel is a day that can never be
+drawn again.
 
 Everything that touches the outside world is constructed here and nowhere
 else: the providers, the fetcher, the renderer, the calendar feed URL. The
@@ -38,7 +40,12 @@ from forecats_pipeline.fixed_weather import FixedWeatherProvider
 from forecats_pipeline.household import load_household
 from forecats_pipeline.occasion_research import OccasionResearcher
 from forecats_pipeline.overlay_stage import overlay_forecast
-from forecats_pipeline.publish_stage import FRESHNESS_NAME, existing_panel, publish_panel
+from forecats_pipeline.publish_stage import (
+    FRESHNESS_NAME,
+    existing_panel,
+    panel_name,
+    publish_panel,
+)
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
     PANEL,
@@ -232,25 +239,33 @@ def run_nightly(
         reference_photos=reference_photos,
         output_dir=output_dir,
     )
-    refused = {name: source.placeholder_reason for name, source in drawn.items()}
-    if all(reason is not None for reason in refused.values()):
+    panel = drawn[PANEL.name]
+    if panel.placeholder_reason is not None:
         # A placeholder exists so that one refused drawing does not take the other
-        # down. With nothing drawn there is no picture to hang, and publishing two
-        # flat colours would end the night for good: the next run finds the panel and
-        # skips, so the day could never be drawn. Refusing keeps it redrawable, and
-        # the placeholders that stood in for the day are taken back with the refusal —
-        # a flat colour left in the published directory is a file a hand may hang.
+        # down, and the two renditions are not alike: the banner hangs beside the day,
+        # the panel is the day. Its published name is the date, and every later run —
+        # nightly or backfill — stops when it is there, so a flat panel is that day
+        # for good. Refusing keeps the date redrawable, and every byte this run drew
+        # goes with the refusal: a flat colour in the published directory is a file a
+        # hand may hang.
         for source in drawn.values():
             source.image_path.unlink(missing_ok=True)
-        # One copy of each reason: two renders of one day usually fail for one
+        # One copy of each reason: the two renders of one day usually fail for one
         # cause — a volume that mounted empty, a card that was never pinned — and a
         # nightly's whole output is the one line it leaves in a log.
-        causes = list(dict.fromkeys(reason for reason in refused.values() if reason is not None))
+        causes = list(
+            dict.fromkeys(
+                entry.placeholder_reason
+                for entry in drawn.values()
+                if entry.placeholder_reason is not None
+            )
+        )
         return PipelineRefusal(
             stage="render",
             reason=(
-                f"nothing was drawn for {day} — {'; '.join(causes)} — and a day of "
-                "placeholders is a day no later run would redraw"
+                f"the {PANEL.name} for {day} was not drawn — {'; '.join(causes)} — and a "
+                f"placeholder published as {panel_name(day)} is a day no later run would "
+                "redraw; the date is left unwritten, so a later run draws it"
             ),
         )
 
@@ -261,16 +276,10 @@ def run_nightly(
     # on the panel alone: the plate is the wall's, and a banner carrying a second
     # copy of the same numbers would be two plates to keep legible.
     #
-    # And it follows the drawing rather than the surface. A plate is a forecast
-    # stated as fact over a picture, and over a placeholder it would be a weather
-    # box on a flat colour — the one published thing about that day that claimed a
-    # render had happened.
-    panel = drawn[PANEL.name]
-    if (
-        overlay_font is not None
-        and context.weather is not None
-        and panel.placeholder_reason is None
-    ):
+    # Nothing here asks whether the panel was drawn: the refusal above is what makes a
+    # panel that reaches this line a drawing, and a plate is a forecast stated as fact
+    # over a picture.
+    if overlay_font is not None and context.weather is not None:
         panel.image_path.write_bytes(
             overlay_forecast(
                 panel.image_path,
@@ -307,10 +316,14 @@ def _draw_day(
 ) -> dict[str, Rendered]:
     """Draw every rendition of the day, one render call each, and never stop at one.
 
-    A rendition that refused is published as a placeholder rather than ending the
-    run: the day's other drawing arrived, and the wall shows what it has. The
-    reason is printed and travels into the sidecar, because a flat band that reads
-    as a picture is the one failure this stage must not leave unmarked.
+    A rendition that refused becomes a placeholder here, and the caller decides what
+    a placeholder means for the day, because the two renditions do not have the same
+    answer: a flat banner is published beside the panel that arrived, a flat panel
+    refuses the day. Nothing is decided here, and no rendition is skipped because of
+    what another one did.
+
+    The reason is printed and travels into the sidecar, because a flat band that
+    reads as a picture is the one failure this stage must not leave unmarked.
 
     The scratch name is per rendition. Two renders of one date sharing one name
     would write over each other before either was published, and the second would

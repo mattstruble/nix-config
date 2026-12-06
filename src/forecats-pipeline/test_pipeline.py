@@ -283,20 +283,17 @@ def test_one_run_draws_the_panel_and_the_banner_and_no_square(tmp_path: Path):
     assert [path.name for path in tmp_path.glob("*.png") if image_size(path) == (1024, 1024)] == []
 
 
-@pytest.mark.parametrize("refused", [PANEL.name, BANNER.name])
-def test_a_rendition_that_refused_is_a_placeholder_beside_the_one_that_arrived(
-    tmp_path: Path, refused: str
+def test_a_banner_that_refused_is_a_placeholder_beside_the_panel_that_arrived(
+    tmp_path: Path,
 ):
     """One drawing down is a day with one drawing, not a day with no files.
 
-    Either of the two may be the one the card lost, and the day publishes either
-    way: the wall hangs what arrived, the flat band says which one did not, and the
-    gallery tile is still cut at the panel's shape even when the panel is the flat
-    one.
+    The banner hangs beside the day and the day is the panel, so the banner is the
+    rendition a refusal may leave flat: the wall hangs what arrived, the flat band
+    says which one did not, and the gallery tile and the device file are still cut
+    from the panel's real bytes.
     """
-    other = BANNER.name if refused == PANEL.name else PANEL.name
-
-    published = run(tmp_path, renderer=SelectiveRenderer(refuses=[refused]))
+    published = run(tmp_path, renderer=SelectiveRenderer(refuses=[BANNER.name]))
 
     assert isinstance(published, Published)
     assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
@@ -304,14 +301,37 @@ def test_a_rendition_that_refused_is_a_placeholder_beside_the_one_that_arrived(
     assert image_size(tmp_path / thumb_name(DAY)) == (512, 307)
 
     records = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))["renditions"]
-    assert records[refused]["placeholder"] == f"{refused}: the card went away"
-    assert records[other]["placeholder"] is None
+    assert records[BANNER.name]["placeholder"] == f"{BANNER.name}: the card went away"
+    assert records[PANEL.name]["placeholder"] is None
+    # The weights are the proof the panel is a drawing and not a second flat file: a
+    # placeholder names none, because no render opened them.
+    assert records[PANEL.name]["weights"] == ["/refs/model.gguf"]
     assert sorted(read_gallery(tmp_path)["days"][0]["variants"]) == [
         "banner",
         "eink",
         "full",
         "thumb",
     ]
+
+
+def test_a_panel_that_refused_refuses_the_day_so_a_later_run_draws_it(tmp_path: Path):
+    """A flat panel is published under the day's own name, and that name is the skip.
+
+    The banner arrived and the day is still refused: the panel is the file every
+    later run — a nightly, and a backfill of this date too — looks for and stops at,
+    so publishing its placeholder would end the day for good while the freshness
+    artefact beside it named the renderer of a picture nobody drew. The run that
+    cannot draw the panel leaves the date unwritten, and the next one draws it.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[PANEL.name]))
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "render"
+    assert panel_name(DAY) in outcome.reason
+    assert list(tmp_path.iterdir()) == []
+
+    assert isinstance(run(tmp_path), Published)
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
 
 
 @pytest.mark.parametrize(
@@ -322,12 +342,12 @@ def test_a_rendition_that_refused_is_a_placeholder_beside_the_one_that_arrived(
 def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
     tmp_path: Path, monkeypatch, refuses: list[str], plated: bool
 ):
-    """A weather box over a flat colour states a forecast on a picture that is not there.
+    """A weather box states a forecast over a picture, and so follows the drawing.
 
     The plate is the one place the numbers were verified rather than interpreted, so
-    it goes on the panel when there is a panel; a placeholder's whole claim is that
-    nothing was drawn, and a plate on it would be the one published thing about that
-    day contradicting the sidecar beside it.
+    it goes on the panel when there is a panel. The day whose panel was not drawn is
+    refused before the plate is reached, so nothing published about that day claims a
+    render happened.
     """
     asked_for: list[Path] = []
     plate_bytes = gradient_png(800, 480)
@@ -338,7 +358,7 @@ def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
 
     monkeypatch.setattr("forecats_pipeline.pipeline.overlay_forecast", plate)
 
-    run(
+    outcome = run(
         tmp_path,
         renderer=SelectiveRenderer(refuses=refuses),
         overlay_font=Path("/nix/store/x-dejavu-fonts/share/fonts/truetype/DejaVuSans-Bold.ttf"),
@@ -346,11 +366,12 @@ def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
 
     published = tmp_path / panel_name(DAY)
     if plated:
+        assert isinstance(outcome, Published)
         assert published.read_bytes() == plate_bytes
     else:
+        assert isinstance(outcome, PipelineRefusal)
         assert asked_for == []
-        assert image_size(published) == (800, 480)
-        assert published.read_bytes() != plate_bytes
+        assert list(tmp_path.iterdir()) == []
 
 
 def test_a_day_whose_every_rendition_refused_publishes_nothing(tmp_path: Path):

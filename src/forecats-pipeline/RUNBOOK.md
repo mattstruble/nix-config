@@ -127,6 +127,42 @@ can tell.
   picture it drew.
 - Nothing else. No host, no key, no agent.
 
+## Redrawing a day
+
+A day the volume holds a panel file for is never drawn again. The nightly looks for
+`panel-<date>.png` before it claims a card and exits 0 when it is there, the publish
+step skips on the same file, and a backfill is that code with the day exported — so
+no later run, however it is told, redraws a day that has a panel. Nothing in this
+repository deletes a published file, so the sequence below is the only way back to a
+day. It is also how a flat panel an older nightly left on the volume is taken back:
+nothing publishes one any more, and nothing will redraw it.
+
+1. Delete the day's published files, on the host the panels volume is over.
+
+   ```sh
+   rm /var/lib/forecats/panels/panel-<date>*
+   ```
+
+   Check: `ls /var/lib/forecats/panels/panel-<date>*` answers `No such file or
+   directory`. The glob is the panel, its banner, its thumbnail, its device file and
+   its two records; `gallery.json` is rewritten by the next publish and lists only
+   the days whose panel is still on the volume.
+
+2. Re-run the day through the nightly, so the card is claimed the same way.
+
+   ```sh
+   kubectl -n forecats create job redraw-<date> --from=cronjob/forecats-nightly
+   ```
+
+   Check: the job's log ends `published /var/lib/forecats/panels/panel-<date>.png`.
+
+   A day that is not today has to be named in the Job: `FORECATS_FOR_DAY=<date>` on
+   the claimer container is the override the run script reads and the render pod is
+   handed beside the card.
+
+The seed is the date, so unless the caption or the reference photo changed, the
+redraw draws the picture that was there.
+
 ## Reporting a panel that should not exist
 
 The four weight files are the MiniMax H3 model, licensed to the owner rather than

@@ -418,6 +418,31 @@ def test_a_day_with_no_panel_is_not_a_day(tmp_path: Path):
         publish(tmp_path, renditions=renditions)
 
 
+def test_a_placeholder_panel_is_never_published_under_the_day_s_name(tmp_path: Path):
+    """A published panel is the day, and a published day is never drawn again.
+
+    The pipeline refuses such a day before it reaches this stage; the write is where
+    the day that can never be redrawn is actually left behind, and where a
+    `freshness.json` naming the renderer of a picture nobody drew would be published,
+    so the invariant is asserted here too.
+    """
+    renditions = drawn(tmp_path)
+    renditions[PANEL.name] = draw_placeholder(
+        PANEL,
+        caption(PANEL_PROMPT),
+        seed=20260308,
+        destination=tmp_path / f"render-{DAY.isoformat()}-{PANEL.name}.png",
+        renderer="sd-cli",
+        reason="sd-cli: sd-cli exited 139: CUDA out of memory",
+    )
+
+    with pytest.raises(ValueError, match="placeholder and not a drawing"):
+        publish(tmp_path, renditions=renditions)
+
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
+
+
 def test_a_viewer_can_date_the_panel_that_is_hanging_up(tmp_path: Path):
     publish(tmp_path, published_at=MORNING)
 
