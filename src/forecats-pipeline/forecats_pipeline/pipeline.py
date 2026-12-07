@@ -56,6 +56,7 @@ from forecats_pipeline.render_stage import (
     Renderer,
     SdCliRenderer,
     SdCliSettings,
+    TerminalRenderRefusal,
     draw_placeholder,
 )
 
@@ -249,6 +250,21 @@ def run_nightly(
         reference_photos=reference_photos,
         output_dir=output_dir,
     )
+    if isinstance(drawn, PipelineRefusal):
+        # A cause a redraw could answer differently, so the attempt fails and says so:
+        # the render Job fails, the claimer sees the failure, and its next attempt draws
+        # the whole day again. Nothing of this run is left on the volume — the panel it
+        # did draw goes back with the refusal, because the file a day is named by is the
+        # one thing that would have made the retry impossible.
+        return PipelineRefusal(
+            stage="render",
+            reason=(
+                f"{day} was not drawn — {drawn.reason} — and the cause is one a second "
+                "attempt could answer differently; nothing is published as "
+                f"{panel_name(day)}, so the date is left for that attempt to draw"
+            ),
+        )
+
     panel = drawn[PANEL.name]
     if panel.placeholder_reason is not None:
         # A placeholder exists so that one refused drawing does not take the other
@@ -258,10 +274,9 @@ def run_nightly(
         # for good. Refusing keeps the date redrawable, and every byte this run drew
         # goes with the refusal: a flat colour in the published directory is a file a
         # hand may hang.
-        for source in drawn.values():
-            source.image_path.unlink(missing_ok=True)
+        _discard(drawn)
         # One copy of each reason: the two renders of one day usually fail for one
-        # cause — a volume that mounted empty, a card that was never pinned — and a
+        # cause — a diffusion CLI no host holds, a driver that will not start — and a
         # nightly's whole output is the one line it leaves in a log.
         causes = list(
             dict.fromkeys(
@@ -323,14 +338,17 @@ def _draw_day(
     seed: int,
     reference_photos: Sequence[Path],
     output_dir: Path,
-) -> dict[str, Rendered]:
+) -> dict[str, Rendered] | PipelineRefusal:
     """Draw every rendition of the day, one render call each, and never stop at one.
 
-    A rendition that refused becomes a placeholder here, and the caller decides what
-    a placeholder means for the day, because the two renditions do not have the same
-    answer: a flat banner is published beside the panel that arrived, a flat panel
-    refuses the day. Nothing is decided here, and no rendition is skipped because of
-    what another one did.
+    A refusal that names a cause a second attempt could change ends the day here, and
+    takes back every byte this run drew: the nightly's retry is what the run's deadline
+    was raised to buy, and a published flat banner is the one outcome that retry cannot
+    undo. Only a `TerminalRenderRefusal` becomes a placeholder, and the caller decides
+    what a placeholder means for the day, because the two renditions do not have the
+    same answer: a flat banner is published beside the panel that arrived, a flat panel
+    refuses the day. Nothing else is decided here, and no rendition is skipped because
+    of what another one did.
 
     The reason is printed and travels into the sidecar, because a flat band that
     reads as a picture is the one failure this stage must not leave unmarked.
@@ -351,6 +369,12 @@ def _draw_day(
             destination=destination,
         )
         if isinstance(outcome, PipelineRefusal):
+            if not isinstance(outcome, TerminalRenderRefusal):
+                _discard(drawn)
+                # A child that refused after this point may have left a partial file at
+                # the name it was told to write, and the retry is told to write it too.
+                destination.unlink(missing_ok=True)
+                return outcome
             print(f"render: {rendition.name} is a placeholder ({outcome.reason})")
             outcome = draw_placeholder(
                 rendition,
@@ -362,6 +386,17 @@ def _draw_day(
             )
         drawn[rendition.name] = outcome
     return drawn
+
+
+def _discard(drawn: Mapping[str, Rendered]) -> None:
+    """Every picture this run wrote, taken back out of the output directory.
+
+    A refusal that leaves the date redrawable has to leave it unwritten too: the
+    scratch names are the render's own and nothing else reads them, so a file kept
+    here is a half-day that no artefact names.
+    """
+    for source in drawn.values():
+        source.image_path.unlink(missing_ok=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

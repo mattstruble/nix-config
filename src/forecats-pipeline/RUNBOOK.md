@@ -137,10 +137,13 @@ repository deletes a published file, so the sequence below is the only way back 
 day. It is also how a flat panel an older nightly left on the volume is taken back:
 nothing publishes one any more, and nothing will redraw it.
 
-A banner that refused, on the other hand, is accepted and published: the run exits 0,
-the day is never redrawn, and the state is visible only where it is published —
-`freshness.json` names which of the day's renditions are drawings and the page says
-so beside the flat one.
+A banner that refused for a cause a second attempt could change — the render timed out,
+no card was pinned, a weight or reference photo was absent, the model fell back to the
+CPU, the diffusion CLI exited non-zero — fails the attempt, so the claimer's next
+attempt redraws the whole day; a banner that refused for a cause a redraw cannot change
+(a CLI the host does not hold) is accepted and published, the day is never redrawn, and
+the state is visible only where it is published — `freshness.json` names which of the
+day's renditions are drawings and the page says so beside the flat one.
 
 Both steps run on mjolnir, the host the cluster and the volumes are on, and both
 as root. k3s writes its admin kubeconfig to `/etc/rancher/k3s/k3s.yaml`, root-only,

@@ -40,7 +40,7 @@ from day_context import (
     WeatherDay,
 )
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
-from forecats_pipeline.contracts import PipelineRefusal
+from forecats_pipeline.contracts import Household, PipelineRefusal
 from forecats_pipeline.day_context_stage import PayloadLog, RecordingFetcher
 from forecats_pipeline.contracts import Published
 from forecats_pipeline.pipeline import (
@@ -68,7 +68,9 @@ from forecats_pipeline.render_stage import (
     RENDITIONS,
     REPORT_ADDRESS_ENV,
     FakeRenderer,
+    SdCliRenderer,
     SdCliSettings,
+    TerminalRenderRefusal,
 )
 from PIL import Image
 
@@ -158,17 +160,31 @@ def place() -> Location:
 
 
 class SelectiveRenderer:
-    """A `Renderer` that refuses the renditions it was told to and draws the rest."""
+    """A `Renderer` that refuses the renditions it was told to and draws the rest.
+
+    `refuses` come back as a plain refusal — a cause the night's second attempt could
+    answer differently — and `terminal_refuses` as one that says a redraw would change
+    nothing, which is the only kind a placeholder is drawn for.
+    """
 
     name = "selective"
 
-    def __init__(self, refuses: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        refuses: Sequence[str] = (),
+        terminal_refuses: Sequence[str] = (),
+    ) -> None:
         self._refuses = set(refuses)
+        self._terminal = set(terminal_refuses)
         self._draws = FakeRenderer(weights=("/refs/model.gguf",))
 
     def render(self, caption, *, rendition, seed, reference_photos, destination):
         if rendition.name in self._refuses:
             return PipelineRefusal(stage="render", reason=f"{rendition.name}: the card went away")
+        if rendition.name in self._terminal:
+            return TerminalRenderRefusal(
+                stage="render", reason=f"{rendition.name}: no diffusion CLI on this host"
+            )
         return self._draws.render(
             caption,
             rendition=rendition,
@@ -251,6 +267,40 @@ FEED_TOKEN = "token-abc123"  # pragma: allowlist secret
 def run(output_dir: Path, **over):
     parts = {"report_address": REPORT_INBOX, **collaborators(), **over}
     return run_nightly(DAY, place(), published_at=MORNING, output_dir=output_dir, **parts)
+
+
+# A diffusion CLI that dies the way a render dies when the card is out of memory: it
+# logs the cause and exits non-zero without writing the picture.
+FAILING_CLI = """#!{interpreter}
+import sys
+
+print("ggml_cuda_init: CUDA out of memory on device 1", file=sys.stderr)
+sys.exit(139)
+"""
+
+
+def real_cli(tmp_path: Path, script: str | None) -> tuple[SdCliRenderer, Household]:
+    """The real renderer, the files it reads created on disk, and a CLI that may be absent.
+
+    The weight files and the reference photo exist because the renderer refuses an
+    absent input before it spawns anything, and what these tests are about is what the
+    child answers. `script=None` is the CLI the host does not hold.
+    """
+    host = tmp_path / "host"
+    binary = host / "bin" / "sd-cli"
+    binary.parent.mkdir(parents=True)
+    if script is not None:
+        binary.write_text(script.format(interpreter=sys.executable), encoding="utf-8")
+        binary.chmod(0o755)
+    settings = SdCliSettings(host / "weights", report_address=REPORT_INBOX, gpu_device="1")
+    (host / "weights").mkdir()
+    for name in settings.files:
+        Path(name).write_bytes(b"the bytes of a weight")
+    photo = host / "photos" / "milo.jpg"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"\xff\xd8\xff\xe0")
+    pet = replace(two_pets().pets[0], reference_photo=photo)
+    return SdCliRenderer(str(binary), settings), replace(two_pets(), pets=(pet,))
 
 
 def household_file(tmp_path: Path) -> Path:
@@ -336,7 +386,7 @@ def test_one_run_draws_the_panel_and_the_banner_and_no_square(tmp_path: Path):
     assert [path.name for path in tmp_path.glob("*.png") if image_size(path) == (1024, 1024)] == []
 
 
-def test_a_banner_that_refused_is_a_placeholder_beside_the_panel_that_arrived(
+def test_a_banner_that_refused_for_a_cause_a_retry_cannot_change_is_a_placeholder(
     tmp_path: Path,
 ):
     """One drawing down is a day with one drawing, not a day with no files.
@@ -344,9 +394,10 @@ def test_a_banner_that_refused_is_a_placeholder_beside_the_panel_that_arrived(
     The banner hangs beside the day and the day is the panel, so the banner is the
     rendition a refusal may leave flat: the wall hangs what arrived, the flat band
     says which one did not, and the gallery tile and the device file are still cut
-    from the panel's real bytes.
+    from the panel's real bytes. Only a cause a second attempt cannot change reaches
+    this state; a cause it could change refuses the night instead.
     """
-    published = run(tmp_path, renderer=SelectiveRenderer(refuses=[BANNER.name]))
+    published = run(tmp_path, renderer=SelectiveRenderer(terminal_refuses=[BANNER.name]))
 
     assert isinstance(published, Published)
     assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
@@ -354,7 +405,7 @@ def test_a_banner_that_refused_is_a_placeholder_beside_the_panel_that_arrived(
     assert image_size(tmp_path / thumb_name(DAY)) == (512, 307)
 
     records = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))["renditions"]
-    assert records[BANNER.name]["placeholder"] == f"{BANNER.name}: the card went away"
+    assert records[BANNER.name]["placeholder"] == f"{BANNER.name}: no diffusion CLI on this host"
     assert records[PANEL.name]["placeholder"] is None
     # The weights are the proof the panel is a drawing and not a second flat file: a
     # placeholder names none, because no render opened them.
@@ -373,6 +424,65 @@ def test_a_banner_that_refused_is_a_placeholder_beside_the_panel_that_arrived(
     assert freshness["renditions"][PANEL.name]["placeholder"] is False
 
 
+def test_a_banner_that_refused_for_a_cause_a_retry_could_change_refuses_the_night(
+    tmp_path: Path,
+):
+    """A flat band published for a timeout is a day the retry never gets to redraw.
+
+    The banner is the second of the night's two renders and pays the second cold weight
+    load, so it is the rendition the retry was bought for. Refusing the attempt is the
+    one outcome that reaches the claimer — the render Job fails and its next attempt
+    draws the whole day — where exiting 0 beside a placeholder would have published the
+    date and closed the night.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[BANNER.name]))
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "render"
+    assert "the card went away" in outcome.reason
+    assert panel_name(DAY) in outcome.reason
+    # The panel this run did draw goes back with the refusal: an unwritten date is the
+    # only state a later run draws.
+    assert list(tmp_path.iterdir()) == []
+
+    assert isinstance(run(tmp_path), Published)
+    assert image_size(tmp_path / banner_name(DAY)) == (1536, 512)
+
+
+def test_a_cli_killed_mid_render_refuses_the_night_for_the_retry(tmp_path: Path):
+    """The renderer's own cause, classified — not a double's idea of one.
+
+    A CLI killed by the OOM killer is the failure the retry is priced for, and what is
+    under test here is that the refusal `SdCliRenderer` writes is one the pipeline reads
+    as worth the second attempt.
+    """
+    renderer, household = real_cli(tmp_path, FAILING_CLI)
+
+    outcome = run(tmp_path / "panels", renderer=renderer, household=household)
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert "exited 139" in outcome.reason
+    assert "a second attempt could answer differently" in outcome.reason
+    assert list((tmp_path / "panels").iterdir()) == []
+
+
+def test_a_cli_no_host_holds_refuses_the_day_without_spending_the_retry(tmp_path: Path):
+    """A diffusion CLI that cannot be run is a host change, and a redraw is not one.
+
+    Both renditions fail the same way, so the day still refuses — but it refuses as a
+    placeholder day, the state a banner alone is published in, and the night keeps its
+    retry for a cause that could answer differently.
+    """
+    renderer, household = real_cli(tmp_path, None)
+
+    outcome = run(tmp_path / "panels", renderer=renderer, household=household)
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert "could not run" in outcome.reason
+    assert "a day no later run would redraw" in outcome.reason
+    assert list((tmp_path / "panels").iterdir()) == []
+
+
 def test_a_panel_that_refused_refuses_the_day_so_a_later_run_draws_it(tmp_path: Path):
     """A flat panel is published under the day's own name, and that name is the skip.
 
@@ -383,6 +493,26 @@ def test_a_panel_that_refused_refuses_the_day_so_a_later_run_draws_it(tmp_path: 
     cannot draw the panel leaves the date unwritten, and the next one draws it.
     """
     outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[PANEL.name]))
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "render"
+    assert panel_name(DAY) in outcome.reason
+    assert list(tmp_path.iterdir()) == []
+
+    assert isinstance(run(tmp_path), Published)
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
+
+
+def test_a_panel_that_refused_for_a_terminal_cause_is_never_published_either(
+    tmp_path: Path,
+):
+    """The placeholder a terminal cause draws is still never a panel.
+
+    A cause a retry cannot change is the kind a placeholder is drawn for, and the panel
+    is the one rendition it is not drawn as: publishing it under the day's own name ends
+    the day, so the day refuses and the date stays redrawable.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(terminal_refuses=[PANEL.name]))
 
     assert isinstance(outcome, PipelineRefusal)
     assert outcome.stage == "render"
@@ -440,7 +570,7 @@ def test_a_day_whose_every_rendition_refused_publishes_nothing(tmp_path: Path):
     colour is permanent. Refusing instead leaves the date unwritten and the nightly
     free to draw it on the next attempt.
     """
-    outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[r.name for r in RENDITIONS]))
+    outcome = run(tmp_path, renderer=SelectiveRenderer(terminal_refuses=[r.name for r in RENDITIONS]))
 
     assert isinstance(outcome, PipelineRefusal)
     assert outcome.stage == "render"

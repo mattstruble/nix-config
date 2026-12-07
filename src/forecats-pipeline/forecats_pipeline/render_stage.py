@@ -47,6 +47,7 @@ __all__ = [
     "Renderer",
     "SdCliRenderer",
     "SdCliSettings",
+    "TerminalRenderRefusal",
     "draw_placeholder",
 ]
 
@@ -194,6 +195,23 @@ class Rendered:
     placeholder_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class TerminalRenderRefusal(PipelineRefusal):
+    """A render refusal the nightly's second attempt would answer word for word.
+
+    The claimer retries an attempt whose render Job failed, and what the retry buys
+    is a redraw of the same day under the same configuration. A cause that lives in
+    the configuration rather than in the attempt is answered identically by attempt
+    two, and marking it here is what lets the banner be published as a placeholder
+    beside the panel instead of spending the night's only retry on it.
+
+    Every other refusal this stage answers with is a plain `PipelineRefusal`, and the
+    pipeline reads an unmarked one as worth the second attempt: a retry costs one
+    render inside a run deadline that already budgets two attempts, and the opposite
+    mistake costs a flat band published under a date no later run redraws.
+    """
+
+
 class Renderer(Protocol):
     """Answers "draw this caption for this surface" and says which picture it drew."""
 
@@ -273,6 +291,11 @@ def draw_placeholder(
     `reason` travels with it, which is why this returns a `Rendered` and not the
     bytes: a flat colour is honest only while the sidecar beside it says what it is
     and why.
+
+    It stands in for a `TerminalRenderRefusal` alone. A refusal the second attempt
+    could change never reaches it: that attempt redraws the day, and a placeholder
+    published for a cause the retry would have passed is the one outcome the retry
+    cannot undo.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(
@@ -577,7 +600,9 @@ class SdCliRenderer:
                 reason=f"{self.name}: {command[0]} exceeded {self._timeout_seconds:g}s and was killed",
             )
         except OSError as error:
-            return PipelineRefusal(
+            # The child never started: the CLI is not on `PATH`, or not a store path
+            # this host holds. That is a host change and not a redraw.
+            return TerminalRenderRefusal(
                 stage="render", reason=f"{self.name}: could not run {command[0]}: {error}"
             )
 
