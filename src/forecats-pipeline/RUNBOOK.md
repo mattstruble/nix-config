@@ -156,16 +156,19 @@ command below is `sudo k3s kubectl`.
 
 1. Delete the day's published files. The panels directory belongs to uid 982 at
    mode 0770, so the operator's own account is neither owner nor group and cannot
-   reach a file through it.
+   reach a file through it. A shell that cannot open a directory cannot expand a
+   glob in it, and the unexpanded pattern goes on as literal text — so the pattern
+   is quoted and expanded by root's shell, and `-v` names what was deleted.
 
    ```sh
-   sudo rm /var/lib/forecats/panels/panel-<date>*
+   sudo sh -c 'rm -v /var/lib/forecats/panels/panel-<date>*'
    ```
 
-   Check: `sudo ls /var/lib/forecats/panels/panel-<date>*` answers `No such file or
-   directory`. The glob is the panel, its banner, its thumbnail, its device file and
-   its two records; `gallery.json` is rewritten by the next publish and lists only
-   the days whose panel is still on the volume.
+   Check: `sudo sh -c 'ls /var/lib/forecats/panels/panel-<date>*'` answers `No such
+   file or directory`, and that answer comes from a shell which could have listed
+   the directory. The glob is the panel, its banner, its thumbnail, its device file
+   and its two records; `gallery.json` is rewritten by the next publish and lists
+   only the days whose panel is still on the volume.
 
 2. Re-run the day through the nightly, so the card is claimed the same way. The
    day a run draws is one variable, `FORECATS_FOR_DAY` on the claimer container;
