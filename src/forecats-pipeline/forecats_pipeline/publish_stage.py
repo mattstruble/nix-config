@@ -9,8 +9,7 @@ across the faces.
 
 The thumbnail is the one rendition still derived, and it is derived from the
 panel's own bytes: the gallery tile is the panel smaller and never a second
-drawing of the scene, and never the dithered device file either — a thumbnail of
-a dither is a thumbnail of a dither.
+drawing of the scene, and never the dithered device file either.
 
 The device file is the other rendition written from the panel's bytes, and it is
 the panel one Spectra6 dither pass away. The panel is drawn at the device's own
@@ -271,10 +270,10 @@ def publish_panel(
     # The sidecar is written first and the panel last, and every other file lands
     # between them. A panel that got there with no sidecar beside it is a picture
     # nobody can explain and nobody can report — the state the model grant forbids —
-    # and the nightly cannot recover from it, because a second run for a date finds
-    # the PNG and skips. Anything else that failed to be written is the failure left
-    # behind instead: nothing shows, the renders are still under their scratch names,
-    # and the next run writes all of them again.
+    # and the nightly cannot recover from it: see `existing_panel`. Anything else
+    # that failed to be written is the failure left behind instead: nothing shows,
+    # the renders are still under their scratch names, and the next run writes all
+    # of them again.
     _write_json(
         provenance_path,
         {
@@ -328,11 +327,9 @@ def publish_panel(
     )
     # Moved, not copied: the scratch name a render drew under is a renderer
     # detail, and a published directory that keeps both is a directory where a
-    # viewer has to guess which PNG is the panel. The panel goes last and the
-    # others before it, because the panel is the file a second run looks for and
-    # skips on: a banner that arrived with no panel beside it is invisible to the
-    # gallery and is overwritten by the next run, and a panel with no banner is a
-    # day that can never be finished.
+    # viewer has to guess which PNG is the panel. The panel goes last for the reason
+    # stated beside the sidecar write above: a banner that arrived with no panel
+    # beside it is invisible to the gallery and is overwritten by the next run.
     for name, source in publishable.items():
         if name != PANEL.name:
             move(source.image_path, output_dir / rendition_file(context.for_day, name))
@@ -391,9 +388,8 @@ def _publishable_renditions(
     publishes without it: `gallery.json` is rebuilt from the files on the volume, so
     the day lists the variants it holds and no page is handed a tile it cannot
     decode. The cost is paid knowingly — a panel with no banner is a day no later
-    run finishes, because a second run finds the panel and skips — and it is paid
-    against a drawing that did arrive and would otherwise be thrown away with the
-    rendition that did not.
+    run finishes (`existing_panel`) — and it is paid against a drawing that did
+    arrive and would otherwise be thrown away with the rendition that did not.
 
     The refused half is returned as well as printed, because the print is not a
     record: a nightly's whole log is its stdout and the pod holding it is collected a
@@ -403,8 +399,8 @@ def _publishable_renditions(
     rendition stays visible, and where "the banner was refused" is not the same
     published state as "this household never had a banner".
 
-    The panel is refused whole instead, as a placeholder panel already is: its name
-    is the day, so wrong bytes under it are that day for good.
+    The panel is refused whole instead of dropped, as `_panel_of` refuses a
+    placeholder one.
     """
     publishable: dict[str, Rendered] = {}
     dropped: dict[str, Rendered] = {}
@@ -643,10 +639,9 @@ def _write_device_file(source: Rendered, day: date, output_dir: Path) -> None:
     answered and would compound error Floyd-Steinberg has already committed.
 
     Written from the panel's scratch bytes before the panel takes its published
-    name, so a dither that cannot be run leaves no half-published day behind — the
-    panel is the file a second run skips on. Staged and renamed for the same reason
-    the tile is: a save that died halfway is a file the hardware can fetch and
-    cannot drive its inks from.
+    name, so a dither that cannot be run leaves no half-published day behind. Staged
+    and renamed for the same reason the tile is: a save that died halfway is a file
+    the hardware can fetch and cannot drive its inks from.
     """
     name = eink_name(day)
     scratch = output_dir / f"{name}.tmp"

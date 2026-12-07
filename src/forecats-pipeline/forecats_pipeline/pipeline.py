@@ -1,13 +1,9 @@
 """One entry point: today's panel, or the reason there isn't one.
 
-Running this twice for the same date is not a bug and not a re-render. The
-second run finds the panel that is already published and stops, because the
-file is named by date and a second render would replace the only record of the
-first — the provenance sidecar would describe a picture that no longer exists.
-The day it draws is two pictures, the panel and the banner, and the panel is the
-one that date is named by: it is the file this check looks for, and the one rendition
-a refusal may not leave flat — a published flat panel is a day that can never be
-drawn again.
+Running this twice for the same date is not a bug and not a re-render: the second
+run stops at the panel the date is already named by, and a day whose panel was not
+drawn is refused rather than published flat. Both costs are stated where they are
+paid — `publish_stage.existing_panel`, `publish_stage._panel_of`.
 
 Everything that touches the outside world is constructed here and nowhere
 else: the providers, the fetcher, the renderer, the calendar feed URL. The
@@ -267,12 +263,11 @@ def run_nightly(
     panel = drawn[PANEL.name]
     if panel.placeholder_reason is not None:
         # A placeholder exists so that one refused drawing does not take the other
-        # down, and the two renditions are not alike: the banner hangs beside the day,
-        # the panel is the day. Its published name is the date, and every later run —
-        # nightly or backfill — stops when it is there, so a flat panel is that day
-        # for good. Refusing keeps the date redrawable, and every byte this run drew
-        # goes with the refusal: a flat colour in the published directory is a file a
-        # hand may hang.
+        # down, and the two renditions are not alike: the banner hangs beside the
+        # day, the panel is the day, and a flat one is refused here for the cost
+        # `publish_stage._panel_of` states. Refusing keeps the date redrawable, and
+        # every byte this run drew goes with the refusal: a flat colour in the
+        # published directory is a file a hand may hang.
         _discard(drawn)
         # One copy of each reason: the two renders of one day usually fail for one
         # cause — a diffusion CLI no host holds, a driver that will not start — and a
