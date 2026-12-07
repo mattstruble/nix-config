@@ -124,7 +124,10 @@ can tell.
   host holds: a binary outside the store loses its glibc to the next garbage
   collection. A render whose log says `CUDA driver is a stub library` found a CPU
   build anyway, and the renderer refuses that render rather than publishing the
-  picture it drew.
+  picture it drew. A build swapped in that way is unmeasured until this pipeline has
+  drawn with it: the pinned 532d2c1 was measured on a TITAN on 2026-12-07 to write
+  exactly the `-W`/`-H` it is handed at both rendition shapes, 800x480 and 1536x512,
+  and the publish step refuses a render whose bytes decode to any other shape.
 - Nothing else. No host, no key, no agent.
 
 ## Redrawing a day
