@@ -142,13 +142,21 @@ the day is never redrawn, and the state is visible only where it is published �
 `freshness.json` names which of the day's renditions are drawings and the page says
 so beside the flat one.
 
-1. Delete the day's published files, on the host the panels volume is over.
+Both steps run on mjolnir, the host the cluster and the volumes are on, and both
+as root. k3s writes its admin kubeconfig to `/etc/rancher/k3s/k3s.yaml`, root-only,
+and the only RBAC subject in the `forecats` namespace is the claimer's
+ServiceAccount — so an operator has no cluster credential to use and every cluster
+command below is `sudo k3s kubectl`.
+
+1. Delete the day's published files. The panels directory belongs to uid 982 at
+   mode 0770, so the operator's own account is neither owner nor group and cannot
+   reach a file through it.
 
    ```sh
-   rm /var/lib/forecats/panels/panel-<date>*
+   sudo rm /var/lib/forecats/panels/panel-<date>*
    ```
 
-   Check: `ls /var/lib/forecats/panels/panel-<date>*` answers `No such file or
+   Check: `sudo ls /var/lib/forecats/panels/panel-<date>*` answers `No such file or
    directory`. The glob is the panel, its banner, its thumbnail, its device file and
    its two records; `gallery.json` is rewritten by the next publish and lists only
    the days whose panel is still on the volume.
@@ -157,19 +165,41 @@ so beside the flat one.
    day a run draws is one variable, `FORECATS_FOR_DAY` on the claimer container;
    the claim hands it to the render pod beside the card, so nothing else takes
    it. It has to be in the Job before the Job exists: a Job's pod template is
-   immutable once created, so `kubectl set env job/redraw-<date> …` is refused,
+   immutable once created, so `k3s kubectl set env job/redraw-<date> …` is refused,
    and the Job it refused is already running for today.
 
+   The Job travels as a file and not through a pipe: `sudo` and a piped stdin
+   disagree on who owns it, so `… | sudo k3s kubectl create -f -` fails at the
+   create. `-o json` because the file is read back with `json.load`, and `python3`
+   because that is what `scripts/forecats-backfill.sh` patches with — one transport
+   for the one day and for a backfill of thirty.
+
    ```sh
-   kubectl -n forecats create job redraw-<date> --from=cronjob/forecats-nightly \
-     --dry-run=client -o json |
-   jq --arg day <date> \
-     '.spec.template.spec.containers[0].env += [{"name":"FORECATS_FOR_DAY","value":$day}]' |
-   kubectl -n forecats create -f -
+   tmp=$(mktemp)
+   sudo k3s kubectl -n forecats create job redraw-<date> \
+     --from=cronjob/forecats-nightly --dry-run=client -o json >"$tmp"
+   python3 - <date> "$tmp" <<'PY'
+   import json, sys
+   day, path = sys.argv[1], sys.argv[2]
+   job = json.load(open(path))
+   env = job["spec"]["template"]["spec"]["containers"][0].setdefault("env", [])
+   env[:] = [e for e in env if e.get("name") != "FORECATS_FOR_DAY"]
+   env.append({"name": "FORECATS_FOR_DAY", "value": day})
+   json.dump(job, open(path, "w"))
+   PY
+   sudo k3s kubectl -n forecats apply -f "$tmp"
+   rm -f "$tmp"
    ```
 
-   Check: `kubectl -n forecats logs job/redraw-<date>` ends with the day that was
-   asked for:
+   Check the day survived the trip before a card is claimed for it:
+
+   ```sh
+   sudo k3s kubectl -n forecats get job redraw-<date> -o \
+     jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FORECATS_FOR_DAY")].value}'
+   ```
+
+   answers `<date>`. Then `sudo k3s kubectl -n forecats logs job/redraw-<date>`
+   ends with the day that was asked for:
 
    ```
    forecats-nightly: attempt N published panel-<date>.png
@@ -181,7 +211,9 @@ so beside the flat one.
    untouched. Both lines hold the word `published`; the check is the whole line
    and the date in it.
 
-   `scripts/forecats-backfill.sh <date> …` is this step over a list of days.
+   `scripts/forecats-backfill.sh <date> …` is this step over a list of days, run on
+   mjolnir as `sudo /var/lib/llama-models/backfill.sh <date> …`; it also waits for
+   each day and stops the batch when one fails.
 
 The seed is the date, so unless the caption or the reference photo changed, the
 redraw draws the picture that was there.
