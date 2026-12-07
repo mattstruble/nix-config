@@ -24,6 +24,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+from math import gcd
 from pathlib import Path
 from struct import Struct
 from typing import Protocol
@@ -143,6 +144,17 @@ class Rendition:
                 f"{self.name!r} is not a rendition: it needs the name of the surface "
                 "it is drawn for and a positive width and height to draw it at"
             )
+
+    @property
+    def ratio(self) -> str:
+        """The shape in the reduced `W:H` form a caption names a frame in.
+
+        A diffusion model draws one seed at one aspect ratio and is told which
+        one in words, so the words are arithmetic on the size the pixels are
+        drawn at: a re-sized surface changes them and nothing else can.
+        """
+        divisor = gcd(self.width_px, self.height_px)
+        return f"{self.width_px // divisor}:{self.height_px // divisor}"
 
 
 # The device file is this rendition dithered with nothing resized between them, so

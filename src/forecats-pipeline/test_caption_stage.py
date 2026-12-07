@@ -502,10 +502,19 @@ def test_every_composition_clause_names_the_shape_it_draws_to():
     """The ratio is the one thing two renditions cannot share.
 
     A clause that lost its numbers draws the banner at the panel's shape and says
-    nothing about having done so.
+    nothing about having done so; a clause that kept numbers of its own draws it
+    at a shape no surface of the house has. Both sides are read off `RENDITIONS`:
+    a ratio written out in this file agrees with itself after a re-sizing, which
+    is the drift the clause exists to prevent.
     """
-    for rendition, clause in COMPOSITION_BY_RENDITION.items():
-        assert re.search(r"\b\d+:\d+\b", clause), f"{rendition} names no shape"
+    drawn = {rendition.name: rendition for rendition in RENDITIONS}
+
+    for name, clause in COMPOSITION_BY_RENDITION.items():
+        named = re.search(r"\b(\d+):(\d+)\b", clause)
+        assert named, f"{name} names no shape"
+        assert named[0] == drawn[name].ratio, (
+            f"{name} is composed for {named[0]} and drawn at {drawn[name].ratio}"
+        )
 
 
 def test_every_surface_the_pipeline_draws_has_a_frame_here():

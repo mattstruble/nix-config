@@ -3,6 +3,7 @@
 import os
 import subprocess
 from dataclasses import replace
+from math import gcd
 from pathlib import Path
 from struct import Struct
 
@@ -491,6 +492,21 @@ def test_the_day_is_drawn_at_the_shapes_its_two_surfaces_have():
         ("panel", 800, 480),
         ("banner", 1536, 512),
     ]
+
+
+def test_a_rendition_states_its_shape_reduced():
+    """The ratio a caption names is the size reduced, not the pixel count.
+
+    "1536:512" is a true statement about the banner and not the shape anybody
+    calls it by, and the caption stage interpolates this property into the words
+    the model is told to compose for.
+    """
+    assert Rendition("banner", 1440, 480).ratio == "3:1"
+
+    for rendition in RENDITIONS:
+        width, height = (int(part) for part in rendition.ratio.split(":"))
+        assert gcd(width, height) == 1, f"{rendition.name} states {rendition.ratio} unreduced"
+        assert width * rendition.height_px == height * rendition.width_px
 
 
 def test_a_rendition_without_a_surface_or_a_shape_is_refused_where_it_is_named():

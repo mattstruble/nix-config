@@ -63,11 +63,14 @@ DEFAULT_COMPOSITION = "an eye-level view with both animals fully in frame"
 #
 # Keyed by the rendition rather than by the ratio: a caller names the surface it
 # is filling and the ratio it implies travels with the answer. The keys are the
-# renditions' own names, so a clause cannot outlive the surface it frames.
+# renditions' own names, so a clause cannot outlive the surface it frames; the
+# ratio in each clause is read off the rendition, so a surface re-sized to another
+# shape cannot go on being composed for the shape it no longer has.
 COMPOSITION_BY_RENDITION = {
-    PANEL.name: "Compose for a 5:3 landscape picture; keep nothing important near the edges.",
-    BANNER.name: "Compose for a 3:1 landscape strip; keep the animals' faces on the centre "
-    "line and nothing important near the top or bottom edges.",
+    PANEL.name: f"Compose for a {PANEL.ratio} landscape picture; keep nothing important "
+    "near the edges.",
+    BANNER.name: f"Compose for a {BANNER.ratio} landscape strip; keep the animals' faces on "
+    "the centre line and nothing important near the top or bottom edges.",
 }
 
 # The pose a household that names none gets: the arrangement every panel before
