@@ -26,7 +26,7 @@ from day_context import CalendarProvider, Location, UrllibFetcher, WeatherProvid
 from day_context import WeatherCondition
 from day_context.weather_open_meteo import OpenMeteoWeatherProvider
 
-from forecats_pipeline.activity_stage import ActivityGenerator
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
 from forecats_pipeline.caption_stage import draft_caption, table_scene
 from forecats_pipeline.contracts import Caption, Household, PipelineRefusal, Published, day_seed
@@ -182,9 +182,19 @@ def run_nightly(
         # A calendar title is not an image. This is the only place a festival's
         # appearance enters the pipeline, and it is optional: no researcher
         # means an honest plain panel, not an invented one.
+        #
+        # Only the occasions a prompt can name are worth a 300 s call each, so
+        # the ask is capped at `BRIEF_OCCASIONS` — the count the brief and the
+        # caption slice. Occasions past the cap keep their titles and still reach
+        # the published record, which names the first of them; they are the ones
+        # that go undescribed.
+        researched = tuple(
+            researcher.research(occasion, day)
+            for occasion in context.occasions[:BRIEF_OCCASIONS]
+        )
         context = replace(
             context,
-            occasions=tuple(researcher.research(o, day) for o in context.occasions),
+            occasions=(*researched, *context.occasions[BRIEF_OCCASIONS:]),
         )
 
     upcoming = (
@@ -541,9 +551,10 @@ def _researcher(output_dir: Path) -> OccasionResearcher | None:
         # load, ~150 s measured. The stage default of 60 s expired mid-wake,
         # and the brief that followed timed out against a model still
         # loading — two silent fallbacks a night. The budget is not written
-        # here: nightly.render.activeDeadlineSeconds in the chart sums these
-        # two calls ahead of the renditions, and two of them fit one attempt
-        # with the render to spare.
+        # here: nightly.render.activeDeadlineSeconds in the chart sums the calls
+        # a gather may make — one brief plus `BRIEF_OCCASIONS` research calls —
+        # ahead of the renditions, and they fit one attempt with the renders to
+        # spare.
         timeout=300.0,
     )
 

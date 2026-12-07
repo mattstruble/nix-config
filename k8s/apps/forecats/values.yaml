@@ -160,13 +160,17 @@ nightly:
     # This pod runs the whole chain — gather, the panel, the banner, the publish —
     # and this is the bound over all of it, not over the drawing alone. The two
     # drawings price themselves: RENDER_TIMEOUT_SECONDS in render_stage.py is
-    # 1120 s a rendition. In front of them the gather stages budget 300 s for each
-    # of their two model calls, because the 03:00 model is asleep and a wake is a
-    # card claim plus a cold MTP load (~150 s measured); with the rest of the
-    # gather's HTTP the stages before the first rendition worst-case ~645 s. Two
-    # renditions and that gather are 2885 s; the 415 above them is the publish
-    # step's dither of the device file and the pod's own start, which this bound
-    # counts: it runs from the pod's startTime, not from the pipeline's.
+    # 1120 s a rendition. In front of them the gather makes three model calls at
+    # most — one scene brief, and one per occasion researched, the research loop
+    # capped at BRIEF_OCCASIONS in activity_stage.py, which is the count of
+    # occasions the brief and the caption name — each budgeted 300 s because the
+    # 03:00 model is asleep and a wake is a card claim plus a cold MTP load
+    # (~150 s measured). With the rest of the gather's HTTP the stages before the
+    # first rendition worst-case ~945 s whatever the calendar holds. Two renditions
+    # and that gather are 3185 s; the 115 above them is the publish step's dither
+    # of the device file and the pod's own start, which this bound counts: it runs
+    # from the pod's startTime, not from the pipeline's. Raising BRIEF_OCCASIONS
+    # moves this sum by 300 s an occasion.
     #
     # Below the sum the pod is killed partway into a rendition instead of that
     # rendition returning a PipelineRefusal that names its cause: the card is

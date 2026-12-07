@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import day_context
@@ -28,6 +30,8 @@ from conftest import (
     two_pets,
 )
 from day_context import (
+    CalendarDay,
+    CalendarEvent,
     FailureKind,
     Fetched,
     Location,
@@ -172,6 +176,48 @@ class SelectiveRenderer:
             reference_photos=reference_photos,
             destination=destination,
         )
+
+
+class FourEventCalendar:
+    """A `CalendarProvider` for a date busier than a prompt can hold.
+
+    Two birthdays, a festival and a vet slot is what a family feed, a festival
+    feed and a holiday feed return for one ordinary date.
+    """
+
+    name = "four-events"
+
+    def __init__(self, summaries: Sequence[str]) -> None:
+        self._summaries = tuple(summaries)
+
+    def fetch_schedule(self, location: Location, day):
+        events = tuple(
+            CalendarEvent(
+                summary=summary,
+                starts_at=MORNING + timedelta(hours=offset),
+                ends_at=MORNING + timedelta(hours=offset + 1),
+            )
+            for offset, summary in enumerate(self._summaries)
+        )
+        return Fetched(
+            value=CalendarDay(day=day, timezone=location.timezone, events=events),
+            source=self.name,
+            fetched_at=MORNING,
+        )
+
+
+class RecordingResearcher:
+    """An `OccasionResearcher` double that answers, and remembers what it was shown."""
+
+    name = "occasion-research"
+
+    def __init__(self, described: str = "paper lanterns, marigold garlands") -> None:
+        self._described = described
+        self.asked: list[str] = []
+
+    def research(self, occasion, for_day):
+        self.asked.append(occasion.title)
+        return replace(occasion, described_as=self._described)
 
 
 def image_size(path: Path) -> tuple[int, int]:
@@ -482,6 +528,39 @@ def test_two_feeds_sharing_a_label_are_published_as_two_payloads(tmp_path, monke
     published = json.dumps(payloads)
     assert "Vet check" in published
     assert "Grooming" in published
+
+
+def test_a_day_of_four_occasions_researches_the_two_a_prompt_can_name(tmp_path: Path):
+    """The gather's cost is capped, because one research call is 300 s of the pod.
+
+    `nightly.render.activeDeadlineSeconds` prices the gather at one scene brief
+    plus two research calls — the count `BRIEF_OCCASIONS` slices. A loop that
+    asked about every event the feeds add spends 300 s more on each one and ends
+    with the pod killed mid-rendition, identically on the retry, because the
+    occasion count is decided by the calendar. What the cap drops is the
+    description only: every occasion still reaches the record, and the panel is
+    still about the first of them.
+    """
+    summaries = ("Milo's birthday", "Mochi's birthday", "Diwali", "Vet check")
+    researcher = RecordingResearcher()
+
+    run(tmp_path, calendar_provider=FourEventCalendar(summaries), researcher=researcher)
+
+    assert researcher.asked == ["Milo's birthday", "Mochi's birthday"]
+
+    published = json.loads((tmp_path / prompt_name(DAY)).read_text(encoding="utf-8"))
+    assert published["occasion"] == "Milo's birthday"
+    assert "Milo's birthday" in published["prompt"]
+    assert "paper lanterns" in published["prompt"]
+    assert "Diwali" not in published["prompt"]
+
+    record = json.loads((tmp_path / provenance_name(DAY)).read_text(encoding="utf-8"))
+    assert [(o["title"], o["described_as"]) for o in record["occasions"]] == [
+        ("Milo's birthday", "paper lanterns, marigold garlands"),
+        ("Mochi's birthday", "paper lanterns, marigold garlands"),
+        ("Diwali", None),
+        ("Vet check", None),
+    ]
 
 
 def test_the_second_run_for_the_same_date_skips_and_says_why(tmp_path: Path):

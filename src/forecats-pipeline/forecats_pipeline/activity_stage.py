@@ -26,7 +26,15 @@ from pathlib import Path
 from forecats_pipeline.contracts import DayContext, Household, Scene
 from forecats_pipeline.gateway import completion_content
 
-__all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS"]
+__all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
+
+# How many of the day's occasions a prompt is written to hold. The research loop
+# caps itself on this number (`pipeline.run_nightly`), because one research call
+# is one 300 s model call and the render pod's deadline
+# (k8s/apps/forecats/values.yaml) prices the gather against it; an occasion past
+# the cap is researched for a prompt that cannot name it. `caption_stage` names
+# and describes the same count of occasions and has to be changed with this.
+BRIEF_OCCASIONS = 2
 
 
 # Upstream's heuristics, kept because they are the part that produces variety
@@ -260,7 +268,9 @@ def _brief(
     ]
     if weather is not None:
         lines.append(f"The forecast is: {weather.summary.replace('-', ' ')}.")
-    occasions = ", ".join(occasion.title for occasion in context.occasions[:2])
+    occasions = ", ".join(
+        occasion.title for occasion in context.occasions[:BRIEF_OCCASIONS]
+    )
     if occasions:
         lines.append(f"Today is: {occasions}.")
     if upcoming:
