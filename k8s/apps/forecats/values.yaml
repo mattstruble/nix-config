@@ -92,17 +92,14 @@ nightly:
     # left, so this is also "how late can today's panel be drawn" — 05:40 at the
     # latest, with 03:00 as the normal answer.
     #
-    # It must hold two attempts and a gap (asserted in templates/_helpers.tpl,
-    # where an attempt is added up from the card wait, the pod-claim window and
-    # the render's deadline), and ForecatsPanelNotDrawn's threshold must clear a
-    # whole day plus this (asserted in templates/nightly-alerts.yaml).
-    #
-    # That addition prices an attempt at 4260 s today — the card wait, the
-    # pod-claim window nix supplies, the render pod's deadline — so two attempts
-    # and the gap are 8820. The 780 above that is what buys the retry: the loop
-    # refuses to start an attempt it cannot finish inside what is left, so a
-    # deadline that clears the sum by minutes leaves a night whose first attempt
-    # ran its full budget with no second attempt — a nightly with no retry.
+    # It must hold two attempts and the gap between them, and clear them by
+    # enough to buy the retry: a deadline that clears the sum by minutes leaves a
+    # night whose first attempt ran its full budget and never got a second one.
+    # templates/_helpers.tpl adds an attempt up from the card wait, the pod-claim
+    # window nix supplies and the render's deadline, refuses the render when this
+    # stops clearing two of them plus the gap, and names the numbers it summed.
+    # ForecatsPanelNotDrawn's threshold must clear a whole day plus this
+    # (asserted in templates/nightly-alerts.yaml).
     deadlineSeconds: 9600
     # What the run waits after an attempt that got no card or drew nothing, before
     # claiming again. Every attempt runs the claimer, and the claimer spends one
