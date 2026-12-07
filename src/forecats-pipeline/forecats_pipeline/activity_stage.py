@@ -32,8 +32,7 @@ __all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
 # caps itself on this number (`pipeline.run_nightly`), because one research call
 # is one 300 s model call and the render pod's deadline
 # (k8s/apps/forecats/values.yaml) prices the gather against it; an occasion past
-# the cap is researched for a prompt that cannot name it. `caption_stage` names
-# and describes the same count of occasions and has to be changed with this.
+# the cap is researched for a prompt that cannot name it.
 BRIEF_OCCASIONS = 2
 
 

@@ -185,10 +185,9 @@ def run_nightly(
         # means an honest plain panel, not an invented one.
         #
         # Only the occasions a prompt can name are worth a 300 s call each, so
-        # the ask is capped at `BRIEF_OCCASIONS` — the count the brief and the
-        # caption slice. Occasions past the cap keep their titles and still reach
-        # the published record, which names the first of them; they are the ones
-        # that go undescribed.
+        # the ask is capped at `BRIEF_OCCASIONS`. Occasions past the cap keep
+        # their titles and still reach the published record, which names the
+        # first of them; they are the ones that go undescribed.
         researched = tuple(
             researcher.research(occasion, day)
             for occasion in context.occasions[:BRIEF_OCCASIONS]

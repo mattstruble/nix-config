@@ -19,6 +19,7 @@ from forecats_pipeline.caption_stage import (
     template_hash,
 )
 from conftest import two_pets
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
 from forecats_pipeline.contracts import Household, Pet
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday, day_seed
 from forecats_pipeline.household import load_household
@@ -82,12 +83,23 @@ def test_an_empty_calendar_invents_no_celebration():
 
 
 def test_the_decoration_is_bounded_so_a_crowded_calendar_does_not_become_the_subject():
-    occasions = tuple(Occasion(f"Event {index}", all_day=False) for index in range(6))
+    """The bound is `BRIEF_OCCASIONS` — the count the research loop caps on — so
+    a caption never names a day nobody was asked about. Titles and props are
+    zero-padded so one event's name cannot match inside another's."""
+    occasions = tuple(
+        Occasion(f"Event {index:02d}", all_day=False, described_as=f"lanterns {index:02d}")
+        for index in range(BRIEF_OCCASIONS + 4)
+    )
 
     text = draft_caption(context(occasions=occasions), two_pets()).text
 
-    assert "Event 0" in text and "Event 1" in text
-    assert "Event 2" not in text
+    for index in range(BRIEF_OCCASIONS):
+        assert f"Event {index:02d}" in text
+        assert f"lanterns {index:02d}" in text
+
+    past_the_cap = f"{BRIEF_OCCASIONS:02d}"
+    assert f"Event {past_the_cap}" not in text
+    assert f"lanterns {past_the_cap}" not in text
 
 
 def test_the_hash_names_the_words_and_not_the_day():

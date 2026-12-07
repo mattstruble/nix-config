@@ -25,6 +25,7 @@ props, and a night variant of every sky.
 import hashlib
 from datetime import date
 
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
 from forecats_pipeline.contracts import Caption, DayContext, Household, Scene, WeatherToday, day_seed
 from forecats_pipeline.render_stage import BANNER, PANEL
 
@@ -551,12 +552,14 @@ def _occasion(occasions) -> str:
 
 
 def _named(occasions) -> str:
-    return ", ".join(occasion.title for occasion in occasions[:2])
+    return ", ".join(occasion.title for occasion in occasions[:BRIEF_OCCASIONS])
 
 
 def _props(occasions) -> str:
     return ", ".join(
-        occasion.described_as for occasion in occasions[:2] if occasion.described_as
+        occasion.described_as
+        for occasion in occasions[:BRIEF_OCCASIONS]
+        if occasion.described_as
     )
 
 
