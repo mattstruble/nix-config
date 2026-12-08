@@ -13,8 +13,9 @@ term below moves on an ordinary change — the sampler schedule, a third surface
 more occasion a prompt may name — and a restated sum moves with nothing going red.
 
 Which layer is the backstop, stated once for the whole chain. Every term below is
-a wall-clock bound the stage that spends it enforces on itself — except the one
-named an estimate — and a stage that runs out of its own term returns a
+a wall-clock bound the stage that spends it enforces on itself — except the two
+that are not bounds, the estimate the fetchers leave open and the headroom the sum
+is published with — and a stage that runs out of its own term returns a
 `PipelineRefusal` naming its cause. The pod deadline is the backstop: it is what
 fires when a stage cannot stop itself, which is the work no process inside the pod
 can interrupt (a child wedged in uninterruptible GPU I/O does not honour
@@ -27,7 +28,9 @@ configuration, is killed in the same place.
 
 The timeouts this adds up are named here rather than at the call sites so the sum
 reads from the number the calls actually run with; `pipeline._researcher` and
-`pipeline._generator` take `MODEL_CALL_TIMEOUT_SECONDS` from this module. What
+`pipeline._generator` take `MODEL_CALL_TIMEOUT_SECONDS` from this module, and
+`test_pipeline.py` binds the two call sites to it — a call site that went back to
+a literal of its own leaves this sum green and the pod short of the night. What
 crosses the boundary into nix is the total and nothing else — the terms stay
 Python's, so no JSON field restates a constant and drifts from it.
 
@@ -47,6 +50,7 @@ __all__ = [
     "BUDGET_FILE_NAME",
     "GATHER_HTTP_SECONDS",
     "GATHER_SECONDS",
+    "HEADROOM_SECONDS",
     "MODEL_CALLS_PER_NIGHTLY",
     "MODEL_CALL_TIMEOUT_SECONDS",
     "PUBLISH_MARGIN_SECONDS",
@@ -74,6 +78,13 @@ MODEL_CALL_TIMEOUT_SECONDS = 300.0
 # stage makes. It is what separates the stages before the first rendition from the
 # model calls alone.
 #
+# Three of the transport's own bound on one socket operation — 15 s, the
+# `DEFAULT_TIMEOUT_SECONDS` of `day_context.http_transport` that every fetcher here
+# is built with — one for each source the gather reads once a run: the sky and the
+# feeds the day is merged from. The caching fetcher makes the lookahead's repeats
+# free, so no source is counted twice, and a host that configures a fourth source
+# is a gather this term under-prices and the headroom below pays for.
+#
 # The one term here that is an estimate and not a bound: the fetchers those stages
 # use stop a socket operation and not a whole gather, so a feed that trickles is
 # the pod deadline's business and not theirs.
@@ -83,6 +94,14 @@ GATHER_HTTP_SECONDS = 45.0
 # returns. `activeDeadlineSeconds` runs from the pod's own startTime and not from
 # the pipeline's, so the container start is inside this bound, and the publish step
 # dithers the device file inside it too.
+#
+# The two things it covers, added rather than measured: the start of a pod whose
+# image is pinned and already on the node, and the publish's whole pass over the
+# day's bytes — the Spectra6 dither at the panel's own shape, the gallery tile, the
+# thumbnail, the sidecar, the freshness file — written to the volume the display
+# reads. An allowance and not a bound: nothing inside the pod stops a container
+# start that takes an hour, which is why the deadline is the backstop for this term
+# and not the other way round.
 PUBLISH_MARGIN_SECONDS = 115.0
 
 # One scene brief, plus one research call for each occasion a prompt is written to
@@ -96,10 +115,26 @@ GATHER_SECONDS = MODEL_CALLS_PER_NIGHTLY * MODEL_CALL_TIMEOUT_SECONDS + GATHER_H
 # per call and not per night.
 RENDITION_SECONDS = len(RENDITIONS) * RENDER_TIMEOUT_SECONDS
 
+# What the pod gets above the sum of the terms, so that a nightly which spent
+# every one of them still ends by refusal and not by kill.
+#
+# Without it the published budget is the sum exactly: two renders that each burned
+# their full `RENDER_TIMEOUT_SECONDS` would reach the pipeline's refusal at the
+# instant the pod died, and the claimer would see a Job that failed with no cause
+# named — the one outcome this module's whole argument is about — and retry into
+# the same instant.
+#
+# Sized at the estimate term twice over, so a gather that took three times
+# `GATHER_HTTP_SECONDS` is absorbed here and a gather slower than that is the
+# estimate's own stated failure and not a tolerance this term pretends to bound. It
+# is not a measurement of anything: it is the tolerance the sum is published with,
+# and it moves with the term it tolerates.
+HEADROOM_SECONDS = 2 * GATHER_HTTP_SECONDS
+
 # The budget the pod gets. Rounded up: a deadline is a whole number of seconds, and
 # a truncated one is a deadline under the sum it prices.
 RENDER_POD_BUDGET_SECONDS = math.ceil(
-    GATHER_SECONDS + RENDITION_SECONDS + PUBLISH_MARGIN_SECONDS
+    GATHER_SECONDS + RENDITION_SECONDS + HEADROOM_SECONDS + PUBLISH_MARGIN_SECONDS
 )
 
 BUDGET_FILE_NAME = "render-budget.json"

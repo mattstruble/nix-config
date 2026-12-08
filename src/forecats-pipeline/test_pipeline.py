@@ -40,7 +40,7 @@ from day_context import (
     WeatherCondition,
     WeatherDay,
 )
-from forecats_pipeline import render_stage
+from forecats_pipeline import pipeline, render_stage
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
 from forecats_pipeline.contracts import Household, PipelineRefusal
 from forecats_pipeline.day_context_stage import PayloadLog, RecordingFetcher
@@ -49,6 +49,7 @@ from forecats_pipeline.pipeline import (
     CALENDAR_FEEDS_ENV,
     FOR_DAY_ENV,
     PANEL_FONT_ENV,
+    RESEARCH_ENDPOINT_ENV,
     Skipped,
     main,
     run_nightly,
@@ -720,6 +721,37 @@ def test_a_day_of_four_occasions_researches_the_two_a_prompt_can_name(tmp_path: 
         ("Diwali", None),
         ("Vet check", None),
     ]
+
+
+def test_both_model_stages_are_built_at_the_budgets_own_timeout(tmp_path: Path, monkeypatch):
+    """The budget prices the calls the pipeline actually builds, not ones it recalls.
+
+    `render_budget.py` sums the gather at `MODEL_CALL_TIMEOUT_SECONDS` per call and
+    publishes the total as the render pod's deadline. Either call site going back to
+    a literal of its own leaves that sum green and the pod short of the night it was
+    sized for, so this moves the constant instead of reading it where it sits: a
+    literal stops matching the moved value, and the test goes red at the construction.
+
+    The value is asserted among the arguments and not under the name `timeout`,
+    because the parameter is those modules' to rename and the binding is not.
+    """
+    wake = 412.5
+    built: list[dict[str, object]] = []
+
+    def constructed(*args, **kwargs):
+        built.append(kwargs)
+
+    monkeypatch.setattr(pipeline, "MODEL_CALL_TIMEOUT_SECONDS", wake)
+    monkeypatch.setenv(RESEARCH_ENDPOINT_ENV, "http://gateway.test/v1/chat/completions")
+    monkeypatch.setattr(pipeline, "OccasionResearcher", constructed)
+    monkeypatch.setattr(pipeline, "ActivityGenerator", constructed)
+
+    pipeline._researcher(tmp_path)
+    pipeline._generator(tmp_path)
+
+    assert len(built) == 2
+    for call in built:
+        assert wake in call.values()
 
 
 def test_the_second_run_for_the_same_date_skips_and_says_why(tmp_path: Path):

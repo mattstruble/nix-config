@@ -159,18 +159,18 @@ class Rendition:
         return f"{self.width_px // divisor}:{self.height_px // divisor}"
 
 
-# The device file is this rendition dithered with nothing resized between them, so
-# the shape is the Spectra6 glass's own — `image_processing.PANEL_SIZE` — and not a
-# preference the render stage holds alone.
-PANEL = Rendition("panel", PANEL_SIZE.width, PANEL_SIZE.height)
-BANNER = Rendition("banner", 1536, 512)
-
 # Measured against the pinned sd-cli (532d2c1), not only asked of it: on a TITAN on
 # 2026-12-07 `-W 800 -H 480` and `-W 1536 -H 512` each wrote exactly the requested
 # pixels, with none of the latent-grid rounding a diffusion CLI commonly applies —
 # which is what makes the panel's shape, no multiple of 64, worth asking about. The
 # publish gate compares a finished render's decoded shape to these two numbers
 # (`publish_stage._bytes_refusal`), so it holds for a build measured this way alone.
+
+# The device file is this rendition dithered with nothing resized between them, so
+# the shape is the Spectra6 glass's own — `image_processing.PANEL_SIZE` — and not a
+# preference the render stage holds alone.
+PANEL = Rendition("panel", PANEL_SIZE.width, PANEL_SIZE.height)
+BANNER = Rendition("banner", 1536, 512)
 
 # Drawn in this order, and the panel first: it is the file a day is named by, and
 # the bytes every derived rendition is cut from.

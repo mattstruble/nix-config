@@ -9,6 +9,7 @@ from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
 from forecats_pipeline.render_budget import (
     BUDGET_FILE_NAME,
     GATHER_HTTP_SECONDS,
+    HEADROOM_SECONDS,
     MODEL_CALL_TIMEOUT_SECONDS,
     PUBLISH_MARGIN_SECONDS,
 )
@@ -25,6 +26,10 @@ def test_the_published_budget_is_the_sum_of_the_constants_it_names():
     `RENDER_POD_BUDGET_SECONDS`, because what breaks is a constant moving and the
     file not following; the key is asserted with the value because it is the key
     `nix/services/k3s.nix` looks up.
+
+    The headroom is one of the terms and not a rounding of the others: a budget
+    equal to the sum of the self-timeouts puts the pipeline's refusal at the instant
+    the pod dies, which is the failure this file exists to prevent being caught by.
     """
     on_disk = json.loads(CHECKED_IN.read_text(encoding="utf-8"))
 
@@ -32,6 +37,7 @@ def test_the_published_budget_is_the_sum_of_the_constants_it_names():
         (1 + BRIEF_OCCASIONS) * MODEL_CALL_TIMEOUT_SECONDS
         + GATHER_HTTP_SECONDS
         + len(RENDITIONS) * RENDER_TIMEOUT_SECONDS
+        + HEADROOM_SECONDS
         + PUBLISH_MARGIN_SECONDS
     )
 
