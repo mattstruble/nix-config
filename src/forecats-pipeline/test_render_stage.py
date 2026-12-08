@@ -1,5 +1,6 @@
 """The renderer is the one stage with a GPU behind it, so it is the one with a fake."""
 
+import errno
 import os
 import subprocess
 from dataclasses import replace
@@ -20,6 +21,7 @@ from forecats_pipeline.render_stage import (
     Rendition,
     SdCliRenderer,
     SdCliSettings,
+    TerminalRenderRefusal,
     draw_placeholder,
 )
 
@@ -282,6 +284,74 @@ def test_a_render_that_outlives_its_budget_is_a_refusal(tmp_path: Path, monkeypa
     )
 
     assert "exceeded 600s" in refusal.reason
+
+
+@pytest.mark.parametrize(
+    "spawn_failure",
+    [
+        OSError(errno.EAGAIN, "Resource temporarily unavailable"),
+        OSError(errno.EMFILE, "Too many open files"),
+        OSError(errno.ENOEXEC, "Exec format error"),
+    ],
+    ids=["fork-pressure", "fd-pressure", "wrong-binary"],
+)
+def test_a_spawn_that_failed_on_the_attempt_and_not_the_host_refuses_the_night_for_the_retry(
+    tmp_path: Path, monkeypatch, spawn_failure: OSError
+):
+    """A spawn that failed is not a host the CLI is missing from.
+
+    `posix_spawn` answers `EAGAIN`/`ENOMEM` and `os.pipe` for the capture streams
+    answers `EMFILE` as a plain `OSError`, and fd or memory pressure at the hour the
+    nightly runs is a condition of the attempt and not of the configuration: marking it
+    terminal publishes a flat band under a date no later run redraws, the one outcome
+    the second attempt was bought to prevent. `ENOEXEC` — a binary that is no
+    executable at all — has no subclass of its own and arrives as a plain `OSError`, so
+    it goes with these and costs one wasted attempt.
+    """
+
+    def fail_to_spawn(argv, *args, **kwargs):
+        raise spawn_failure
+
+    monkeypatch.setattr(render_stage.subprocess, "run", fail_to_spawn)
+
+    outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert not isinstance(outcome, TerminalRenderRefusal)
+    assert "could not run" in outcome.reason
+
+
+@pytest.mark.parametrize(
+    "spawn_failure",
+    [
+        FileNotFoundError(errno.ENOENT, "No such file or directory"),
+        PermissionError(errno.EACCES, "Permission denied"),
+    ],
+    ids=["no-such-path", "not-executable"],
+)
+def test_a_child_the_host_cannot_start_is_a_terminal_refusal(
+    tmp_path: Path, monkeypatch, spawn_failure: OSError
+):
+    """The two spawn failures that are host state, and so answered word for word.
+
+    A path the host does not hold, and a path it holds but will not let run, are both
+    unchanged by a redraw under the same configuration; only these let the banner be
+    published as a placeholder while the night keeps its retry.
+    """
+
+    def fail_to_spawn(argv, *args, **kwargs):
+        raise spawn_failure
+
+    monkeypatch.setattr(render_stage.subprocess, "run", fail_to_spawn)
+
+    outcome = SdCliRenderer(CLI, weights(tmp_path / "weights")).render(
+        CAPTION, rendition=PANEL, seed=1, reference_photos=[], destination=tmp_path / "panel.png"
+    )
+
+    assert isinstance(outcome, TerminalRenderRefusal)
+    assert "could not run" in outcome.reason
 
 
 @pytest.mark.parametrize("binary", ["", "   "])

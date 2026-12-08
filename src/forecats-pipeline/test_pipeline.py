@@ -5,6 +5,7 @@ the real ICS provider over the real fixture. No test in this file needs a GPU,
 a network route, or a credential.
 """
 
+import errno
 import json
 import os
 import subprocess
@@ -39,6 +40,7 @@ from day_context import (
     WeatherCondition,
     WeatherDay,
 )
+from forecats_pipeline import render_stage
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
 from forecats_pipeline.contracts import Household, PipelineRefusal
 from forecats_pipeline.day_context_stage import PayloadLog, RecordingFetcher
@@ -480,6 +482,33 @@ def test_a_cli_no_host_holds_refuses_the_day_without_spending_the_retry(tmp_path
     assert isinstance(outcome, PipelineRefusal)
     assert "could not run" in outcome.reason
     assert "a day no later run would redraw" in outcome.reason
+    assert list((tmp_path / "panels").iterdir()) == []
+
+
+def test_a_spawn_that_failed_on_pressure_refuses_the_night_for_the_retry(
+    tmp_path: Path, monkeypatch
+):
+    """A spawn that failed under fd or memory pressure is the retry's own case.
+
+    `posix_spawn` answers `EAGAIN` and `os.pipe` for the capture streams answers `EMFILE`,
+    both as a plain `OSError`, and a render pod short of either at the nightly's hour is
+    a condition of the attempt and not of the configuration: classified terminal, the day
+    would be published as a flat banner under the date and the night would close — the
+    one outcome the second attempt was bought to prevent. The CLI on disk is never
+    reached, because it is the spawn that fails.
+    """
+
+    def fail_to_spawn(argv, *args, **kwargs):
+        raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(render_stage.subprocess, "run", fail_to_spawn)
+    renderer, household = real_cli(tmp_path, FAILING_CLI)
+
+    outcome = run(tmp_path / "panels", renderer=renderer, household=household)
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert "could not run" in outcome.reason
+    assert "a second attempt could answer differently" in outcome.reason
     assert list((tmp_path / "panels").iterdir()) == []
 
 

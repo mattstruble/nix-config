@@ -607,10 +607,24 @@ class SdCliRenderer:
                 stage="render",
                 reason=f"{self.name}: {command[0]} exceeded {self._timeout_seconds:g}s and was killed",
             )
-        except OSError as error:
-            # The child never started: the CLI is not on `PATH`, or not a store path
-            # this host holds. That is a host change and not a redraw.
+        except (FileNotFoundError, PermissionError) as error:
+            # The two ways CPython says the child never started for a fact about the host
+            # that no redraw changes: the CLI is not a path this host holds
+            # (`FileNotFoundError`), or it is a path and is not executable
+            # (`PermissionError`). `ENOEXEC` — a binary that is no executable at all —
+            # has no subclass of its own and arrives as a plain `OSError`, so it falls to
+            # the clause below and costs one wasted attempt: a wrong binary is an
+            # operator-fixable state, and the wasted attempt is the honest price of never
+            # drawing a flat band over pressure.
             return TerminalRenderRefusal(
+                stage="render", reason=f"{self.name}: could not run {command[0]}: {error}"
+            )
+        except OSError as error:
+            # `posix_spawn` under `EAGAIN`/`ENOMEM`, and `os.pipe` for the capture streams
+            # under `EMFILE`: the memory and fd pressures the nightly's second attempt is
+            # priced for, so the day keeps its retry rather than publishing a band under
+            # a date no later run redraws.
+            return PipelineRefusal(
                 stage="render", reason=f"{self.name}: could not run {command[0]}: {error}"
             )
 
