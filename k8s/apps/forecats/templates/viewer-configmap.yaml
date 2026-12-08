@@ -365,40 +365,62 @@ data:
       return node;
     }
 
-    // Which of a day's published files stand in for a drawing rather than being one.
-    // A placeholder rendition is published on purpose and the day is never redrawn to
-    // finish it, so the only place it can be seen is beside the picture; a flat band
-    // with no sentence under it is a flat colour in the header for good.
+    // Which of a day's renditions stand in for a drawing rather than being one, and
+    // which were refused before their bytes reached the volume. A placeholder is
+    // published on purpose and the day is never redrawn to finish it, so the only
+    // place it can be seen is beside the picture; a flat band with no sentence under it
+    // is a flat colour in the header for good. A dropped one is the other half of the
+    // same refusal, and `_publishable_renditions` returns it rather than only printing
+    // it precisely so that "the banner was refused" is not the published state of a
+    // household that never had a banner — which is what a plain absence would say.
     //
     // The records that say so — the freshness artefact for the newest panel, a day's
-    // own prompt artefact for any other — each name a rendition by the file it is
-    // published under, which is the name the gallery carries, so the page joins on
-    // that and holds no rendition vocabulary of its own. The first record that names
-    // the day's renditions at all is the one that speaks.
-    function placeholdersOf(...records) {
+    // own prompt artefact for any other — are read for the day on screen and for no
+    // other: a record names the files of the day it is about, and a gallery left behind
+    // by a nightly whose index rename died puts another day's record in front of this
+    // page. Both are read and their answers unioned, because the prompt artefact says
+    // the placeholder half and not the dropped one.
+    //
+    // Each answer is indexed by the file the rendition is published under, which is the
+    // name the gallery carries, and by the key the record gives it — a dropped
+    // rendition's file is exactly the file the volume does not hold, so the key is all
+    // that is left to join it on.
+    function renditionsOf(day, ...records) {
+      const states = new Map();
       for (const record of records) {
-        if (!record || !record.renditions) continue;
-        return new Set(Object.values(record.renditions)
-          .filter((rendition) => rendition && rendition.placeholder && rendition.file)
-          .map((rendition) => rendition.file));
+        if (!record || !record.renditions || record.for_day !== day) continue;
+        for (const [name, rendition] of Object.entries(record.renditions)) {
+          if (!rendition) continue;
+          const known = states.get(name) || {};
+          const state = {
+            placeholder: known.placeholder === true || rendition.placeholder === true,
+            dropped: known.dropped === true || rendition.dropped === true,
+          };
+          states.set(name, state);
+          if (rendition.file) states.set(rendition.file, state);
+        }
       }
-      return new Set();
+      return states;
     }
 
-    function renderPanel(entry, placeholders = new Set()) {
+    function renderPanel(entry, renditions = new Map()) {
       const panel = document.getElementById('panel');
       const variants = entry.variants || {};
       const others = document.getElementById('variants');
-      // A name the manifest carries that neither list classifies is a variant the
-      // published file does not name at all, and the page has no picture of it: it
-      // is linked, the way a device file is, and never drawn.
+      // A name the manifest carries that neither list classifies is unreachable from a
+      // chart that rendered: templates/_helpers.tpl refuses a render in which a
+      // published variant is in neither list. What it can come from is a gallery.json
+      // written by a different pipeline build than the chart that rendered this page —
+      // the volume outliving a rename of the variant vocabulary — and such a name is
+      // linked, the way a device file is, and never drawn.
       const unclassified = Object.keys(variants)
         .filter((key) => !pictureVariants.includes(key) && !deviceVariants.includes(key));
       for (const name of pictureVariants.concat(deviceVariants, unclassified)) {
         const file = variants[name];
+        const state = renditions.get(file) || renditions.get(name) || {};
         // Nothing in `deviceVariants` can be standing in for a drawing: a device file
         // is dithered from the panel, and a placeholder panel is never published.
-        const annotation = file && placeholders.has(file)
+        const annotation = file && state.placeholder
           ? ' — a flat band stands in for this rendition: the day is half a picture, and no later run redraws it'
           : null;
         if (name === panelVariant) {
@@ -407,7 +429,17 @@ data:
           continue;
         }
         if (!file) {
-          others.append(element('p', 'absent', 'no ' + name + ' published for this day'));
+          // A rendition the publish guard refused and a rendition this day never had
+          // are two different nights, and only one of them is a working nightly.
+          if (state.dropped) {
+            others.append(element('p', 'stale',
+              entry.day + ' — the ' + name + ' render was refused and the day was published without it; no later run draws it'));
+          } else if (!deviceVariants.includes(name)) {
+            // A device file is what the hardware fetches and what no reader is shown,
+            // so its absence is not a gap a reader can act on — and every day
+            // published before the file existed would otherwise say that it is.
+            others.append(element('p', 'absent', 'no ' + name + ' published for this day'));
+          }
         } else if (deviceVariants.includes(name)) {
           others.append(fileLink(file, entry.day + ' — ' + name + ' (the device file, dithered from the panel)'));
         } else if (!pictureVariants.includes(name)) {
@@ -500,10 +532,15 @@ data:
               : null;
         // The figures are drawn after that artefact is read, because it is the record
         // that can say whether one of them is a flat band standing in for a drawing.
-        renderPanel(entry, placeholdersOf(prompt.record));
+        renderPanel(entry, renditionsOf(entry.day, prompt.record));
         renderPrompt(prompt.record, missing);
         showAge(prompt.record ? prompt.record.rendered_at : null, false);
       } else {
+        // The archive is painted before the prompt artefact is asked for: its tiles are
+        // names the manifest already handed this page, and a fetch a server accepts and
+        // never answers would otherwise take the archive down with the one sentence the
+        // prompt record carries.
+        renderGallery(days);
         // The prompt belongs on the homepage too: the picture the wall shows is
         // the one the viewer is looking at, and the day page for it is one click
         // away but should not be the only place its making is visible.
@@ -516,10 +553,10 @@ data:
               ? 'the gallery names ' + entry.prompt + ' and it is not something this page can read'
               : null;
         // The freshness artefact is the newest panel's own record and so the one that
-        // names today's renditions; the prompt artefact says the same fact about the
-        // same day and stands in when the freshness artefact is missing or unreadable.
-        renderPanel(entry, placeholdersOf(freshness, prompt.record));
-        renderGallery(days);
+        // names today's renditions; the prompt artefact says the placeholder half of
+        // the same fact about the same day and stands in when the freshness artefact is
+        // missing or unreadable.
+        renderPanel(entry, renditionsOf(entry.day, freshness, prompt.record));
         renderPrompt(prompt.record, missing);
         showAge(freshness ? freshness.rendered_at : null, true);
       }
