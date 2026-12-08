@@ -399,6 +399,62 @@ def test_a_thumbnail_that_cannot_be_saved_leaves_no_scratch_behind(tmp_path, mon
     assert list(tmp_path.glob("*.tmp")) == []
 
 
+def test_a_record_whose_rename_never_happened_keeps_the_previous_document(tmp_path, monkeypatch):
+    """A write that dies before the rename leaves the whole document a reader had.
+
+    The scratch is discarded and the published name is untouched: `replace` is the
+    only moment at which a served record changes, so the bytes in between — a
+    half-written sidecar, or the next day's sidecar — are a state no reader is handed.
+    """
+    publish(tmp_path)
+    first = json.loads((tmp_path / provenance_name(DAY)).read_text(encoding="utf-8"))
+
+    real_replace = publish_stage.replace
+
+    def no_rename_for_the_sidecar(source: Path, target: Path) -> None:
+        if target.name == provenance_name(DAY):
+            raise OSError(28, "No space left on device")
+        real_replace(source, target)
+
+    monkeypatch.setattr(publish_stage, "replace", no_rename_for_the_sidecar)
+
+    with pytest.raises(OSError, match="No space left"):
+        publish(tmp_path)
+
+    record = json.loads((tmp_path / provenance_name(DAY)).read_text(encoding="utf-8"))
+    assert record == first
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_every_served_record_is_staged_under_its_own_name(tmp_path, monkeypatch):
+    """No file a page reads arrives by writing the file a page reads.
+
+    The four records and the two derived pictures all reach their published names by
+    rename, and each scratch is its own name plus a suffix — which is what keeps a
+    scratch a killed pod left inside the `panel-<date>*` erasure glob of `RUNBOOK.md`,
+    the takedown that runs when no rollback did.
+    """
+    staged: list[tuple[Path, Path]] = []
+    real_replace = publish_stage.replace
+
+    def watch(source: Path, target: Path) -> None:
+        staged.append((source, target))
+        real_replace(source, target)
+
+    monkeypatch.setattr(publish_stage, "replace", watch)
+    publish(tmp_path)
+
+    assert {
+        GALLERY_NAME,
+        FRESHNESS_NAME,
+        prompt_name(DAY),
+        provenance_name(DAY),
+        thumb_name(DAY),
+        eink_name(DAY),
+    } <= {target.name for _, target in staged}
+    assert {source.name.removeprefix(f"{target.name}.") for source, target in staged} == {"tmp"}
+
+
 def test_a_banner_that_cannot_be_moved_leaves_no_panel_behind(tmp_path, monkeypatch):
     """The panel is moved last, so a banner that failed to arrive is a redrawable day.
 
@@ -935,6 +991,34 @@ def test_the_retention_window_is_a_value_and_not_a_deletion(tmp_path, monkeypatc
     assert [entry["day"] for entry in gallery["days"]] == ["2026-03-08"]
     assert gallery["retained_days"] == 1
     assert (tmp_path / panel_name(date(2026, 3, 6))).is_file()
+
+
+def test_a_gallery_that_cannot_be_renamed_keeps_the_previous_index(tmp_path, monkeypatch):
+    """The index is the publish's last write, so a death inside it is not its own state.
+
+    The panel took its published name before this write, so the nightly that follows
+    finds it and skips the day: nothing rewrites the index again. What a reader may
+    be left with is the previous whole index — a day short, every entry in it true —
+    and never the truncated one the wall prints as unreadable until a hand redraws.
+    """
+    publish(tmp_path, day=date(2026, 3, 7))
+    before = read_gallery(tmp_path)
+
+    real_replace = publish_stage.replace
+
+    def gallery_that_dies_mid_write(source: Path, target: Path) -> None:
+        if target.name == GALLERY_NAME:
+            raise OSError(137, "Killed")
+        real_replace(source, target)
+
+    monkeypatch.setattr(publish_stage, "replace", gallery_that_dies_mid_write)
+
+    with pytest.raises(OSError, match="Killed"):
+        publish(tmp_path, day=date(2026, 3, 8))
+
+    assert (tmp_path / panel_name(date(2026, 3, 8))).is_file()
+    assert read_gallery(tmp_path) == before
+    assert [entry["day"] for entry in before["days"]] == ["2026-03-07"]
 
 
 def test_the_prompt_artefact_is_the_public_half_of_the_sidecar(tmp_path: Path):

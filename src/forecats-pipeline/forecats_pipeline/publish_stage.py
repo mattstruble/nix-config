@@ -46,7 +46,7 @@ whitelist exists to refuse.
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from os import replace
@@ -603,6 +603,32 @@ def _prompt_record(
     }
 
 
+def _write_staged(destination: Path, write: Callable[[Path], None]) -> None:
+    """Write `destination` by renaming a scratch file onto it, never in place.
+
+    A reader that lands inside a truncate-then-write window gets half a document,
+    and for `gallery.json` — the last write of the publish, after the panel took its
+    published name — that is permanent: the next nightly finds the panel and skips
+    the day before this step runs again. `replace` is the whole mechanism, so a
+    reader sees the previous whole document or the new whole one.
+
+    The scratch name is the published name plus a suffix, so every glob that reaches
+    a published name reaches what it is staged under: a process killed outright runs
+    no rollback, and the `panel-<date>*` erasure glob of `RUNBOOK.md` is what takes a
+    leftover scratch of the day's picture down together with the picture.
+    """
+    scratch = destination.with_name(f"{destination.name}.tmp")
+    try:
+        write(scratch)
+        replace(scratch, destination)
+    except BaseException:
+        # Rollback path, and it must re-raise whatever it caught: `BaseException`
+        # because a Ctrl-C during a hand redraw raises a KeyboardInterrupt that may
+        # not leave the scratch name behind, and nothing else ever writes that name.
+        scratch.unlink(missing_ok=True)
+        raise
+
+
 def _write_thumb(source: Rendered, day: date, output_dir: Path) -> None:
     """The gallery tile, cut from the panel's own bytes.
 
@@ -610,22 +636,13 @@ def _write_thumb(source: Rendered, day: date, output_dir: Path) -> None:
     and a thumbnail of the dithered device file is a thumbnail of a dither. It is
     written before the panel takes its published name, so a tile that cannot be
     written leaves no half-published day behind.
-
-    Staged under a scratch name and renamed, because a save that died halfway is a
-    file a page can fetch and cannot decode.
     """
-    name = thumb_name(day)
-    scratch = output_dir / f"{name}.tmp"
-    try:
+
+    def cut(scratch: Path) -> None:
         with Image.open(source.image_path) as panel:
             _thumbnail(panel).save(scratch, format="PNG")
-        replace(scratch, output_dir / name)
-    except BaseException:
-        # Rollback path: the tile is absent, the next run for the date writes it,
-        # and the gallery lists only files that exist. What must not survive is a
-        # scratch file in a directory whose pages read their names from a manifest.
-        scratch.unlink(missing_ok=True)
-        raise
+
+    _write_staged(output_dir / thumb_name(day), cut)
 
 
 def _thumbnail(panel: Image.Image) -> Image.Image:
@@ -644,22 +661,14 @@ def _write_device_file(source: Rendered, day: date, output_dir: Path) -> None:
     answered and would compound error Floyd-Steinberg has already committed.
 
     Written from the panel's scratch bytes before the panel takes its published
-    name, so a dither that cannot be run leaves no half-published day behind. Staged
-    and renamed for the same reason the tile is: a save that died halfway is a file
-    the hardware can fetch and cannot drive its inks from.
+    name, so a dither that cannot be run leaves no half-published day behind.
     """
-    name = eink_name(day)
-    scratch = output_dir / f"{name}.tmp"
-    try:
+
+    def dither(scratch: Path) -> None:
         with Image.open(source.image_path) as panel:
             recolor_image(panel, SPECTRA6).save(scratch, format="PNG")
-        replace(scratch, output_dir / name)
-    except BaseException:
-        # Rollback path, and it must re-raise whatever it caught: what may not
-        # survive is a scratch name in a directory whose pages read their names
-        # from a manifest.
-        scratch.unlink(missing_ok=True)
-        raise
+
+    _write_staged(output_dir / eink_name(day), dither)
 
 
 def _write_gallery(output_dir: Path, *, generated_at: datetime) -> None:
@@ -697,8 +706,8 @@ def _day_record(day: date, output_dir: Path) -> dict[str, object]:
 
 
 def _write_json(path: Path, record: dict[str, object]) -> None:
-    text = json.dumps(record, indent=2, sort_keys=True, default=_serialisable)
-    path.write_text(text + "\n", encoding="utf-8")
+    text = json.dumps(record, indent=2, sort_keys=True, default=_serialisable) + "\n"
+    _write_staged(path, lambda scratch: scratch.write_text(text, encoding="utf-8"))
 
 
 def _serialisable(value: object) -> str:
