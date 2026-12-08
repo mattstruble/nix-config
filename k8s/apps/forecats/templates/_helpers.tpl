@@ -282,9 +282,11 @@ the clean render it was dithered from is the one the wall has; a name in neither
 is a served file the page would have to guess a place for. `index.html` makes an
 `<img>` only for a name it was handed as a picture, so this split is what keeps a
 dither off the wall — and what a green render does not claim is that the gallery
-index names no variant outside it, which is the publish step's file to say. Run
-the render once with a device variant moved into the drawn list: it fails, and
-names the name:
+index names no variant outside it, which is the publish step's file to say. The
+render refuses the drawn list at both of its ends too, because the page reads a
+position out of each: its head is the variant the day is published under, its tail
+the one the publish step cuts the gallery tile from. Run the render once with a
+device variant moved into the drawn list: it fails, and names the name:
 
     helm template forecats k8s/apps/forecats -f k8s/apps/forecats/values.yaml \
       -f <(nix eval --raw .#nixosConfigurations.mjolnir.config.services.k3s.appChartValues.forecats) \
@@ -307,6 +309,25 @@ names the name:
 {{- if has $variant $deviceVariants -}}
 {{- fail (printf "viewer.pictureVariants draws %q and viewer.published.device_variants says it is a device file: a browser would be shown the dither the hardware is fed, which is a worse picture of the same art than the clean render it was dithered from. Take %q out of one of the two lists" $variant $variant) -}}
 {{- end -}}
+{{- end -}}
+{{- /*
+Pinning the head is what makes the page's reverse walk for a tile total without a
+check of its own: the gallery index lists the days whose panel file is on the volume,
+not the renditions that survived the nightly, so the rendition the walk falls back to
+is one every listed day holds, and a day whose smaller renditions were refused still
+gets a tile. What a green render does not claim is that the names in between run from
+the bigger to the smaller, which no manifest can measure.
+*/ -}}
+{{- $panelVariant := "full" -}}{{- /* PANEL_VARIANT in src/forecats-pipeline/forecats_pipeline/publish_stage.py: published-artefacts.json names this variant as a key of `variants` and carries no field saying which key is the day's own picture, because the chart imports no Python */ -}}
+{{- $tileVariant := "thumb" -}}{{- /* THUMB_VARIANT in the same module: `_write_thumb` cuts the gallery tile from the panel's bytes and writes it under this variant's name */ -}}
+{{- $head := default "nothing" (first $pictureVariants) -}}
+{{- if ne $head $panelVariant -}}
+{{- fail (printf "viewer.pictureVariants heads with %q and the day's own panel is the variant named by viewer.published.variants.full, %q: the page draws the first name above the day's name and walks the list in reverse for the gallery tile, so a list headed by anything else draws the day's own picture in the list beside it and ends the tile walk at a rendition a day may not hold. Head viewer.pictureVariants in k8s/apps/forecats/values.yaml with %s" $head $panelVariant $panelVariant) -}}
+{{- end -}}
+{{- $tail := default "nothing" (last $pictureVariants) -}}
+{{- /* the tail is refused only where the published vocabulary holds a tile at all: a variant it no longer names is refused above when this list still names it */ -}}
+{{- if and (hasKey $variants $tileVariant) (ne $tail $tileVariant) -}}
+{{- fail (printf "viewer.pictureVariants ends with %q and the gallery tile is the variant named by viewer.published.variants.thumb, %q: the page takes the tile as the last name a day holds, and %q is the file the publish step cuts from the panel to be that tile, so a list ending with anything else hangs a bigger picture on the wall and never shows the tile that was cut for it. Put %s last in k8s/apps/forecats/values.yaml, or change the rendition the publish step cuts the tile from" $tail $tileVariant $tileVariant $tileVariant) -}}
 {{- end -}}
 {{- range $variant := keys $variants | sortAlpha -}}
 {{- if and (not (has $variant $pictureVariants)) (not (has $variant $deviceVariants)) -}}

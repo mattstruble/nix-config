@@ -256,6 +256,10 @@ data:
     const deviceVariants = {{ $published.deviceVariants | toJson }};
     // The order of the first list is the page's: its first name is the day's
     // panel, drawn above the day's name, and the last one a day holds is its tile.
+    // The tile walk below runs back to this name, so templates/_helpers.tpl refuses
+    // a render whose first name is not the variant the day is published under: the
+    // gallery lists the days whose panel file is on the volume, so that name is one
+    // every day this page is asked to tile holds.
     const panelVariant = pictureVariants[0];
     const day = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
     const isDayPage = /^\d{4}-\d{2}-\d{2}$/.test(day);

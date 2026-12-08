@@ -241,7 +241,9 @@ viewer:
   # gallery tile is the last of them a day holds. Which variants are device files
   # is the publish step's decision and is not here; templates/_helpers.tpl refuses
   # a render in which a name is in both lists — a browser shown the dither the
-  # hardware is fed — or in which a published variant is in neither.
+  # hardware is fed — or in which a published variant is in neither, and refuses
+  # this order unless its first name is the variant the day is published under and
+  # its last the variant the publish step cuts the gallery tile from.
   pictureVariants: [full, banner, thumb]
   resources:
     requests:
