@@ -31,13 +31,11 @@ from forecats_pipeline.contracts import (
     WeatherToday,
 )
 from forecats_pipeline.publish_stage import (
-    DEVICE_VARIANTS,
-    EINK_VARIANT,
     FRESHNESS_NAME,
     GALLERY_NAME,
     THUMB_MAX_PX,
     banner_name,
-    eink_name,
+    device_file_name,
     existing_panel,
     panel_name,
     prompt_name,
@@ -453,7 +451,7 @@ def test_every_served_record_is_staged_under_its_own_name(tmp_path, monkeypatch)
         prompt_name(DAY),
         provenance_name(DAY),
         thumb_name(DAY),
-        eink_name(DAY),
+        device_file_name(DAY),
     } <= {target.name for _, target in staged}
     for source, target in staged:
         assert source.parent == target.parent
@@ -752,7 +750,7 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
     assert panel_name(DAY) == "panel-2026-03-08.png"
     assert banner_name(DAY) == "panel-2026-03-08-banner.png"
     assert thumb_name(DAY) == "panel-2026-03-08-thumb.png"
-    assert eink_name(DAY) == "panel-2026-03-08-eink.png"
+    assert device_file_name(DAY) == "panel-2026-03-08-eink.png"
     assert prompt_name(DAY) == "panel-2026-03-08.prompt.json"
     assert rendition_file(DAY, PANEL.name) == panel_name(DAY)
     assert rendition_file(DAY, BANNER.name) == banner_name(DAY)
@@ -763,7 +761,7 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
         panel_name(DAY),
         banner_name(DAY),
         thumb_name(DAY),
-        eink_name(DAY),
+        device_file_name(DAY),
         prompt_name(DAY),
         provenance_name(DAY),
         FRESHNESS_NAME,
@@ -811,7 +809,9 @@ def test_the_published_artefacts_file_names_every_variant_a_dated_slug():
     nothing else can catch — a name with no `{date}` is one file every day
     overwrites, a name with a directory in it or a leading dot is a write outside the
     published volume or a half-written staging artefact served as a picture, and a
-    device file nothing classifies is a dither drawn in a browser.
+    variant the file names as the day's own picture, the gallery tile or a device
+    file while `variants` carries no such key is a file nothing publishes and a name
+    the chart would refuse.
     """
     spec = json.loads(
         (Path(publish_stage.__file__).with_name("published-artefacts.json")).read_text(encoding="utf-8")
@@ -822,7 +822,10 @@ def test_the_published_artefacts_file_names_every_variant_a_dated_slug():
         assert Path(name).name == name, variant
         assert not name.startswith("."), variant
 
-    assert EINK_VARIANT in DEVICE_VARIANTS
+    for field in ("panel_variant", "tile_variant"):
+        assert spec[field] in spec["variants"], field
+    for variant in spec["device_variants"]:
+        assert variant in spec["variants"], variant
 
 
 def test_a_rendition_the_artefacts_file_does_not_name_refuses_the_day(tmp_path: Path):
@@ -854,7 +857,7 @@ def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
     """
     publish(tmp_path)
 
-    device = tmp_path / eink_name(DAY)
+    device = tmp_path / device_file_name(DAY)
     assert image_size(device) == PANEL_PX
 
     with Image.open(tmp_path / panel_name(DAY)) as panel:
@@ -862,6 +865,22 @@ def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
     # A copy of the panel would satisfy the line above only if the pass were a
     # no-op, and a six-colour dither of a gradient is not one.
     assert raw_rgb(device) != raw_rgb(tmp_path / panel_name(DAY))
+
+
+def test_a_second_device_variant_is_refused_rather_than_dithered_twice(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """One palette writes one device file, however wide the classification grows.
+
+    A second device variant is a second piece of hardware, and the same bytes under
+    its name are a file whose inks were never measured against that device; the
+    refusal is the sentence that sends whoever adds one to a dither profile rather
+    than to the artefacts file alone.
+    """
+    monkeypatch.setattr(publish_stage, "DEVICE_VARIANTS", ("eink", "spectra6-card"))
+
+    with pytest.raises(ValueError, match="classifies 2 device variants"):
+        device_file_name(DAY)
 
 
 def test_the_sidecar_records_no_device_file_the_run_may_not_have_written(tmp_path: Path):
@@ -892,7 +911,7 @@ def test_a_device_file_that_cannot_be_dithered_leaves_no_panel_and_no_scratch(
     save = Image.Image.save
 
     def device_file_that_cannot_be_saved(self, fp, *args, **kwargs):
-        if eink_name(DAY) in str(fp):
+        if device_file_name(DAY) in str(fp):
             raise OSError(28, "No space left on device")
         return save(self, fp, *args, **kwargs)
 
@@ -989,7 +1008,7 @@ def test_a_day_missing_a_variant_lists_only_the_variants_it_holds(tmp_path: Path
     earlier = date(2026, 3, 7)
     publish(tmp_path, day=earlier)
     (tmp_path / banner_name(earlier)).unlink()
-    (tmp_path / eink_name(earlier)).unlink()
+    (tmp_path / device_file_name(earlier)).unlink()
 
     publish(tmp_path)
 

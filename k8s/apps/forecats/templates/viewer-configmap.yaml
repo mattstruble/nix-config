@@ -254,13 +254,14 @@ data:
     // `href` and in no `src`.
     const pictureVariants = {{ $published.pictureVariants | toJson }};
     const deviceVariants = {{ $published.deviceVariants | toJson }};
-    // The order of the first list is the page's: its first name is the day's
-    // panel, drawn above the day's name, and the last one a day holds is its tile.
-    // The tile walk below runs back to this name, so templates/_helpers.tpl refuses
-    // a render whose first name is not the variant the day is published under: the
-    // gallery lists the days whose panel file is on the volume, so that name is one
-    // every day this page is asked to tile holds.
-    const panelVariant = pictureVariants[0];
+    // The two renditions the publish step names rather than orders: the day's own
+    // picture, drawn above the day's name, and the tile it cut from that picture
+    // for the gallery. The gallery lists the days whose panel file is on the
+    // volume, so the first is one every day this page is asked to tile holds, and
+    // templates/_helpers.tpl refuses a render whose drawn order runs from either
+    // name to anything else.
+    const panelVariant = '{{ $published.panelVariant }}';
+    const tileVariant = '{{ $published.tileVariant }}';
     const day = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
     const isDayPage = /^\d{4}-\d{2}-\d{2}$/.test(day);
 
@@ -417,12 +418,16 @@ data:
       }
     }
 
-    // The smallest picture the day holds, falling back through the bigger
-    // renditions to the panel itself. A device file is not in the list this is
-    // chosen from, so a gallery tile is never a dither, and every name it can
-    // return is one the publish step wrote.
+    // The tile the publish step cut, when the day holds one; failing that, the
+    // renditions drawn bigger than it, smallest first, back to the day's own panel
+    // — a day published before the tile existed still gets a tile. A device file is
+    // in no list this is chosen from, so a gallery tile is never a dither, and every
+    // name it can return is one the publish step wrote.
     function tileOf(variants) {
-      for (const name of [...pictureVariants].reverse()) {
+      const walk = [tileVariant].concat(
+        pictureVariants.filter((name) => name !== tileVariant).reverse(),
+      );
+      for (const name of walk) {
         if (variants[name]) return variants[name];
       }
       return null;

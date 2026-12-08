@@ -260,12 +260,14 @@ The published names the viewer answers, or a refusal.
 `src/forecats-pipeline/forecats_pipeline/published-artefacts.json`, the same file
 the publish step names its own writes with, and this helper renders the whole
 vocabulary of the viewer out of it: the whitelist `server.py` matches a request
-against, the two names `index.html` fetches before it knows a date, and the two
-lists that decide what the page does with a variant — `viewer.pictureVariants`,
-which it draws, and `viewer.published.device_variants`, which it links. A path
-the page asks for that the publish step does not write is therefore not a bug
-this chart can introduce — it has no other source for a name — which is why there
-is no checker for the agreement and a great deal of refusal here.
+against, the two names `index.html` fetches before it knows a date, the two lists
+that decide what the page does with a variant — `viewer.pictureVariants`, which it
+draws, and `viewer.published.device_variants`, which it links — and the two named
+variants that say which picture the day is and which is its gallery tile,
+`panel_variant` and `tile_variant`. A path the page asks for that the publish step
+does not write is therefore not a bug this chart can introduce — it has no other
+source for a name — which is why there is no checker for the agreement and a great
+deal of refusal here.
 
 What is refused is what a name could otherwise be: a path (`../`, a slash), a
 staging name (the publish step writes under a dot-prefixed sibling and renames,
@@ -284,9 +286,9 @@ is a served file the page would have to guess a place for. `index.html` makes an
 dither off the wall — and what a green render does not claim is that the gallery
 index names no variant outside it, which is the publish step's file to say. The
 render refuses the drawn list at both of its ends too, because the page reads a
-position out of each: its head is the variant the day is published under, its tail
-the one the publish step cuts the gallery tile from. Run the render once with a
-device variant moved into the drawn list: it fails, and names the name:
+position out of each: its head must be the variant named `panel_variant`, its tail
+the one named `tile_variant`. Run the render once with a device variant moved into
+the drawn list: it fails, and names the name:
 
     helm template forecats k8s/apps/forecats -f k8s/apps/forecats/values.yaml \
       -f <(nix eval --raw .#nixosConfigurations.mjolnir.config.services.k3s.appChartValues.forecats) \
@@ -318,16 +320,20 @@ is one every listed day holds, and a day whose smaller renditions were refused s
 gets a tile. What a green render does not claim is that the names in between run from
 the bigger to the smaller, which no manifest can measure.
 */ -}}
-{{- $panelVariant := "full" -}}{{- /* PANEL_VARIANT in src/forecats-pipeline/forecats_pipeline/publish_stage.py: published-artefacts.json names this variant as a key of `variants` and carries no field saying which key is the day's own picture, because the chart imports no Python */ -}}
-{{- $tileVariant := "thumb" -}}{{- /* THUMB_VARIANT in the same module: `_write_thumb` cuts the gallery tile from the panel's bytes and writes it under this variant's name */ -}}
+{{- $panelVariant := required "viewer.published.panel_variant: which variant is the day's own picture — PANEL_VARIANT in publish_stage.py reads the same field of the same file, and the page draws this variant above the day's name" $published.panel_variant -}}
+{{- $tileVariant := required "viewer.published.tile_variant: which variant is the gallery tile — THUMB_VARIANT in publish_stage.py reads the same field of the same file, and `_write_thumb` cuts the tile from the panel's bytes to be it" $published.tile_variant -}}
+{{- range $named := list (dict "what" "viewer.published.panel_variant" "variant" $panelVariant) (dict "what" "viewer.published.tile_variant" "variant" $tileVariant) -}}
+{{- if not (hasKey $variants $named.variant) -}}
+{{- fail (printf "%s names %q and viewer.published.variants has no such variant: the publish step writes no file a page could fetch for it, and published-artefacts.json has named a variant in one field and dropped the key it names in the other" $named.what $named.variant) -}}
+{{- end -}}
+{{- end -}}
 {{- $head := default "nothing" (first $pictureVariants) -}}
 {{- if ne $head $panelVariant -}}
-{{- fail (printf "viewer.pictureVariants heads with %q and the day's own panel is the variant named by viewer.published.variants.full, %q: the page draws the first name above the day's name and walks the list in reverse for the gallery tile, so a list headed by anything else draws the day's own picture in the list beside it and ends the tile walk at a rendition a day may not hold. Head viewer.pictureVariants in k8s/apps/forecats/values.yaml with %s" $head $panelVariant $panelVariant) -}}
+{{- fail (printf "viewer.pictureVariants heads with %q and the day's own panel is the variant named by viewer.published.panel_variant, %q: the page draws the first name above the day's name and walks the list in reverse for the gallery tile, so a list headed by anything else draws the day's own picture in the list beside it and ends the tile walk at a rendition a day may not hold. Head viewer.pictureVariants in k8s/apps/forecats/values.yaml with %s" $head $panelVariant $panelVariant) -}}
 {{- end -}}
 {{- $tail := default "nothing" (last $pictureVariants) -}}
-{{- /* the tail is refused only where the published vocabulary holds a tile at all: a variant it no longer names is refused above when this list still names it */ -}}
-{{- if and (hasKey $variants $tileVariant) (ne $tail $tileVariant) -}}
-{{- fail (printf "viewer.pictureVariants ends with %q and the gallery tile is the variant named by viewer.published.variants.thumb, %q: the page takes the tile as the last name a day holds, and %q is the file the publish step cuts from the panel to be that tile, so a list ending with anything else hangs a bigger picture on the wall and never shows the tile that was cut for it. Put %s last in k8s/apps/forecats/values.yaml, or change the rendition the publish step cuts the tile from" $tail $tileVariant $tileVariant $tileVariant) -}}
+{{- if ne $tail $tileVariant -}}
+{{- fail (printf "viewer.pictureVariants ends with %q and the gallery tile is the variant named by viewer.published.tile_variant, %q: the page takes the tile as the last name a day holds, and %q is the file the publish step cuts from the panel to be that tile, so a list ending with anything else hangs a bigger picture on the wall and never shows the tile that was cut for it. Put %s last in k8s/apps/forecats/values.yaml, or change the rendition the publish step cuts the tile from" $tail $tileVariant $tileVariant $tileVariant) -}}
 {{- end -}}
 {{- range $variant := keys $variants | sortAlpha -}}
 {{- if and (not (has $variant $pictureVariants)) (not (has $variant $deviceVariants)) -}}
@@ -360,7 +366,7 @@ the bigger to the smaller, which no manifest can measure.
 {{- end -}}
 {{- $privateNames = append $privateNames $name -}}
 {{- end -}}
-{{- dict "manifest" $published.manifest "freshness" $published.freshness "variants" $variants "served" $served "pictureVariants" $pictureVariants "deviceVariants" $deviceVariants "private" $privateNames | toYaml -}}
+{{- dict "manifest" $published.manifest "freshness" $published.freshness "variants" $variants "served" $served "pictureVariants" $pictureVariants "deviceVariants" $deviceVariants "panelVariant" $panelVariant "tileVariant" $tileVariant "private" $privateNames | toYaml -}}
 {{- end -}}
 
 {{- /*

@@ -7,6 +7,8 @@
     "thumb": "panel-{date}-thumb.png",
     "eink": "panel-{date}-eink.png"
   },
+  "panel_variant": "full",
+  "tile_variant": "thumb",
   "device_variants": [
     "eink"
   ],

@@ -238,12 +238,12 @@ viewer:
   #
   # Which published variants the page draws, in the order they are worth seeing:
   # the first is the day's own panel and is drawn above the day's name, and the
-  # gallery tile is the last of them a day holds. Which variants are device files
-  # is the publish step's decision and is not here; templates/_helpers.tpl refuses
-  # a render in which a name is in both lists — a browser shown the dither the
-  # hardware is fed — or in which a published variant is in neither, and refuses
-  # this order unless its first name is the variant the day is published under and
-  # its last the variant the publish step cuts the gallery tile from.
+  # gallery tile is the last of them a day holds. Which variants are device files,
+  # which is the day's own panel and which is the tile are the publish step's
+  # decisions and are not here; templates/_helpers.tpl refuses a render in which a
+  # name is in both lists — a browser shown the dither the hardware is fed — or in
+  # which a published variant is in neither, and refuses this order unless its first
+  # name is viewer.published.panel_variant and its last viewer.published.tile_variant.
   pictureVariants: [full, banner, thumb]
   resources:
     requests:

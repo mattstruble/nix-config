@@ -70,7 +70,6 @@ from image_processing import SPECTRA6, recolor_image
 
 __all__ = [
     "DEVICE_VARIANTS",
-    "EINK_VARIANT",
     "FRESHNESS_NAME",
     "GALLERY_NAME",
     "PANEL_VARIANT",
@@ -78,7 +77,7 @@ __all__ = [
     "THUMB_MAX_PX",
     "THUMB_VARIANT",
     "banner_name",
-    "eink_name",
+    "device_file_name",
     "existing_panel",
     "panel_name",
     "prompt_name",
@@ -93,8 +92,9 @@ __all__ = [
 ]
 
 # The published vocabulary, read out of the file that ships beside this module:
-# every variant, the name each is written under, and which of them are device
-# files. nix renders that same file into the viewer's whitelist
+# every variant, the name each is written under, which of them is the day's own
+# picture and which the gallery tile, and which of them are device files. nix
+# renders that same file into the viewer's whitelist
 # (`nix/services/k3s.nix`) and the chart refuses a name outside it, so a second
 # copy of the vocabulary here would be a second answer to "what is the banner
 # called" — and the two disagree on the day one of them is edited, which is a
@@ -119,13 +119,13 @@ RETAINED_PANEL_DAYS: int | None = None
 THUMB_MAX_PX = 512
 
 # The variant keys this module writes a file under by name rather than by
-# enumeration. They are keys of `variants` in the artefacts file, which is what
-# names them: renaming one there renames the published file and the served path
-# together, and a key the file no longer carries is refused by `_variant_file`
-# rather than published under a name invented here.
-PANEL_VARIANT = "full"
-THUMB_VARIANT = "thumb"
-EINK_VARIANT = "eink"
+# enumeration: which key is the day's own picture and which is the gallery tile
+# are fields of the artefacts file, beside the keys themselves. Renaming a
+# variant there renames the published file and the served path together, and a key
+# the file no longer carries is refused by `_variant_file` rather than published
+# under a name invented here.
+PANEL_VARIANT = _PUBLISHED["panel_variant"]
+THUMB_VARIANT = _PUBLISHED["tile_variant"]
 
 # The variants written for a piece of hardware rather than for a reader, and so
 # the names a page must never draw: what a browser is shown is the clean render a
@@ -207,13 +207,25 @@ def thumb_name(day: date) -> str:
     return _variant_file(day, THUMB_VARIANT)
 
 
-def eink_name(day: date) -> str:
+def device_file_name(day: date) -> str:
     """The device file's name: the panel's bytes one dither pass away.
 
-    Named by its own variant and not off the panel, because the file is what the
-    hardware is fed and never the surface a browser reads.
+    Named by its variant and not off the panel, because the file is what the
+    hardware is fed and never the surface a browser reads. Which variant that is
+    is the artefacts file's classification, and this module runs one dither
+    profile: `SPECTRA6` in `image_processing` is the only palette this repo holds,
+    so a file that classifies a second device variant is refused here rather than
+    published as a copy of the first under a second name.
     """
-    return _variant_file(day, EINK_VARIANT)
+    if len(DEVICE_VARIANTS) != 1:
+        raise ValueError(
+            f"published-artefacts.json classifies {len(DEVICE_VARIANTS)} device variants "
+            f"({', '.join(DEVICE_VARIANTS) or 'none'}) and this module writes one dithered "
+            "file per day from one palette; a second device variant is a second piece of "
+            "hardware, which is a second profile in image_processing and a second set of "
+            "bytes, not the same bytes under a second name"
+        )
+    return _variant_file(day, DEVICE_VARIANTS[0])
 
 
 def prompt_name(day: date) -> str:
@@ -735,7 +747,7 @@ def _write_device_file(source: Rendered, day: date, output_dir: Path) -> None:
         with Image.open(source.image_path) as panel:
             recolor_image(panel, SPECTRA6).save(scratch, format="PNG")
 
-    _write_staged(output_dir / eink_name(day), dither)
+    _write_staged(output_dir / device_file_name(day), dither)
 
 
 def _write_gallery(output_dir: Path, *, generated_at: datetime) -> None:
