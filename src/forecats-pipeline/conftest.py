@@ -1,12 +1,21 @@
 """Doubles shared by the stage suites.
 
-Nothing here opens a socket, starts a process or touches a GPU. The weather
-providers are replaced by stubs because their own translation is what is under
-test; the calendar is the real `IcsCalendarProvider` over the real fixture,
-because recurrence expansion is exactly where a pipeline integration breaks.
+Nothing here reaches a network, starts a process or touches a GPU. The one
+socket it opens is a loopback listener that answers a model call at a chosen
+speed, because a wall-clock bound is only proved against a peer that keeps
+sending bytes. The weather providers are replaced by stubs because their own
+translation is what is under test; the calendar is the real
+`IcsCalendarProvider` over the real fixture, because recurrence expansion is
+exactly where a pipeline integration breaks.
 """
 
+import http
+import http.server
+import socketserver
 import sys
+import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
 # The e-ink tree, named once. The publish stage imports the Spectra6 pass by
@@ -68,6 +77,51 @@ class StubFeed:
 
     def get_json(self, url: str, headers: dict | None = None) -> dict:
         raise AssertionError("a calendar feed is read as text, never as json")
+
+
+class _TrickleHandler(http.server.BaseHTTPRequestHandler):
+    """An endpoint whose answer never finishes arriving.
+
+    One chunk every `interval` seconds, which is what makes this a trickle and
+    not a stall: a client whose timeout is rearmed by every successful receive
+    is never cut off by it, and the body is never completed, so a client that
+    keeps waiting keeps reading. It gives up after `seconds` and closes, so a
+    suite that lost its wall-clock bound fails an assertion rather than hanging.
+    """
+
+    protocol_version = "HTTP/1.1"
+    interval = 0.05
+    seconds = 5.0
+
+    def do_POST(self) -> None:
+        self.send_response(http.HTTPStatus.OK)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        stop = time.monotonic() + self.seconds
+        try:
+            while time.monotonic() < stop:
+                self.wfile.write(b'5\r\n{"cho\r\n')
+                time.sleep(self.interval)
+        except OSError:
+            pass  # the client stopped reading, which is the outcome asked for
+
+    def log_message(self, *args) -> None:
+        pass  # a test's gateway has no business in the log the nightly writes
+
+
+@pytest.fixture
+def trickle_gateway() -> Iterator[str]:
+    """The address of `_TrickleHandler`, listening on a port of the kernel's choice."""
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _TrickleHandler)
+    server.daemon_threads = True
+    accepting = threading.Thread(target=server.serve_forever, daemon=True)
+    accepting.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions"
+    finally:
+        server.shutdown()
+        server.server_close()
+        accepting.join(timeout=10)
 
 
 class StubWeatherProvider:

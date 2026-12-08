@@ -19,12 +19,11 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.request
 from datetime import date
 from pathlib import Path
 
 from forecats_pipeline.contracts import DayContext, Household, Scene
-from forecats_pipeline.gateway import completion_content
+from forecats_pipeline.gateway import completion_content, post_completion
 
 __all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
 
@@ -202,23 +201,21 @@ class ActivityGenerator:
             "temperature": 0.9,
         }
         try:
-            with urllib.request.urlopen(
-                urllib.request.Request(
-                    self._endpoint,
-                    data=json.dumps(body).encode(),
-                    headers=self._headers(),
-                    method="POST",
-                ),
+            payload = post_completion(
+                self._endpoint,
+                body,
+                headers=self._headers(),
                 timeout=self._timeout,
-            ) as response:
-                payload = json.load(response)
+            )
             answer = completion_content(payload)
         except Exception:
             # `None` is the answer scene_for promises and the caller's table is
             # the fallback that answers for it, so no body the gateway can send
             # — a filtered `{"choices": []}`, a reasoning-only `content: null`,
             # its own error document where the completion should have been —
-            # may escape here.
+            # may escape here. Nor may the call that never got a body: a gateway
+            # still sending bytes at the bound leaves as `ModelCallTimeout`, and
+            # the table answers for that exactly as it answers for a refusal.
             return None
         return _parse(answer)
 

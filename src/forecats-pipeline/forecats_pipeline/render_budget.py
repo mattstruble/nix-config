@@ -11,9 +11,18 @@ names.
 The alternative this replaces is a figure restated beside the chart value. Every
 term below moves on an ordinary change — the sampler schedule, a third surface, one
 more occasion a prompt may name — and a restated sum moves with nothing going red.
-What that costs is not a number that is merely wrong: below the sum the pod is
-killed partway into a rendition instead of that rendition returning a
-`PipelineRefusal` that names its cause, and the claimer's retry, same
+
+Which layer is the backstop, stated once for the whole chain. Every term below is
+a wall-clock bound the stage that spends it enforces on itself — except the one
+named an estimate — and a stage that runs out of its own term returns a
+`PipelineRefusal` naming its cause. The pod deadline is the backstop: it is what
+fires when a stage cannot stop itself, which is the work no process inside the pod
+can interrupt (a child wedged in uninterruptible GPU I/O does not honour
+`subprocess.run`'s kill) and whatever the estimated term below leaves unbounded.
+So the deadline is never set under the sum, and never the way a nightly is meant
+to end: below the sum the pod is killed partway into a rendition instead of that
+rendition refusing by name, the card is taken and the model evicted for nothing,
+the claimer's log says nothing about why, and the retry, under the same
 configuration, is killed in the same place.
 
 The timeouts this adds up are named here rather than at the call sites so the sum
@@ -48,18 +57,26 @@ __all__ = [
     "write_budget_file",
 ]
 
-# What one model call may take on the nightly path. The 03:00 model is asleep: a
-# wake is a card claim plus a cold MTP load, ~150 s measured. The stage defaults of
-# 60 s and 120 s expired mid-wake and the brief that followed timed out against a
-# model still loading — two silent fallbacks a night. Both stages that ask a model
-# are built with this number, so the gather is priced at the timeout the calls run
-# with and not at one remembered here.
+# What one model call may take on the nightly path, end to end. The 03:00 model is
+# asleep: a wake is a card claim plus a cold MTP load, ~150 s measured. The stage
+# defaults of 60 s and 120 s expired mid-wake and the brief that followed timed out
+# against a model still loading — two silent fallbacks a night. Both stages that ask
+# a model are built with this number, so the gather is priced at the timeout the
+# calls run with and not at one remembered here.
+#
+# `gateway.post_completion` holds the calls to it against the monotonic clock,
+# because `urllib`'s own timeout is rearmed by every successful receive: a gateway
+# that trickled bytes would keep one "300 s" call alive for as long as it liked and
+# this term would stop being a bound.
 MODEL_CALL_TIMEOUT_SECONDS = 300.0
 
 # The gather's other HTTP: the sky, the calendar feeds, the fetches the day-context
-# stage makes. An estimate, and the only term here that is not a timeout some call
-# carries; it is what separates the stages before the first rendition from the
+# stage makes. It is what separates the stages before the first rendition from the
 # model calls alone.
+#
+# The one term here that is an estimate and not a bound: the fetchers those stages
+# use stop a socket operation and not a whole gather, so a feed that trickles is
+# the pod deadline's business and not theirs.
 GATHER_HTTP_SECONDS = 45.0
 
 # What the pod counts before the pipeline starts and after the last rendition

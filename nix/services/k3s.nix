@@ -772,14 +772,13 @@ in
       forecatsPublishedArtefacts = builtins.fromJSON (builtins.readFile
         ../../src/forecats-pipeline/forecats_pipeline/published-artefacts.json);
       # The render pod's deadline, read out of the file the pipeline adds its own
-      # stage constants up into. The pod runs the whole nightly — gather, both
-      # renditions, the publish — and every term of that sum is a Python constant
-      # (the sampler schedule, the rendition list, the occasion cap, the model-call
+      # stage constants up into. Every term of that sum is a Python constant (the
+      # sampler schedule, the rendition list, the occasion cap, the model-call
       # timeout), so a figure written beside the chart value moves with nothing
-      # going red and the pod is killed partway into a rendition instead of that
-      # rendition refusing with its cause. What this evaluation cannot see is that
-      # the file is current: the suite asserts it (`test_render_budget.py`), and a
-      # render that clears the number never claims the budget is generous.
+      # going red; `render_budget.py` states once which layer refuses what, and
+      # what a kill instead of a refusal costs. What this evaluation cannot see is
+      # that the file is current: the suite asserts it (`test_render_budget.py`),
+      # and a render that clears the number never claims the budget is generous.
       forecatsRenderPodBudgetSeconds = toString (builtins.fromJSON (builtins.readFile
         ../../src/forecats-pipeline/forecats_pipeline/render-budget.json)).render_pod_budget_seconds;
       forecatsValuesText = ''

@@ -164,17 +164,10 @@ nightly:
     # sampler schedule, the list of renditions and the number of occasions a prompt
     # is written to name, and a figure restated beside it goes stale in silence.
     #
-    # Below the sum the pod is killed partway into a rendition instead of that
-    # rendition returning a PipelineRefusal that names its cause: the card is
-    # taken, the model evicted, a night's drawing discarded, and the claimer's
-    # log says nothing about why — and the retry, under the same configuration, is
-    # killed in the same place. Nor may the slack above the sum be spent: the
-    # gather's timeouts are socket-operation timeouts that reset on every
-    # successful recv, and a child wedged in uninterruptible GPU I/O does not
-    # honour `subprocess.run`'s kill, so a stage can overrun any sum written
-    # beside this number and the pod deadline is the only thing that fires
-    # there. Nor may this grow freely: templates/_helpers.tpl prices one
-    # attempt with it and `run.deadlineSeconds` has to hold two attempts and
+    # Below the sum this deadline is never set, and above it it never grows
+    # freely: `render_budget.py` states once which layer refuses what and what a
+    # kill instead of a refusal costs, templates/_helpers.tpl prices one attempt
+    # with this number, and `run.deadlineSeconds` has to hold two attempts and
     # the gap.
     #
     # `nightly.render.budgetSeconds` is this number as it left the pipeline, and

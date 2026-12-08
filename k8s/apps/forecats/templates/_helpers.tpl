@@ -71,12 +71,10 @@ into `nightly.render.budgetSeconds` beside the deadline it renders from that sam
 source. A figure restated in a values file is a figure the sampler schedule, the
 rendition list or the occasion cap moves without anyone editing it.
 
-Below the budget the pod is killed partway into a rendition instead of that
-rendition returning a `PipelineRefusal` that names its cause: the card is taken,
-the model evicted, the GPU work discarded, and the claimer's log says nothing about
-why — and the retry, under the same configuration, is killed in the same place.
-That is what this refusal moves to render time. What a green render does not claim
-is that the budget is generous; only that the deadline is not under it.
+Below the budget this deadline is never set, which is what the refusal below
+moves from 03:20 to render time; `render_budget.py` states once which layer
+refuses what and what a kill costs a refusal, and a green render claims only
+that the deadline is not under the budget.
 */ -}}
 {{- define "forecats.renderDeadlineSeconds" -}}
 {{- $budget := int (required "nightly.render.budgetSeconds: set by services.k3s.appChartValues.forecats in nix/services/k3s.nix, which reads src/forecats-pipeline/forecats_pipeline/render-budget.json — the budget the pipeline computes for one nightly from its own stage constants" .Values.nightly.render.budgetSeconds) -}}

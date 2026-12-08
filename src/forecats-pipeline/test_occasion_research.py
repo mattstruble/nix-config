@@ -1,6 +1,7 @@
 """A calendar title is not an image, and an invented tradition is worse than none."""
 
 import json
+import time
 
 import pytest
 from forecats_pipeline.contracts import Occasion
@@ -83,6 +84,24 @@ def test_a_gateway_that_is_down_still_renders_the_day(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", refuse)
 
     assert OccasionResearcher(api_key=FAKE_KEY).research(DIWALI, date(2026, 11, 8)).described_as is None
+
+
+def test_a_gateway_still_answering_is_not_a_night_without_a_panel(trickle_gateway):
+    """A call still arriving at its bound is a panel without props, not a kill.
+
+    The timeout is the pipeline's `MODEL_CALL_TIMEOUT_SECONDS` at the scale a
+    suite can wait for, and the gateway is a socket that never finishes its body.
+    What is under test is this stage's "never raises" promise against a peer that
+    keeps sending: the alternative is the render pod's deadline ending the nightly
+    over one calendar entry, with no cause in the claimer's log.
+    """
+    started = time.monotonic()
+    researcher = OccasionResearcher(endpoint=trickle_gateway, api_key=FAKE_KEY, timeout=0.5)
+
+    occasion = researcher.research(DIWALI, date(2026, 11, 8))
+
+    assert occasion.described_as is None
+    assert time.monotonic() - started < 2.0
 
 
 def test_a_gateway_with_no_choice_to_offer_still_renders_the_day(monkeypatch):
