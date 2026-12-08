@@ -130,67 +130,120 @@ can tell.
   and the publish step refuses a render whose bytes decode to any other shape.
 - Nothing else. No host, no key, no agent.
 
+## Taking a day's bytes off the volume
+
+Nothing in this repository deletes a published file: a day is named by its panel and
+every later run stops when it finds one, so the way back to a day is this sequence — a
+hand, on mjolnir, as root. The redraw below opens with it and the takedown at the end of
+this file consists of it; one command, one check, one reason, and both call sites route
+here.
+
+It runs as root because the panels directory belongs to uid 982 at mode 0770 — the uid
+the render pod writes as, under the policy that forbids the `chown` init container that
+would otherwise set it — so the operator's own account is neither owner nor group and
+cannot reach a file through it. A shell that cannot open a directory cannot expand a
+glob in it either, and the unexpanded pattern goes on as literal text; the globs are
+therefore written inside root's shell and expanded there, and `-v` names what was
+deleted.
+
+`<date>` is digits and hyphens only — four digits, a hyphen, two, a hyphen, two — and
+every command below takes it as an argument to root's shell (`_` is `$0`, so the day
+arrives as `$1`) behind a check that refuses anything else. That check is the point of
+the shape: each command is a glob with the day in the middle of it, and one substitution
+left out turns `panel-<date>*` into `panel-*`, which is every panel this household ever
+published. A value of digits and hyphens can neither widen a pattern nor split into
+words, so what makes the expansion safe is the check and not the quoting.
+
+```sh
+sudo sh -c 'd=$1; case $d in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) printf "erase: %s is not a YYYY-MM-DD date; refusing to touch the volume\n" "$d" >&2; exit 1 ;; esac; rm -v /var/lib/forecats/panels/panel-$d* /var/lib/forecats/panels/render-$d-*' _ <date>
+```
+
+Check: the same command with `ls` for `rm -v` answers `No such file or directory` for
+both patterns and names no file — an answer that comes from a shell which could have
+listed the directory, and the answer step 2 of the redraw waits on.
+
+```sh
+sudo sh -c 'd=$1; case $d in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) printf "erase: %s is not a YYYY-MM-DD date; refusing to touch the volume\n" "$d" >&2; exit 1 ;; esac; ls /var/lib/forecats/panels/panel-$d* /var/lib/forecats/panels/render-$d-*' _ <date>
+```
+
+A glob that matched nothing costs one `cannot remove` line from `rm` and is not a failed
+step; the `ls` is the check.
+
+Two globs because the day leaves its picture under two families of name.
+`panel-<date>*` is the published set — `panel-<date>.png`, its banner, its thumbnail,
+its device file, the provenance sidecar, the prompt artefact — together with the staged
+scratch a save killed by the pod deadline leaves of the very picture being taken down:
+the published name, some characters nobody predicted, and `.tmp`, since a killed process
+runs no rollback. `render-<date>-*` is the bytes a rendition the publish step refused
+keeps under its scratch name, including the refusal that only the decode finds — a whole
+picture at the wrong shape — and the panel's own bytes, which are refused before any of
+the run's bytes are taken back. Neither name is served: the viewer answers the published
+names anchored at both ends, so a `.tmp` suffix and a `render-` prefix are refused. Both
+are the day's bytes on a volume the household keeps, so erasure wins and the takedown
+retains nothing — no "keep the scratch copy until the reply is sent", because the record
+a report needs is the reply, not the file.
+
+`gallery.json` is rewritten by the next publish and lists only the days whose panel is
+still on the volume. Deleting the device file stops the next refresh and not the one
+already on the glass: e-ink holds a picture with no power, so the owner takes the
+display off the wall or pushes a blank over it.
+
 ## Redrawing a day
 
 A day the volume holds a panel file for is never drawn again. The nightly looks for
 `panel-<date>.png` before it claims a card and exits 0 when it is there, the publish
 step skips on the same file, and a backfill is that code with the day exported — so
-no later run, however it is told, redraws a day that has a panel. Nothing in this
-repository deletes a published file, so the sequence below is the only way back to a
-day. It is also how a flat panel an older nightly left on the volume is taken back:
-nothing publishes one any more, and nothing will redraw it.
+no later run, however it is told, redraws a day that has a panel. The erasure procedure
+above is the only way back to such a day. It is also how a flat panel an older nightly
+left on the volume is taken back: nothing publishes one any more, and nothing will
+redraw it.
 
 A banner that refused for a cause a second attempt could change — the render timed out,
 no card was pinned, a weight or reference photo was absent, the model fell back to the
 CPU, the diffusion CLI exited non-zero — fails the attempt, so the claimer's next
-attempt redraws the whole day. The one cause a redraw cannot change is the child that
-never started: the CLI is not a path this host holds, or is one it holds and is not
-executable. Which rendition it is met on decides what an operator does, because the
-panel is drawn first and the panel is the day:
+attempt redraws the whole day and no step here is involved. Three states outlive the
+run's last attempt, and which one the volume is in decides what an operator does,
+because the panel is drawn first and the panel is the day:
 
-- **Both renditions** — every CLI that cannot be run, since both renditions spawn the
-  same binary. The day is refused and nothing is published, so the date stays unwritten
-  and a later run draws it. The fix is on the host: a runnable CLI on `PATH`, or
+- **Both renditions, from a child that never started** — the CLI is not a path this host
+  holds, or is one it holds and is not executable; both renditions spawn the same
+  binary. The day is refused and nothing is published, so the date stays unwritten and a
+  later run draws it. The fix is on the host: a runnable CLI on `PATH`, or
   `--sd-cli-binary` naming a store path the host holds. Step 1 has nothing to delete,
   and its `ls` answers `No such file or directory` for both patterns.
-- **The banner alone** — the panel drew, so the flat band is published beside it and the
-  day closes: `panel-<date>.png` is on the volume and no later run redraws it. Step 1 is
-  the only way back. `freshness.json` names which of the day's renditions are drawings
-  and the page says so beside the flat one.
+- **The banner alone, from a child that never started** — the panel drew, so the flat
+  band is published beside it and the day closes: `panel-<date>.png` is on the volume
+  and no later run redraws it. Step 1 is the only way back. `freshness.json` names which
+  of the day's renditions are drawings and the page says so beside the flat one.
+- **Either rendition, from its own bytes** — both children exited 0 and the publish step
+  refuses the bytes it was handed: they do not decode, or they decode to a shape the
+  render was not asked to draw. This is a refused day and not a half-published one:
+  nothing is written, the Job fails, and `freshness.json` still names the day before,
+  which is what the staleness alert reads, so the date stays unwritten and a later run
+  draws it. Step 1 costs nothing and is what clears the scratch names a refusal met on
+  the panel leaves where they were written; step 2 redraws. The fix is on the host
+  again — the measured build named above, because a build that rounds to another grid
+  draws the same wrong shape every night and every redraw answers the same line.
 
-Nothing the nightly runs reaches the second branch on its own: a CLI that cannot be run
-is met on the panel, which is the first spawn. A day published with a flat band had a
+No rendition is ever dropped and the day published without it: a panel with no banner is
+a day no later run finishes, and a missing rendition that is not a failed night is one
+nothing alerts on. So the publish refuses the day instead, and a day on the volume is
+either complete or carries a flat band that says so beside it — there is no published
+state whose symptom is a rendition the records name and the volume does not hold.
+
+Nothing the nightly runs reaches the banner-alone branch on its own: a CLI that cannot be
+run is met on the panel, which is the first spawn. A day published with a flat band had a
 CLI that ran for the panel and could not be run for the banner, so the host changed
 under the run — the path the CLI was named by removed, or made non-executable, between
 the two spawns.
 
-Both steps run on mjolnir, the host the cluster and the volumes are on, and both
-as root. k3s writes its admin kubeconfig to `/etc/rancher/k3s/k3s.yaml`, root-only,
-and the only RBAC subject in the `forecats` namespace is the claimer's
-ServiceAccount — so an operator has no cluster credential to use and every cluster
-command below is `sudo k3s kubectl`.
+Both steps run on mjolnir, the host the cluster and the volumes are on. k3s writes its
+admin kubeconfig to `/etc/rancher/k3s/k3s.yaml`, root-only, and the only RBAC subject in
+the `forecats` namespace is the claimer's ServiceAccount — so an operator has no cluster
+credential to use and every cluster command below is `sudo k3s kubectl`.
 
-1. Delete every byte the day left on the volume. The panels directory belongs to
-   uid 982 at mode 0770, so the operator's own account is neither owner nor group
-   and cannot reach a file through it. A shell that cannot open a directory cannot
-   expand a glob in it, and the unexpanded pattern goes on as literal text — so the
-   patterns are quoted and expanded by root's shell, and `-v` names what was
-   deleted.
-
-   ```sh
-   sudo sh -c 'rm -v /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'
-   ```
-
-   Check: `sudo sh -c 'ls /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'`
-   answers `No such file or directory` for both patterns and names no file, and
-   that answer comes from a shell which could have listed the directory. The first
-   glob is the panel, its banner, its thumbnail, its device file and its two
-   records, and the `.tmp` a save killed mid-write leaves of the thumbnail or the
-   device file; the second is the bytes a rendition the publish step refused keeps
-   under its scratch name, which are that day's picture under a name no artefact
-   holds. A glob that matched nothing costs one `cannot remove` line from `rm` and
-   is not a failed step — the `ls` above is the check. `gallery.json` is rewritten
-   by the next publish and lists only the days whose panel is still on the volume.
+1. Take the day's bytes off the volume by the procedure above, and read its check before
+   going on: a day that is still on the volume is a day step 2 will not redraw.
 
 2. Re-run the day through the nightly, so the card is claimed the same way. The
    day a run draws is one variable, `FORECATS_FOR_DAY` on the claimer container;
@@ -203,13 +256,16 @@ command below is `sudo k3s kubectl`.
    disagree on who owns it, so `… | sudo k3s kubectl create -f -` fails at the
    create. `-o json` because the file is read back with `json.load`, and `python3`
    because that is what `scripts/forecats-backfill.sh` patches with — one transport
-   for the one day and for a backfill of thirty.
+   for the one day and for a backfill of thirty. The day is written once, as `$d`,
+   and the create carries the same check the erasure procedure states: a Job named
+   `redraw-` for a day that is not one is a card claimed for nothing.
 
    ```sh
+   d=<date>
    tmp=$(mktemp)
-   sudo k3s kubectl -n forecats create job redraw-<date> \
-     --from=cronjob/forecats-nightly --dry-run=client -o json >"$tmp"
-   python3 - <date> "$tmp" <<'PY'
+   sudo sh -c 'd=$1; case $d in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) printf "redraw: %s is not a YYYY-MM-DD date; refusing to create a job for it\n" "$d" >&2; exit 1 ;; esac; k3s kubectl -n forecats create job "redraw-$d" --from=cronjob/forecats-nightly --dry-run=client -o json >"$2"' \
+     _ "$d" "$tmp"
+   python3 - "$d" "$tmp" <<'PY'
    import json, sys
    day, path = sys.argv[1], sys.argv[2]
    job = json.load(open(path))
@@ -225,11 +281,11 @@ command below is `sudo k3s kubectl`.
    Check the day survived the trip before a card is claimed for it:
 
    ```sh
-   sudo k3s kubectl -n forecats get job redraw-<date> -o \
+   sudo k3s kubectl -n forecats get job "redraw-$d" -o \
      jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FORECATS_FOR_DAY")].value}'
    ```
 
-   answers `<date>`. Then `sudo k3s kubectl -n forecats logs job/redraw-<date>`
+   answers `<date>`. Then `sudo k3s kubectl -n forecats logs "job/redraw-$d"`
    ends with the day that was asked for:
 
    ```
@@ -243,8 +299,10 @@ command below is `sudo k3s kubectl`.
    and the date in it.
 
    `scripts/forecats-backfill.sh <date> …` is this step over a list of days, run on
-   mjolnir as `sudo /var/lib/llama-models/backfill.sh <date> …`; it also waits for
-   each day and stops the batch when one fails.
+   mjolnir as `sudo /var/lib/llama-models/backfill.sh <date> …`. Its days are the same
+   `<date>`, and it refuses the whole batch, before it creates a Job for any of them, on
+   an argument it cannot read as a date; it waits for each day and stops the batch when
+   one fails.
 
 The seed is the date, so unless the caption or the reference photo changed, the
 redraw draws the picture that was there.
@@ -271,34 +329,10 @@ this repository is public; the owner sets it in config that is not pushed here.
 delete every byte that day left on the panels volume, then answer the person who
 reported it and say that it is down.** The banner is the same scene drawn again for
 a wider surface, the thumbnail is the panel smaller and the device file is the
-panel dithered for the e-ink hardware, so they come down with it.
-
-```sh
-sudo sh -c 'rm -v /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'
-```
-
-Check: `sudo sh -c 'ls /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'`
-answers `No such file or directory` for both patterns and names no file; the delete
-runs in root's shell for the reason the redraw step gives, and a day published
-whole leaves the second glob matching nothing.
-
-Two globs because the day leaves its picture under two families of name:
-`panel-<date>*` is the published set — `panel-<date>.png`, `-banner`, `-thumb`,
-`-eink`, the provenance sidecar, the prompt artefact — together with the
-`panel-<date>-eink.png.tmp` or `panel-<date>-thumb.png.tmp` a save killed by the pod
-deadline leaves of the very picture being taken down, since a killed process runs no
-rollback; `render-<date>-*` is the bytes a rendition the publish step refused keeps
-under its scratch name, including the case the refusal only finds by decoding — a
-whole picture at the wrong shape. Neither name is served — the viewer answers the
-published names anchored at both ends, so a `.tmp` suffix and a `render-` prefix are
-refused — but both are the reported day's bytes on a volume the household keeps, so
-erasure wins and the takedown retains nothing: no "keep the scratch copy until the
-reply is sent", because the record a report needs is the reply, not the file.
-
-`gallery.json` is rewritten by the next nightly and names only the days whose full
-panel is still on the volume. Deleting the device file stops the next refresh and
-not the one already on the glass: e-ink holds a picture with no power, so the owner
-takes the display off the wall or pushes a blank over it.
+panel dithered for the e-ink hardware, so they come down with it — which is why the
+takedown is the erasure procedure above and nothing of its own: command, check and
+reason are stated there once, for `<date>`, and a day published whole leaves the
+second glob matching nothing.
 
 What prompt action cannot mean is deleting the file and expecting the picture to
 stay gone. The seed is the date and the caption is built from the household file,
