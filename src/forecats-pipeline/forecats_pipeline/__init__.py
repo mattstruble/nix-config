@@ -7,7 +7,7 @@ one without reaching inside:
   draft_caption(context, household, scene, rendition=...) -> Caption
   renderer.render(caption, rendition, ...) -> Rendered | PipelineRefusal
   overlay_forecast(panel, weather, ...)  -> bytes
-  publish_panel(...)                     -> Published
+  publish_panel(...)                     -> Published | PipelineRefusal
 
 `run_nightly` is the one entry point that chains them, and it is idempotent per
 date: the second run for a date finds the panel and skips.

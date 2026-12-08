@@ -24,6 +24,7 @@ from forecats_pipeline.contracts import (
     Caption,
     DayContext,
     Occasion,
+    PipelineRefusal,
     Published,
     Scene,
     Staleness,
@@ -193,7 +194,7 @@ def publish(
     day: date = DAY,
     renditions: Mapping[str, Rendered] | None = None,
     **over,
-) -> Published:
+) -> Published | PipelineRefusal:
     """One day published into `tmp_path`, with the run's own scene and renditions."""
     over.setdefault("report_address", REPORT_INBOX)
     payloads = over.pop("payloads", {})
@@ -430,9 +431,11 @@ def test_every_served_record_is_staged_under_its_own_name(tmp_path, monkeypatch)
     """No file a page reads arrives by writing the file a page reads.
 
     The four records and the two derived pictures all reach their published names by
-    rename, and each scratch is its own name plus a suffix — which is what keeps a
-    scratch a killed pod left inside the `panel-<date>*` erasure glob of `RUNBOOK.md`,
-    the takedown that runs when no rollback did.
+    rename, and each scratch is its own name, some entropy nobody predicted, and a
+    `.tmp` suffix — the prefix is what keeps a scratch a killed pod left inside the
+    `panel-<date>*` erasure glob of `RUNBOOK.md`, the takedown that runs when no
+    rollback did, and the entropy is what keeps one write's scratch from being
+    another write's target.
     """
     staged: list[tuple[Path, Path]] = []
     real_replace = publish_stage.replace
@@ -452,7 +455,35 @@ def test_every_served_record_is_staged_under_its_own_name(tmp_path, monkeypatch)
         thumb_name(DAY),
         eink_name(DAY),
     } <= {target.name for _, target in staged}
-    assert {source.name.removeprefix(f"{target.name}.") for source, target in staged} == {"tmp"}
+    for source, target in staged:
+        assert source.parent == target.parent
+        assert source.name.startswith(f"{target.name}.")
+        assert source.name.endswith(".tmp")
+        assert source.name != f"{target.name}.tmp"
+
+
+def test_a_symlink_planted_at_the_old_scratch_name_is_never_written_through(tmp_path):
+    """A scratch name nobody could predict is a name no symlink was planted at.
+
+    What this guards is the scheme the exclusive creation replaced: the scratch used
+    to be the published name plus `.tmp`, the published names are public, the panels
+    directory is the volume a hand reaches into, and a staging write that opened that
+    name opened whatever stood at it — out of the volume and into something that is
+    not the day's picture. The scratch now carries entropy nobody predicted, so the
+    link planted here is never the file the tile is written to: it stays a link, its
+    target keeps its bytes, and the day publishes beside it.
+    """
+    victim = tmp_path / "not-a-panel.png"
+    victim.write_bytes(gradient_png(8, 8))
+    planted = tmp_path / f"{thumb_name(DAY)}.tmp"
+    planted.symlink_to(victim)
+
+    publish(tmp_path)
+
+    assert victim.read_bytes() == gradient_png(8, 8)
+    assert planted.is_symlink()
+    assert planted.readlink() == victim
+    assert image_size(tmp_path / thumb_name(DAY)) == PANEL_PX
 
 
 def test_a_banner_that_cannot_be_moved_leaves_no_panel_behind(tmp_path, monkeypatch):
@@ -497,49 +528,48 @@ def test_a_panel_whose_bytes_are_not_a_picture_publishes_nothing(tmp_path: Path)
     assert list(tmp_path.glob("*.json")) == []
 
 
-def test_a_banner_whose_pixels_never_arrived_publishes_the_panel_alone(tmp_path, capsys):
+def test_a_banner_whose_pixels_never_arrived_refuses_the_day(tmp_path: Path):
     """A truncated IDAT opens as a picture and loads as none, so the pixels are read.
 
     `Image.open` parses the header and defers the data, so a guard that only opened
-    the file published what a render left behind when it died halfway through: the
-    banner was listed by the gallery and decoded by nothing, and the panel beside it
-    is the file a second run skips on. The panel that did arrive is published, and
-    the day is listed without a banner.
+    the file published what a render left behind when it died halfway through. Nor is
+    the panel that did arrive published: the publish cannot tell a render that died
+    halfway from a build that writes half a file every night, and a day published
+    without its banner is a day no later run finishes (`existing_panel`) and nothing
+    alerts on. The night fails, the redraw either draws the day or says the same line
+    twice, and the second time is the alert's.
     """
     renditions = drawn(tmp_path)
     scratch = renditions[BANNER.name].image_path
     scratch.write_bytes(truncated_png(*BANNER_PX))
 
-    publish(tmp_path, renditions=renditions)
+    refusal = publish(tmp_path, renditions=renditions)
 
-    assert not (tmp_path / banner_name(DAY)).exists()
-    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
-    assert scratch.is_file()
-    assert sorted(provenance(tmp_path)["renditions"]) == [PANEL.name]
-    assert read_gallery(tmp_path)["days"][0]["variants"] == {
-        "full": panel_name(DAY),
-        "thumb": thumb_name(DAY),
-        "eink": eink_name(DAY),
-    }
-    printed = capsys.readouterr().out
-    assert "truncated" in printed
-    assert scratch.name in printed
+    assert isinstance(refusal, PipelineRefusal)
+    assert refusal.stage == "publish"
+    assert scratch.name in refusal.reason
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
 
 
-def test_bytes_of_a_shape_the_render_was_not_asked_for_are_not_published(tmp_path, capsys):
+def test_a_banner_of_a_shape_the_render_was_not_asked_for_refuses_the_day(tmp_path: Path):
     """A rendition's size is the size the CLI was handed, never the size it wrote.
 
     A banner drawn at the panel's shape is a band across the scene published under
-    the 3:1 name, and nothing downstream of the render looks at those bytes again.
+    the 3:1 name, and nothing downstream of the render looks at those bytes again. An
+    sd-cli bumped to a build that rounds to a latent grid writes that shape every
+    night, and every night that publishes its panel and drops its banner is a night
+    that exits 0 and is never revisited — so the shape gate refuses the day and the
+    build is what the failing run names.
     """
     renditions = drawn(tmp_path)
     renditions[BANNER.name].image_path.write_bytes(gradient_png(BANNER_PX[1], BANNER_PX[0]))
 
-    publish(tmp_path, renditions=renditions)
+    refusal = publish(tmp_path, renditions=renditions)
 
-    assert not (tmp_path / banner_name(DAY)).exists()
-    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
-    assert f"decodes to {BANNER_PX[1]}x{BANNER_PX[0]}" in capsys.readouterr().out
+    assert f"decodes to {BANNER_PX[1]}x{BANNER_PX[0]}" in refusal.reason
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
 
 
 def test_a_panel_of_a_shape_it_was_not_asked_for_is_no_day(tmp_path: Path):
@@ -559,23 +589,21 @@ def test_a_panel_of_a_shape_it_was_not_asked_for_is_no_day(tmp_path: Path):
     assert list(tmp_path.glob("*.json")) == []
 
 
-def test_a_banner_that_would_blow_up_the_decoder_is_not_published(tmp_path, monkeypatch, capsys):
+def test_a_banner_that_would_blow_up_the_decoder_refuses_the_day(tmp_path, monkeypatch):
     """`DecompressionBombError` is caught by name because it is not an `OSError`.
 
     The limit is lowered rather than a giant picture drawn: what is under test is
     that the publish turns what `Image.open` raises into a refusal naming the scratch
-    file, and the panel's pixels stay under the lowered limit so the day publishes.
+    file, and that the refusal is the day's and not the banner's.
     """
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 5_000)
     renditions = drawn(tmp_path)
 
-    publish(tmp_path, renditions=renditions)
+    refusal = publish(tmp_path, renditions=renditions)
 
-    assert not (tmp_path / banner_name(DAY)).exists()
-    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
-    printed = capsys.readouterr().out
-    assert "decompression bomb" in printed
-    assert renditions[BANNER.name].image_path.name in printed
+    assert renditions[BANNER.name].image_path.name in refusal.reason
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
 
 
 def test_a_day_with_no_panel_is_not_a_day(tmp_path: Path):
@@ -659,38 +687,39 @@ def test_the_freshness_record_tells_a_half_day_from_a_whole_one(tmp_path: Path):
     assert "CUDA" not in (half / FRESHNESS_NAME).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize(
-    "bad_bytes",
-    [truncated_png(*BANNER_PX), gradient_png(BANNER_PX[1], BANNER_PX[0])],
-    ids=["the pixels never arrived", "a shape the render was not asked for"],
-)
-def test_a_banner_whose_bytes_were_refused_is_named_dropped(tmp_path: Path, bad_bytes: bytes):
-    """A rendition refused for its bytes and a rendition never asked for are not one state.
+def test_a_refusal_whose_cause_is_not_the_bytes_still_publishes_the_day_without_it(
+    tmp_path, monkeypatch, capsys
+):
+    """The other half of the split `_publishable_renditions` states: a cause outside the bytes drops.
 
-    The drop is the failure the run does not exit on: the panel is published, the run
-    exits 0, every later run for the date finds the panel and skips, and the sidecar,
-    the prompt artefact and the gallery each name only what was written. The nightly's
-    stdout is the only other place the drop is said, and the pod holding it is
-    collected a day later — so the drop is recorded in the always-current file the
-    staleness machinery already reads, whatever the bytes were refused for.
+    Nothing the publish can see today is outside them, so the half is held open by a
+    stubbed cause. What it asserts is that a drop stayed a drop: the panel publishes,
+    the rendition is named in the always-current file as the one the volume does not
+    hold, and the day is not refused for it.
 
     It is recorded as a state and not as a reason: a refusal quotes the scratch path
     the render left the bad bytes at, and this file is served beside the picture.
     """
-    renditions = drawn(tmp_path)
-    scratch = renditions[BANNER.name].image_path
-    scratch.write_bytes(bad_bytes)
+    scratch = tmp_path / f"render-{DAY.isoformat()}-{BANNER.name}.png"
 
-    publish(tmp_path, renditions=renditions, published_at=MORNING)
+    def not_the_bytes(source):
+        if source.rendition == BANNER.name:
+            return "colour profile", f"{source.image_path} carries a profile nothing reads"
+        return None
 
-    assert freshness(tmp_path)["renditions"] == {
-        PANEL.name: {"file": panel_name(DAY), "placeholder": False, "dropped": False},
-        BANNER.name: {"file": banner_name(DAY), "placeholder": False, "dropped": True},
-    }
+    monkeypatch.setattr(publish_stage, "_bytes_refusal", not_the_bytes)
+
+    publish(tmp_path, published_at=MORNING)
+
+    assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
     assert not (tmp_path / banner_name(DAY)).exists()
-
-    record = (tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8")
-    assert scratch.name not in record
+    assert freshness(tmp_path)["renditions"][BANNER.name] == {
+        "file": banner_name(DAY),
+        "placeholder": False,
+        "dropped": True,
+    }
+    assert scratch.name not in (tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8")
+    assert "carries a profile nothing reads" in capsys.readouterr().out
 
 
 def test_a_panel_already_on_disk_is_found_by_its_date(tmp_path: Path):

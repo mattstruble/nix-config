@@ -49,13 +49,21 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, date, datetime
-from os import replace
+from os import close, replace
 from pathlib import Path
 from shutil import move
+from tempfile import mkstemp
 
 from PIL import Image
 
-from forecats_pipeline.contracts import Caption, DayContext, Published, Scene, Staleness
+from forecats_pipeline.contracts import (
+    Caption,
+    DayContext,
+    PipelineRefusal,
+    Published,
+    Scene,
+    Staleness,
+)
 from forecats_pipeline.overlay_stage import panel_occasion
 from forecats_pipeline.render_stage import BANNER, PANEL, REPORT_ADDRESS_ENV, Rendered
 from image_processing import SPECTRA6, recolor_image
@@ -129,6 +137,13 @@ DEVICE_VARIANTS: tuple[str, ...] = tuple(_PUBLISHED["device_variants"])
 # A day is a full panel under exactly this name. The banner and the thumbnail are
 # not days, so the match is on the whole name and not on a prefix.
 _PANEL_DAY = re.compile(r"\Apanel-(\d{4}-\d{2}-\d{2})\.png\Z")
+
+# A cause `_bytes_refusal` grows that is not in this set drops the rendition and
+# publishes the day without it; `_publishable_renditions` states which causes refuse
+# the day, and that is the sentence a new cause has to be read against.
+_DECODE = "decode"
+_SHAPE = "shape"
+_CAUSES_THAT_REFUSE_THE_DAY = frozenset({_DECODE, _SHAPE})
 
 
 def variant_names(day: date) -> dict[str, str]:
@@ -231,7 +246,7 @@ def publish_panel(
     output_dir: Path,
     report_address: str,
     published_at: datetime | None = None,
-) -> Published:
+) -> Published | PipelineRefusal:
     """Write the day's renditions, their two records, and the gallery.
 
     `rendered` is keyed by rendition name and holds what the render stage drew —
@@ -242,10 +257,11 @@ def publish_panel(
     `Rendered.rendition`, which is what every record below names it by and what the
     viewer joins a record to the gallery on.
 
-    The panel is never one of those placeholders: see `_panel_of`. A
-    rendition whose own bytes cannot be read is published as neither a drawing nor a
-    placeholder, and is named as dropped in the freshness artefact: see
-    `_publishable_renditions`.
+    The panel is never one of those placeholders: see `_panel_of`. A rendition whose
+    own bytes cannot be published is answered by `_publishable_renditions`: a cause
+    that is in the bytes refuses the day, and this call then returns the refusal
+    having written nothing at all, while any other cause drops the rendition and the
+    day publishes without it.
     """
     _named_not_addressed(payloads)
     if not report_address.strip():
@@ -259,7 +275,9 @@ def publish_panel(
             "nothing is published beside the panel until it is set"
         )
     panel = _panel_of(rendered)
-    publishable, dropped = _publishable_renditions(rendered)
+    publishable, dropped, refusal = _publishable_renditions(rendered)
+    if refusal is not None:
+        return refusal
     # Read out before the first write: `rendition_file` refuses a rendition the
     # artefacts file does not name, and a refusal raised here is one that leaves the
     # sidecar, the tile and the dither unwritten rather than half a day behind.
@@ -386,17 +404,29 @@ def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:
 
 def _publishable_renditions(
     rendered: Mapping[str, Rendered],
-) -> tuple[dict[str, Rendered], dict[str, Rendered]]:
-    """The renditions whose bytes are the picture they would be published as, and the refused ones.
+) -> tuple[dict[str, Rendered], dict[str, Rendered], PipelineRefusal | None]:
+    """The renditions whose bytes are the picture they would be published as, the refused ones, and the day's own refusal.
 
-    A rendition whose bytes are refused stays under its scratch name and the day
-    publishes without it: `gallery.json` is rebuilt from the files on the volume, so
-    the day lists the variants it holds and no page is handed a tile it cannot
-    decode. The cost is paid knowingly — a panel with no banner is a day no later
-    run finishes (`existing_panel`) — and it is paid against a drawing that did
-    arrive and would otherwise be thrown away with the rendition that did not.
+    A refusal is answered two ways, by its cause. A cause that is in the bytes — they
+    do not decode, or they decode to a shape the render was not asked for — is a fact
+    about the build the render ran under, and nothing here can tell it from the
+    attempt that met it: an sd-cli bumped to a build that rounds to a latent grid
+    writes the same wrong shape every night. Dropping the rendition on such a cause
+    publishes every one of those nights the same way — banner missing, panel
+    published, exit 0, the date never revisited — so the cause refuses the day: it is
+    the third element of what this returns, which the caller hands back so the run
+    exits non-zero into the render failure the alert already reads. The redraw either
+    draws the day or says this line a second time, and the second time is what a
+    build that writes this shape leaves behind.
 
-    The refused half is returned as well as printed, because the print is not a
+    Any other cause drops the rendition and the day publishes without it:
+    `gallery.json` is rebuilt from the files on the volume, so the day lists the
+    variants it holds and no page is handed a tile it cannot decode. The cost is paid
+    knowingly — a panel with no banner is a day no later run finishes
+    (`existing_panel`) — and it is paid against a drawing that did arrive and would
+    otherwise be thrown away with the rendition that did not.
+
+    The dropped half is returned as well as printed, because the print is not a
     record: a nightly's whole log is its stdout and the pod holding it is collected a
     day later. The sidecar and the prompt artefact name only the renditions that were
     written and the gallery lists only files that exist, so `freshness.json` — the
@@ -413,15 +443,31 @@ def _publishable_renditions(
         refusal = _bytes_refusal(source)
         if refusal is None:
             publishable[name] = source
-        elif name == PANEL.name:
-            raise ValueError(refusal)
-        else:
-            # The print is for whoever is watching the pod re-run the day; the entry in
-            # `dropped` is what outlives the pod. The refusal text itself stays out of
-            # every published record: it quotes the scratch path.
-            dropped[name] = source
-            print(f"publish: {name} is not published ({refusal})")
-    return publishable, dropped
+            continue
+        cause, reason = refusal
+        if name == PANEL.name:
+            raise ValueError(reason)
+        if cause in _CAUSES_THAT_REFUSE_THE_DAY:
+            return (
+                publishable,
+                dropped,
+                PipelineRefusal(
+                    stage="publish",
+                    reason=(
+                        f"{reason}; the day is refused rather than published without its "
+                        f"{source.rendition}, because a {source.rendition} the publish "
+                        "dropped is one no later run draws and nothing alerts on, and the "
+                        "redraw that follows either draws the day or repeats this line — "
+                        "which is what a build that writes this shape has to leave behind"
+                    ),
+                ),
+            )
+        # The print is for whoever is watching the pod re-run the day; the entry in
+        # `dropped` is what outlives the pod. The refusal text itself stays out of
+        # every published record: it quotes the scratch path.
+        dropped[name] = source
+        print(f"publish: {name} is not published ({reason})")
+    return publishable, dropped, None
 
 
 def _rendition_states(
@@ -450,8 +496,8 @@ def _rendition_states(
     return states
 
 
-def _bytes_refusal(source: Rendered) -> str | None:
-    """Why these bytes cannot be published, or `None` when they can.
+def _bytes_refusal(source: Rendered) -> tuple[str, str] | None:
+    """Why these bytes cannot be published, as which cause it is and the sentence naming the file, or `None`.
 
     The pixels are read and not only the header: `Image.open` parses the IHDR and
     defers the IDAT, so a file the render stopped writing halfway opens as a picture
@@ -472,14 +518,20 @@ def _bytes_refusal(source: Rendered) -> str | None:
             shape = picture.size
     except (OSError, Image.DecompressionBombError) as problem:
         return (
-            f"{source.image_path} is not a picture the {source.rendition} rendition can be "
-            f"published as: {problem}; the render stays under its scratch name"
+            _DECODE,
+            (
+                f"{source.image_path} is not a picture the {source.rendition} rendition "
+                f"can be published as: {problem}"
+            ),
         )
     if shape != (source.width_px, source.height_px):
         return (
-            f"{source.image_path} decodes to {shape[0]}x{shape[1]} and not the "
-            f"{source.width_px}x{source.height_px} the {source.rendition} render was asked "
-            f"to draw; the render stays under its scratch name"
+            _SHAPE,
+            (
+                f"{source.image_path} decodes to {shape[0]}x{shape[1]} and not the "
+                f"{source.width_px}x{source.height_px} the {source.rendition} render was "
+                "asked to draw"
+            ),
         )
     return None
 
@@ -612,19 +664,34 @@ def _write_staged(destination: Path, write: Callable[[Path], None]) -> None:
     the day before this step runs again. `replace` is the whole mechanism, so a
     reader sees the previous whole document or the new whole one.
 
-    The scratch name is the published name plus a suffix, so every glob that reaches
-    a published name reaches what it is staged under: a process killed outright runs
-    no rollback, and the `panel-<date>*` erasure glob of `RUNBOOK.md` is what takes a
+    `mkstemp` is the whole mechanism for the other half, and it is a name. A scratch
+    name derived from the destination is one name that two publishes of the same day
+    both choose — a hand redraw beside the nightly, a retry beside the attempt it
+    replaces — and two writers sharing it each see the other's bytes: one rename
+    promotes a file the other is still writing, and one rollback unlinks a file the
+    other still needs. The name `mkstemp` answers is created with `O_EXCL` and
+    `O_NOFOLLOW` and carries characters nobody predicted, so a symlink planted at the
+    name a writer was going to choose is neither opened nor followed out of the
+    volume, and the scratch of one write is never another's target.
+
+    The scratch keeps the published name as its prefix, so every glob that reaches a
+    published name reaches what it is staged under: a process killed outright runs no
+    rollback, and the `panel-<date>*` erasure glob of `RUNBOOK.md` is what takes a
     leftover scratch of the day's picture down together with the picture.
     """
-    scratch = destination.with_name(f"{destination.name}.tmp")
+    handle, name = mkstemp(dir=destination.parent, prefix=f"{destination.name}.", suffix=".tmp")
+    # The descriptor is the exclusive creation and nothing more: what writes the
+    # bytes opens them by name, which is the path the callers below hand to Pillow.
+    close(handle)
+    scratch = Path(name)
     try:
         write(scratch)
         replace(scratch, destination)
     except BaseException:
         # Rollback path, and it must re-raise whatever it caught: `BaseException`
         # because a Ctrl-C during a hand redraw raises a KeyboardInterrupt that may
-        # not leave the scratch name behind, and nothing else ever writes that name.
+        # not leave the scratch name behind. The name is this write's alone, so what
+        # the unlink takes back is this write's bytes and no one else's.
         scratch.unlink(missing_ok=True)
         raise
 

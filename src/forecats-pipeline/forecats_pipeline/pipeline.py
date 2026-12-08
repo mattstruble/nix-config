@@ -310,7 +310,7 @@ def run_nightly(
             )
         )
 
-    return publish_panel(
+    published = publish_panel(
         context,
         captions[PANEL.name],
         drawn,
@@ -323,6 +323,14 @@ def run_nightly(
         report_address=report_address,
         published_at=published_at,
     )
+    if isinstance(published, PipelineRefusal):
+        # The publish refused the day before it wrote a byte of it, and the bytes it
+        # refused are still under the scratch names this run drew them at: the same
+        # half-day a refusal may never leave behind, taken back the way the render
+        # refusals above take it back.
+        _discard(drawn)
+        return published
+    return published
 
 
 def _draw_day(
