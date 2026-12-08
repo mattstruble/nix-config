@@ -281,6 +281,26 @@ print("ggml_cuda_init: CUDA out of memory on device 1", file=sys.stderr)
 sys.exit(139)
 """
 
+# A diffusion CLI that exits 0 having drawn the banner at a shape nobody handed it: the
+# build that rounds to a latent grid, at the one rendition whose wrong bytes leave the
+# day's own name free. The panel keeps the shape it was asked for, so the refusal the
+# publish reaches is the banner's alone.
+WRONG_SHAPE_BANNER_CLI = """#!{interpreter}
+import pathlib
+import sys
+from io import BytesIO
+
+from PIL import Image
+
+argv = sys.argv[1:]
+shape = (int(argv[argv.index("-W") + 1]), int(argv[argv.index("-H") + 1]))
+if shape == (1536, 512):
+    shape = (64, 64)
+buffer = BytesIO()
+Image.linear_gradient("L").resize(shape).convert("RGB").save(buffer, format="PNG")
+pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(buffer.getvalue())
+"""
+
 
 def real_cli(tmp_path: Path, script: str | None) -> tuple[SdCliRenderer, Household]:
     """The real renderer, the files it reads created on disk, and a CLI that may be absent.
@@ -605,6 +625,42 @@ def test_a_day_whose_every_rendition_refused_publishes_nothing(tmp_path: Path):
     assert isinstance(outcome, PipelineRefusal)
     assert outcome.stage == "render"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_banner_of_a_shape_the_render_was_not_asked_for_refuses_the_night(tmp_path: Path):
+    """The publish's refusal is the night's refusal, and the refused bytes leave with it.
+
+    A CLI that exits 0 having drawn the banner at 64x64 is a fact about the build the
+    render ran under, and the publish is the only stage that can see it: `Rendered`
+    echoes the `-W` and `-H` the CLI was handed, and `gallery.json` is rebuilt from the
+    files on the volume, so a band of the wrong shape is listed exactly like a band of
+    the right one. What is pinned here is the seam between the two stages — that the
+    run hands the publish's refusal back as its own, which is what `main` turns into a
+    non-zero exit and the line naming the stage, and that the bytes the publish refused
+    are taken back on the way out.
+
+    The second half is the half only this level can assert. A refused banner left under
+    its scratch name is a half-day no artefact names, and the panel that did arrive,
+    left beside it, is the file a later run for the date finds and skips on. The date is
+    left unwritten, so a later run whose CLI drew the shape it was handed publishes it.
+    """
+    renderer, household = real_cli(tmp_path, WRONG_SHAPE_BANNER_CLI)
+    panels = tmp_path / "panels"
+
+    outcome = run(panels, renderer=renderer, household=household)
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "publish"
+    banner_scratch = panels / f"render-{DAY.isoformat()}-{BANNER.name}.png"
+    panel_scratch = panels / f"render-{DAY.isoformat()}-{PANEL.name}.png"
+    assert banner_scratch.name in outcome.reason
+    assert "decodes to 64x64" in outcome.reason
+    assert not banner_scratch.is_file()
+    assert not panel_scratch.is_file()
+    assert list(panels.iterdir()) == []
+
+    assert isinstance(run(panels), Published)
+    assert image_size(panels / panel_name(DAY)) == (800, 480)
 
 
 def test_the_published_prompt_names_no_path_and_no_address(tmp_path: Path):
