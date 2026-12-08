@@ -156,26 +156,10 @@ nightly:
     # into it: a second render on a card nothing has claimed since, and possibly one
     # a model has taken back.
     backoffLimit: 0
-    # This pod runs the whole chain — gather, the panel, the banner, the publish —
-    # and this is the bound over all of it, not over the drawing alone. It is not
-    # this chart's to write: nix supplies it with the budget the pipeline adds from
-    # its own stage constants (`render_budget.py`, published in `render-budget.json`
-    # beside the artefact names nix already reads), because the sum moves with the
-    # sampler schedule, the list of renditions and the number of occasions a prompt
-    # is written to name, and a figure restated beside it goes stale in silence.
-    #
-    # Below the sum this deadline is never set, and above it it never grows
-    # freely: `render_budget.py` states once which layer refuses what and what a
-    # kill instead of a refusal costs, templates/_helpers.tpl prices one attempt
-    # with this number, and `run.deadlineSeconds` has to hold two attempts and
-    # the gap.
-    #
-    # `nightly.render.budgetSeconds` is this number as it left the pipeline, and
-    # templates/_helpers.tpl refuses a render whose deadline is under it and names
-    # both — which is where a hand-written deadline below the budget is caught.
-    # `activeDeadlineSeconds` itself is absent from this file: nix renders it from
-    # the same source as that floor, so there is no literal here for a moved
-    # constant to leave behind.
+    # `nightly.render.activeDeadlineSeconds` is absent from this file: nix renders it
+    # from render-budget.json, beside the `nightly.render.budgetSeconds` floor below
+    # which templates/_helpers.tpl refuses to render. The bound is over the whole nightly.
+    # The number and why the pipeline adds it: src/forecats-pipeline/forecats_pipeline/render_budget.py
     ttlSecondsAfterFinished: 86400
     # The prefix Kubernetes puts the Job's own suffix behind. It is a value and
     # not a literal because the failure alert selects Jobs on it: a render that

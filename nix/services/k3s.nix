@@ -806,15 +806,15 @@ in
         nightly:
           timeZone: "${forecatsScheduleTimeZone}"
           render:
-            # The pipeline's own budget for one nightly, and the floor the render
-            # pod's deadline may not go under. nix feeds it beside the deadline so
-            # that a values file which lowers the deadline under it fails the render
-            # naming both numbers (templates/_helpers.tpl): the mid-rendition kill
-            # is then caught at render time instead of at 03:20.
+            # The floor the pipeline publishes for one nightly: the sum its stages
+            # price, read from render-budget.json beside the artefact names.
             budgetSeconds: ${forecatsRenderPodBudgetSeconds}
-            # The deadline the pod gets is that budget and nothing else: a second
-            # number here would be a second answer to how long a nightly may run,
-            # and the answer the pod gets has to be the one the stages priced.
+            # The render pod's bound, set to that floor. templates/_helpers.tpl
+            # refuses a render whose bound is under the floor and names both, so a
+            # split is caught at render time and not as a pod killed mid-rendition
+            # at 03:20. Nothing nix emits reaches that refusal: this -f is the last
+            # one the render merges, so the key comes from a values file only when a
+            # hand-written -f is passed after it.
             activeDeadlineSeconds: ${forecatsRenderPodBudgetSeconds}
         render:
           # The nightly's own command, as a store path the store volume mounts
