@@ -49,7 +49,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, date, datetime
-from os import close, replace
+from os import close, fchmod, replace
 from pathlib import Path
 from shutil import move
 from tempfile import mkstemp
@@ -690,10 +690,18 @@ def _write_staged(destination: Path, write: Callable[[Path], None]) -> None:
     published name reaches what it is staged under: a process killed outright runs no
     rollback, and the `panel-<date>*` erasure glob of `RUNBOOK.md` is what takes a
     leftover scratch of the day's picture down together with the picture.
+
+    The published mode is set here rather than inherited: `mkstemp` creates at `0600`
+    and `replace` carries that mode onto the published name, so the mode is put back to
+    `0644` deliberately — the directory's own mode is the access control, and a served
+    file inside it stays group-readable for a reader that reaches the volume as its
+    group, exactly as it was before any staging scheme existed.
     """
     handle, name = mkstemp(dir=destination.parent, prefix=f"{destination.name}.", suffix=".tmp")
-    # The descriptor is the exclusive creation and nothing more: what writes the
-    # bytes opens them by name, which is the path the callers below hand to Pillow.
+    # The descriptor is the exclusive creation and the mode, and nothing more: what
+    # writes the bytes opens them by name, which is the path the callers below hand
+    # to Pillow.
+    fchmod(handle, 0o644)
     close(handle)
     scratch = Path(name)
     try:

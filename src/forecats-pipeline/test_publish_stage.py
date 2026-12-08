@@ -434,6 +434,10 @@ def test_every_served_record_is_staged_under_its_own_name(tmp_path, monkeypatch)
     `panel-<date>*` erasure glob of `RUNBOOK.md`, the takedown that runs when no
     rollback did, and the entropy is what keeps one write's scratch from being
     another write's target.
+
+    The mode the rename carries is part of what is published: the scratch is created
+    `0600`, and a published file that kept that mode is readable by the nightly's own
+    uid alone while the panel moved beside it is readable by the group.
     """
     staged: list[tuple[Path, Path]] = []
     real_replace = publish_stage.replace
@@ -458,6 +462,7 @@ def test_every_served_record_is_staged_under_its_own_name(tmp_path, monkeypatch)
         assert source.name.startswith(f"{target.name}.")
         assert source.name.endswith(".tmp")
         assert source.name != f"{target.name}.tmp"
+        assert target.stat().st_mode & 0o777 == 0o644
 
 
 def test_a_symlink_planted_at_the_old_scratch_name_is_never_written_through(tmp_path):
