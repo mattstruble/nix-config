@@ -154,21 +154,27 @@ and the only RBAC subject in the `forecats` namespace is the claimer's
 ServiceAccount — so an operator has no cluster credential to use and every cluster
 command below is `sudo k3s kubectl`.
 
-1. Delete the day's published files. The panels directory belongs to uid 982 at
-   mode 0770, so the operator's own account is neither owner nor group and cannot
-   reach a file through it. A shell that cannot open a directory cannot expand a
-   glob in it, and the unexpanded pattern goes on as literal text — so the pattern
-   is quoted and expanded by root's shell, and `-v` names what was deleted.
+1. Delete every byte the day left on the volume. The panels directory belongs to
+   uid 982 at mode 0770, so the operator's own account is neither owner nor group
+   and cannot reach a file through it. A shell that cannot open a directory cannot
+   expand a glob in it, and the unexpanded pattern goes on as literal text — so the
+   patterns are quoted and expanded by root's shell, and `-v` names what was
+   deleted.
 
    ```sh
-   sudo sh -c 'rm -v /var/lib/forecats/panels/panel-<date>*'
+   sudo sh -c 'rm -v /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'
    ```
 
-   Check: `sudo sh -c 'ls /var/lib/forecats/panels/panel-<date>*'` answers `No such
-   file or directory`, and that answer comes from a shell which could have listed
-   the directory. The glob is the panel, its banner, its thumbnail, its device file
-   and its two records; `gallery.json` is rewritten by the next publish and lists
-   only the days whose panel is still on the volume.
+   Check: `sudo sh -c 'ls /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'`
+   answers `No such file or directory` for both patterns and names no file, and
+   that answer comes from a shell which could have listed the directory. The first
+   glob is the panel, its banner, its thumbnail, its device file and its two
+   records, and the `.tmp` a save killed mid-write leaves of the thumbnail or the
+   device file; the second is the bytes a rendition the publish step refused keeps
+   under its scratch name, which are that day's picture under a name no artefact
+   holds. A glob that matched nothing costs one `cannot remove` line from `rm` and
+   is not a failed step — the `ls` above is the check. `gallery.json` is rewritten
+   by the next publish and lists only the days whose panel is still on the volume.
 
 2. Re-run the day through the nightly, so the card is claimed the same way. The
    day a run draws is one variable, `FORECATS_FOR_DAY` on the claimer container;
@@ -246,15 +252,37 @@ domain reserved for documentation, because the real address is personal data and
 this repository is public; the owner sets it in config that is not pushed here.
 
 **On notice, the owner takes that day's panel off the wall before anything else:
-delete `panel-<date>.png`, `panel-<date>-banner.png`, `panel-<date>-thumb.png`,
-`panel-<date>-eink.png` and `panel-<date>.provenance.json` from the panels volume,
-then answer the person who reported it and say that it is down.** The banner is the
-same scene drawn again for a wider surface, the thumbnail is the panel smaller and
-the device file is the panel dithered for the e-ink hardware, so they come down
-with it; `gallery.json` is rewritten by the next nightly and names only the days
-whose full panel is still on the volume. Deleting the device file stops the next
-refresh and not the one already on the glass: e-ink holds a picture with no power,
-so the owner takes the display off the wall or pushes a blank over it.
+delete every byte that day left on the panels volume, then answer the person who
+reported it and say that it is down.** The banner is the same scene drawn again for
+a wider surface, the thumbnail is the panel smaller and the device file is the
+panel dithered for the e-ink hardware, so they come down with it.
+
+```sh
+sudo sh -c 'rm -v /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'
+```
+
+Check: `sudo sh -c 'ls /var/lib/forecats/panels/panel-<date>* /var/lib/forecats/panels/render-<date>-*'`
+answers `No such file or directory` for both patterns and names no file; the delete
+runs in root's shell for the reason the redraw step gives, and a day published
+whole leaves the second glob matching nothing.
+
+Two globs because the day leaves its picture under two families of name:
+`panel-<date>*` is the published set — `panel-<date>.png`, `-banner`, `-thumb`,
+`-eink`, the provenance sidecar, the prompt artefact — together with the
+`panel-<date>-eink.png.tmp` or `panel-<date>-thumb.png.tmp` a save killed by the pod
+deadline leaves of the very picture being taken down, since a killed process runs no
+rollback; `render-<date>-*` is the bytes a rendition the publish step refused keeps
+under its scratch name, including the case the refusal only finds by decoding — a
+whole picture at the wrong shape. Neither name is served — the viewer answers the
+published names anchored at both ends, so a `.tmp` suffix and a `render-` prefix are
+refused — but both are the reported day's bytes on a volume the household keeps, so
+erasure wins and the takedown retains nothing: no "keep the scratch copy until the
+reply is sent", because the record a report needs is the reply, not the file.
+
+`gallery.json` is rewritten by the next nightly and names only the days whose full
+panel is still on the volume. Deleting the device file stops the next refresh and
+not the one already on the glass: e-ink holds a picture with no power, so the owner
+takes the display off the wall or pushes a blank over it.
 
 What prompt action cannot mean is deleting the file and expecting the picture to
 stay gone. The seed is the date and the caption is built from the household file,
