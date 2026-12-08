@@ -143,10 +143,26 @@ nothing publishes one any more, and nothing will redraw it.
 A banner that refused for a cause a second attempt could change — the render timed out,
 no card was pinned, a weight or reference photo was absent, the model fell back to the
 CPU, the diffusion CLI exited non-zero — fails the attempt, so the claimer's next
-attempt redraws the whole day; a banner that refused for a cause a redraw cannot change
-(a CLI the host does not hold) is accepted and published, the day is never redrawn, and
-the state is visible only where it is published — `freshness.json` names which of the
-day's renditions are drawings and the page says so beside the flat one.
+attempt redraws the whole day. The one cause a redraw cannot change is the child that
+never started: the CLI is not a path this host holds, or is one it holds and is not
+executable. Which rendition it is met on decides what an operator does, because the
+panel is drawn first and the panel is the day:
+
+- **Both renditions** — every CLI that cannot be run, since both renditions spawn the
+  same binary. The day is refused and nothing is published, so the date stays unwritten
+  and a later run draws it. The fix is on the host: a runnable CLI on `PATH`, or
+  `--sd-cli-binary` naming a store path the host holds. Step 1 has nothing to delete,
+  and its `ls` answers `No such file or directory` for both patterns.
+- **The banner alone** — the panel drew, so the flat band is published beside it and the
+  day closes: `panel-<date>.png` is on the volume and no later run redraws it. Step 1 is
+  the only way back. `freshness.json` names which of the day's renditions are drawings
+  and the page says so beside the flat one.
+
+Nothing the nightly runs reaches the second branch on its own: a CLI that cannot be run
+is met on the panel, which is the first spawn. A day published with a flat band had a
+CLI that ran for the panel and could not be run for the banner, so the host changed
+under the run — the path the CLI was named by removed, or made non-executable, between
+the two spawns.
 
 Both steps run on mjolnir, the host the cluster and the volumes are on, and both
 as root. k3s writes its admin kubeconfig to `/etc/rancher/k3s/k3s.yaml`, root-only,
