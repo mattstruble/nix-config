@@ -30,9 +30,9 @@ __all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
 
 # How many of the day's occasions a prompt is written to hold. The research loop
 # caps itself on this number (`pipeline.run_nightly`), because one research call
-# is one 300 s model call and the render pod's deadline
-# (k8s/apps/forecats/values.yaml) prices the gather against it; an occasion past
-# the cap is researched for a prompt that cannot name it.
+# is one `MODEL_CALL_TIMEOUT_SECONDS` call and `render_budget.py` sums the gather
+# from this cap into the render pod's budget; an occasion past the cap is
+# researched for a prompt that cannot name it.
 BRIEF_OCCASIONS = 2
 
 

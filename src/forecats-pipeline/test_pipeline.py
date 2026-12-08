@@ -661,15 +661,15 @@ def test_two_feeds_sharing_a_label_are_published_as_two_payloads(tmp_path, monke
 
 
 def test_a_day_of_four_occasions_researches_the_two_a_prompt_can_name(tmp_path: Path):
-    """The gather's cost is capped, because one research call is 300 s of the pod.
+    """The gather's cost is capped, because one research call is a model call.
 
-    `nightly.render.activeDeadlineSeconds` prices the gather at one scene brief
-    plus two research calls — the count `BRIEF_OCCASIONS` slices. A loop that
-    asked about every event the feeds add spends 300 s more on each one and ends
-    with the pod killed mid-rendition, identically on the retry, because the
-    occasion count is decided by the calendar. What the cap drops is the
-    description only: every occasion still reaches the record, and the panel is
-    still about the first of them.
+    `render_budget.py` prices the gather at one scene brief plus two research
+    calls — the count `BRIEF_OCCASIONS` slices — and publishes that budget as the
+    render pod's deadline. A loop that asked about every event the feeds add
+    spends another call on each one and ends with the pod killed mid-rendition,
+    identically on the retry, because the occasion count is decided by the
+    calendar. What the cap drops is the description only: every occasion still
+    reaches the record, and the panel is still about the first of them.
     """
     summaries = ("Milo's birthday", "Mochi's birthday", "Diwali", "Vet check")
     researcher = RecordingResearcher()

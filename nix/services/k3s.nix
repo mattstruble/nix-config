@@ -771,6 +771,17 @@ in
       # is not.
       forecatsPublishedArtefacts = builtins.fromJSON (builtins.readFile
         ../../src/forecats-pipeline/forecats_pipeline/published-artefacts.json);
+      # The render pod's deadline, read out of the file the pipeline adds its own
+      # stage constants up into. The pod runs the whole nightly — gather, both
+      # renditions, the publish — and every term of that sum is a Python constant
+      # (the sampler schedule, the rendition list, the occasion cap, the model-call
+      # timeout), so a figure written beside the chart value moves with nothing
+      # going red and the pod is killed partway into a rendition instead of that
+      # rendition refusing with its cause. What this evaluation cannot see is that
+      # the file is current: the suite asserts it (`test_render_budget.py`), and a
+      # render that clears the number never claims the budget is generous.
+      forecatsRenderPodBudgetSeconds = toString (builtins.fromJSON (builtins.readFile
+        ../../src/forecats-pipeline/forecats_pipeline/render-budget.json)).render_pod_budget_seconds;
       forecatsValuesText = ''
         # The namespace the apply pass creates and applies into. A template that
         # names a namespace inside a string it emits reads this: the render runs
@@ -795,6 +806,17 @@ in
         # on the node, and the schedule is evaluated by kube-controller-manager).
         nightly:
           timeZone: "${forecatsScheduleTimeZone}"
+          render:
+            # The pipeline's own budget for one nightly, and the floor the render
+            # pod's deadline may not go under. nix feeds it beside the deadline so
+            # that a values file which lowers the deadline under it fails the render
+            # naming both numbers (templates/_helpers.tpl): the mid-rendition kill
+            # is then caught at render time instead of at 03:20.
+            budgetSeconds: ${forecatsRenderPodBudgetSeconds}
+            # The deadline the pod gets is that budget and nothing else: a second
+            # number here would be a second answer to how long a nightly may run,
+            # and the answer the pod gets has to be the one the stages priced.
+            activeDeadlineSeconds: ${forecatsRenderPodBudgetSeconds}
         render:
           # The nightly's own command, as a store path the store volume mounts
           # read-only. The font the overlay stage opens is fixed inside this

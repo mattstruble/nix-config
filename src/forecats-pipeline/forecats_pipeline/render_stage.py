@@ -108,7 +108,8 @@ CFG_SCALE = 3.5
 # cache is competing with a serving model, which has been observed to cost
 # minutes rather than seconds.
 #
-# The budget is one render call's and a nightly spends it once per rendition. The
+# The budget is one render call's and a nightly spends it once per rendition — the
+# term `render_budget.py` takes from here when it sums the render pod's deadline. The
 # widest rendition drawn, 1536x512, measured 232 s end to end on a TITAN on
 # 2026-12-05 — fewer pixels than the 1024x1024 the 35 s was measured at — so what
 # the allowance buys is the weight load, not the sampling.

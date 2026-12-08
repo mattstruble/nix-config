@@ -42,6 +42,7 @@ from forecats_pipeline.publish_stage import (
     panel_name,
     publish_panel,
 )
+from forecats_pipeline.render_budget import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
     PANEL,
@@ -180,7 +181,7 @@ def run_nightly(
         # appearance enters the pipeline, and it is optional: no researcher
         # means an honest plain panel, not an invented one.
         #
-        # Only the occasions a prompt can name are worth a 300 s call each, so
+        # Only the occasions a prompt can name are worth a model call each, so
         # the ask is capped at `BRIEF_OCCASIONS`. Occasions past the cap keep
         # their titles and still reach the published record, which names the
         # first of them; they are the ones that go undescribed.
@@ -576,15 +577,12 @@ def _researcher(output_dir: Path) -> OccasionResearcher | None:
         api_key=key,
         model=os.environ.get(RESEARCH_MODEL_ENV, "gemma-4-26b-a4b"),
         cache_path=output_dir / "research-cache.json",
-        # The 03:00 model is asleep: a wake is a card claim plus a cold MTP
-        # load, ~150 s measured. The stage default of 60 s expired mid-wake,
-        # and the brief that followed timed out against a model still
-        # loading — two silent fallbacks a night. The budget is not written
-        # here: nightly.render.activeDeadlineSeconds in the chart sums the calls
-        # a gather may make — one brief plus `BRIEF_OCCASIONS` research calls —
-        # ahead of the renditions, and they fit one attempt with the renders to
-        # spare.
-        timeout=300.0,
+        # The wake budget is named on the constant, and what it costs the night is
+        # added there too: `render_budget.py` sums the calls a gather may make —
+        # one brief plus `BRIEF_OCCASIONS` research calls at this timeout — into
+        # the render pod's deadline, publishes the sum for nix to render, and the
+        # chart refuses a deadline under it.
+        timeout=MODEL_CALL_TIMEOUT_SECONDS,
     )
 
 
@@ -608,7 +606,7 @@ def _generator(output_dir: Path) -> ActivityGenerator | None:
         cache_path=output_dir / "activity-cache.json",
         # Same wake path, same reasoning: the brief may be the call that
         # pays the cold start when the research cache answered without one.
-        timeout=300.0,
+        timeout=MODEL_CALL_TIMEOUT_SECONDS,
     )
 
 

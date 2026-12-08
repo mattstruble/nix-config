@@ -3,7 +3,8 @@
 # `namespace`, `pod.*`, `prometheus.ruleReleaseLabel`, everything under `render:`
 # except the flags below, `gpu.pool`, `fleet.namespace`, everything under `claim:`
 # (the window the router's wake deadline is summed from, and the identity a claim
-# runs as), `nightly.timeZone`, everything
+# runs as), `nightly.timeZone`, `nightly.render.budgetSeconds` and
+# `nightly.render.activeDeadlineSeconds`, everything
 # under `persistence:` — including each volume's owner and mode, which is what the
 # uid under `pod:` is tested against — `secret.*` and `report.address` are
 # deliberately absent: nix
@@ -16,7 +17,8 @@
 # card pool the shim may place onto, the namespace the fleet it takes cards from
 # lives in, the service account that fleet's namespace is bound to for exactly that,
 # the zone the host's clock runs on, and the claim window the router's wake deadline
-# is summed from are the same facts read by other software.
+# is summed from are the same facts read by other software, and the render pod's
+# deadline is a sum the pipeline adds from the constants its own stages run on.
 # `just k8s-render` and the CI preview pass the same file; a bare `helm template`
 # fails the `required` guards rather than rendering defaults.
 #
@@ -155,24 +157,18 @@ nightly:
     # a model has taken back.
     backoffLimit: 0
     # This pod runs the whole chain — gather, the panel, the banner, the publish —
-    # and this is the bound over all of it, not over the drawing alone. The two
-    # drawings price themselves: RENDER_TIMEOUT_SECONDS in render_stage.py is
-    # 1120 s a rendition. In front of them the gather makes three model calls at
-    # most — one scene brief, and one per occasion researched, the research loop
-    # capped at BRIEF_OCCASIONS in activity_stage.py, which is the count of
-    # occasions the brief and the caption name — each budgeted 300 s because the
-    # 03:00 model is asleep and a wake is a card claim plus a cold MTP load
-    # (~150 s measured). With the rest of the gather's HTTP the stages before the
-    # first rendition worst-case ~945 s whatever the calendar holds. Two renditions
-    # and that gather are 3185 s; the 115 above them is the publish step's dither
-    # of the device file and the pod's own start, which this bound counts: it runs
-    # from the pod's startTime, not from the pipeline's. Raising BRIEF_OCCASIONS
-    # moves this sum by 300 s an occasion.
+    # and this is the bound over all of it, not over the drawing alone. It is not
+    # this chart's to write: nix supplies it with the budget the pipeline adds from
+    # its own stage constants (`render_budget.py`, published in `render-budget.json`
+    # beside the artefact names nix already reads), because the sum moves with the
+    # sampler schedule, the list of renditions and the number of occasions a prompt
+    # is written to name, and a figure restated beside it goes stale in silence.
     #
     # Below the sum the pod is killed partway into a rendition instead of that
     # rendition returning a PipelineRefusal that names its cause: the card is
-    # taken, the model evicted, ~20 min of GPU work discarded, and the claimer's
-    # log says nothing about why. Nor may the slack above the sum be spent: the
+    # taken, the model evicted, a night's drawing discarded, and the claimer's
+    # log says nothing about why — and the retry, under the same configuration, is
+    # killed in the same place. Nor may the slack above the sum be spent: the
     # gather's timeouts are socket-operation timeouts that reset on every
     # successful recv, and a child wedged in uninterruptible GPU I/O does not
     # honour `subprocess.run`'s kill, so a stage can overrun any sum written
@@ -180,7 +176,13 @@ nightly:
     # there. Nor may this grow freely: templates/_helpers.tpl prices one
     # attempt with it and `run.deadlineSeconds` has to hold two attempts and
     # the gap.
-    activeDeadlineSeconds: 3300
+    #
+    # `nightly.render.budgetSeconds` is this number as it left the pipeline, and
+    # templates/_helpers.tpl refuses a render whose deadline is under it and names
+    # both — which is where a hand-written deadline below the budget is caught.
+    # `activeDeadlineSeconds` itself is absent from this file: nix renders it from
+    # the same source as that floor, so there is no literal here for a moved
+    # constant to leave behind.
     ttlSecondsAfterFinished: 86400
     # The prefix Kubernetes puts the Job's own suffix behind. It is a value and
     # not a literal because the failure alert selects Jobs on it: a render that

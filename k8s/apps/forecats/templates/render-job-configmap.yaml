@@ -53,7 +53,7 @@ data:
     spec:
       backoffLimit: {{ .Values.nightly.render.backoffLimit }}
       ttlSecondsAfterFinished: {{ .Values.nightly.render.ttlSecondsAfterFinished }}
-      activeDeadlineSeconds: {{ .Values.nightly.render.activeDeadlineSeconds }}
+      activeDeadlineSeconds: {{ include "forecats.renderDeadlineSeconds" . }}
       template:
         metadata:
           labels:

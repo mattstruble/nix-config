@@ -60,6 +60,34 @@ shapes rather than trusting it to have been written correctly.
 {{- end -}}
 
 {{- /*
+The render pod's deadline, or a refusal naming both numbers.
+
+The deadline is not this chart's to size. The pod runs the whole nightly — gather,
+both renditions, the publish — and the bound over all of it is the sum of what those
+stages spend, which only the pipeline can add: `render_budget.py` sums it from the
+constants the stages run on and publishes it in
+`src/forecats-pipeline/forecats_pipeline/render-budget.json`, the file nix reads
+into `nightly.render.budgetSeconds` beside the deadline it renders from that same
+source. A figure restated in a values file is a figure the sampler schedule, the
+rendition list or the occasion cap moves without anyone editing it.
+
+Below the budget the pod is killed partway into a rendition instead of that
+rendition returning a `PipelineRefusal` that names its cause: the card is taken,
+the model evicted, the GPU work discarded, and the claimer's log says nothing about
+why — and the retry, under the same configuration, is killed in the same place.
+That is what this refusal moves to render time. What a green render does not claim
+is that the budget is generous; only that the deadline is not under it.
+*/ -}}
+{{- define "forecats.renderDeadlineSeconds" -}}
+{{- $budget := int (required "nightly.render.budgetSeconds: set by services.k3s.appChartValues.forecats in nix/services/k3s.nix, which reads src/forecats-pipeline/forecats_pipeline/render-budget.json — the budget the pipeline computes for one nightly from its own stage constants" .Values.nightly.render.budgetSeconds) -}}
+{{- $deadline := int (required "nightly.render.activeDeadlineSeconds: the render pod's own deadline, and a term of one attempt because the run waits for the Job it created; nix renders it from the same render-budget.json that carries nightly.render.budgetSeconds" .Values.nightly.render.activeDeadlineSeconds) -}}
+{{- if lt $deadline $budget -}}
+{{- fail (printf "nightly.render.activeDeadlineSeconds is %d and the pipeline's budget for one nightly is %d. The pod runs the gather, both renditions and the publish inside the deadline; under the budget it is killed partway into a rendition instead of that rendition refusing with its cause, and the claimer's retry is killed in the same place. The budget is summed in src/forecats-pipeline/forecats_pipeline/render_budget.py and published in render-budget.json beside the published artefact names: raise the deadline to it, or move the constant that lowered it and let the file follow." $deadline $budget) -}}
+{{- end -}}
+{{- $deadline -}}
+{{- end -}}
+
+{{- /*
 The nightly's budgets, added in one place.
 
 Four numbers decide whether a night draws: the interval between two schedule
@@ -73,6 +101,8 @@ reads it from here rather than re-adding it:
     The window is a term because the claimer holds the placement flock for it
     after its command exits, confirming a gpu-job pod carrying the card appeared;
     the render's deadline is a term because the run waits for the Job it created.
+    The deadline itself is the pipeline's published budget, refused below it by
+    `forecats.renderDeadlineSeconds` above and not re-added here.
   - the run deadline must hold two attempts and the gap between them, or the run
     is a nightly with no retry, and the retry inside the run is the whole reason
     the schedule is one line a day.
@@ -88,7 +118,7 @@ reads it from here rather than re-adding it:
 {{- define "forecats.nightlyAttemptSeconds" -}}
 {{- $cardWait := int (required "nightly.claimer.cardWaitSeconds: the card budget one attempt gets" .Values.nightly.claimer.cardWaitSeconds) -}}
 {{- $window := int (required "claim.podClaimWindowSeconds: nix renders this from headEnd.podClaimWindowSeconds in the ai chart, because the router's wake deadline is summed from the same number" .Values.claim.podClaimWindowSeconds) -}}
-{{- $render := int (required "nightly.render.activeDeadlineSeconds: the render pod's own deadline, and a term of one attempt because the run waits for the Job it created" .Values.nightly.render.activeDeadlineSeconds) -}}
+{{- $render := int (include "forecats.renderDeadlineSeconds" .) -}}
 {{- add $cardWait (add $window $render) -}}
 {{- end -}}
 
