@@ -237,7 +237,12 @@ def publish_panel(
     `rendered` is keyed by rendition name and holds what the render stage drew —
     a placeholder is a `Rendered` too, carrying the reason it stands in for a
     drawing, and the day publishes with it rather than without the rendition that
-    refused. The panel is never one of those placeholders: see `_panel_of`. A
+    refused. That key is the order the renditions are iterated and recorded under,
+    never the name one is published under: a rendition takes its name from its own
+    `Rendered.rendition`, which is what every record below names it by and what the
+    viewer joins a record to the gallery on.
+
+    The panel is never one of those placeholders: see `_panel_of`. A
     rendition whose own bytes cannot be read is published as neither a drawing nor a
     placeholder, and is named as dropped in the freshness artefact: see
     `_publishable_renditions`.
@@ -332,7 +337,7 @@ def publish_panel(
     # beside it is invisible to the gallery and is overwritten by the next run.
     for name, source in publishable.items():
         if name != PANEL.name:
-            move(source.image_path, output_dir / rendition_file(context.for_day, name))
+            move(source.image_path, output_dir / rendition_file(context.for_day, source.rendition))
     move(panel.image_path, panel_path)
     # The gallery is the one file written after the panel, because it describes the
     # directory rather than the day: it lists the days whose full panel is on the

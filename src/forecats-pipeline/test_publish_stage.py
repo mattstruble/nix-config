@@ -687,6 +687,35 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
         assert (tmp_path / name).is_file(), name
 
 
+def test_a_rendition_takes_its_name_from_itself_and_not_from_its_key(tmp_path: Path):
+    """The key is the call's index; the rendition names the file the day is served by.
+
+    A caller may key `rendered` by whatever it iterated. What a page joins on is the
+    file name: the viewer collects `renditions[*].file` from the prompt artefact and
+    the freshness record and matches each against the gallery's variant names, so
+    bytes moved under one name and records naming another is a placeholder annotation
+    that silently stops appearing beside the picture it describes.
+
+    The key here is itself a published variant, because that is the call where both
+    derivations name a file a page could fetch and nothing refuses: the banner's bytes
+    would become the tile, and the banner a record naming a file the volume lacks.
+    """
+    drawings = drawn(tmp_path)
+    keyed_by_order = {PANEL.name: drawings[PANEL.name], "thumb": drawings[BANNER.name]}
+
+    publish(tmp_path, renditions=keyed_by_order)
+
+    assert image_size(tmp_path / banner_name(DAY)) == BANNER_PX
+    assert image_size(tmp_path / thumb_name(DAY)) == PANEL_PX
+    named = {
+        rendition["file"]
+        for record in (prompt(tmp_path), freshness(tmp_path), provenance(tmp_path))
+        for rendition in record["renditions"].values()
+    }
+    assert named == {panel_name(DAY), banner_name(DAY)}
+    assert sorted(freshness(tmp_path)["renditions"]) == [PANEL.name, "thumb"]
+
+
 def test_the_published_artefacts_file_names_every_variant_a_dated_slug():
     """The artefacts file is the source the publish writes from, so it is read alone.
 
