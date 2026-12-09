@@ -19,12 +19,12 @@ the name the day is fetched by, so the surface a browser reads is the clean
 render and the dither is only ever what the hardware is fed.
 
 The provenance sidecar is what makes a wrong picture explainable afterwards —
-which template, which seed, which weights, which reference photos, and the raw
-payload each source actually answered with, beside the address a viewer writes
-to when they believe the picture should not exist. It is the private half, and
-the prompt artefact beside the panel is its public counterpart: the words that
-were the prompt, and the few facts the picture is a picture of, with no path and
-no address in it. Nothing here serves the sidecar.
+which template, which seed, which weights, which reference photos, who invented
+the scene, and the raw payload each source actually answered with, beside the
+address a viewer writes to when they believe the picture should not exist. It is
+the private half, and the prompt artefact beside the panel is its public
+counterpart: the words that were the prompt, and the few facts the picture is a
+picture of, with no path and no address in it. Nothing here serves the sidecar.
 
 The freshness artefact is what makes a *stopped* pipeline visible: a panel that
 has not been redrawn for nine days looks exactly like one that was, and the only
@@ -67,6 +67,7 @@ from forecats_pipeline.contracts import (
     Published,
     Rendered,
     Scene,
+    SceneOrigin,
     Staleness,
 )
 from forecats_pipeline.overlay_stage import panel_occasion
@@ -371,6 +372,7 @@ def publish_panel(
     payloads: dict[str, object],
     *,
     scene: Scene,
+    scene_origin: SceneOrigin,
     output_dir: Path,
     report_address: str,
     published_at: datetime | None = None,
@@ -433,6 +435,10 @@ def publish_panel(
             "timezone": context.timezone,
             "template_hash": caption.template_hash,
             "style": caption.style,
+# Who invented the scene, and why the table answered instead of a model: the
+# run prints the same fact, and the pod that prints it is deleted once the
+# claimer has read the Job's verdict.
+"scene": asdict(scene_origin),
             "report_address": report_address.strip(),
             "weather": asdict(context.weather) if context.weather else None,
             "occasions": [asdict(occasion) for occasion in context.occasions],

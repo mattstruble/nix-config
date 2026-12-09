@@ -33,6 +33,7 @@ from forecats_pipeline.contracts import (
     PipelineRefusal,
     Published,
     Rendered,
+    SceneOrigin,
     day_seed,
 )
 from forecats_pipeline.day_context_stage import (
@@ -216,15 +217,19 @@ def run_nightly(
         else None
     )
     if scene is None:
-        # A fallback panel is honest about itself: the published line names it,
-        # so two days of "the table answered" in a log reads as the model call
-        # being down, which is what two identical panels look like from the
-        # couch.
+        # A fallback panel is honest about itself: the printed line names it, and
+        # so does the sidecar. The line is the less durable of the two — the pod
+        # that prints it is deleted once the Job reports its verdict — so two
+        # identical panels still read as "the table answered, because X" from the
+        # panels volume alone.
         why = "no model is configured" if generator is None else (
             "the model call failed or timed out"
         )
         print(f"scene: table fallback ({why})")
         scene = table_scene(context, household)
+        scene_origin = SceneOrigin(source="table-fallback", why=why)
+    else:
+        scene_origin = SceneOrigin(source="model")
     # The seed is the date: re-running a date would reproduce the same picture,
     # and a provenance file that names a seed names the day it belongs to. The
     # day's art style comes from the same number, so a re-render reproduces the
@@ -304,6 +309,8 @@ def run_nightly(
         # prompt artefact names the activity: the words a viewer reads beside the
         # picture are the words this run actually sent, not a paraphrase of them.
         scene=scene,
+        # And who invented it, which is the sidecar's half of the same line.
+        scene_origin=scene_origin,
         output_dir=output_dir,
         report_address=report_address,
         published_at=published_at,

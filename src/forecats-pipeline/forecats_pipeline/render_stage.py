@@ -112,21 +112,28 @@ REPORT_ADDRESS_ENV = "FORECATS_REPORT_ADDRESS"
 # a 6-step run, so moving to 20 steps made every render die at 600 s with a
 # message that blamed ssh. Anything that has to agree with the schedule is now
 # derived from it.
+# The render Job's activeDeadlineSeconds is derived from this constant by
+# `render_budget.py` (nix renders the sum into the chart), so a change here moves
+# the pod deadline with it and the Job controller never kills a render this
+# budget says can still finish.
 RENDER_STEPS = 20
 CFG_SCALE = 3.5
 
 # Measured on a TITAN RTX at 1024x1024: about 35 s a step once the weights are
 # resident. The allowance is for loading 18 GB of weights on a host whose page
 # cache is competing with a serving model, which has been observed to cost
-# minutes rather than seconds.
+# minutes rather than seconds — and since the claim's wake runs beside the render,
+# the load streams the same NVMe the wake's own model load streams; the
+# contested-nightly run killed a render at 420 s of allowance. 1200 s is the
+# observed concurrent load with room to spare, inside the run's deadline.
 #
 # The budget is one render call's and a nightly spends it once per rendition — the
-# term `render_budget.py` takes from here when it sums the render pod's deadline. The
-# widest rendition drawn, 1536x512, measured 232 s end to end on a TITAN on
+# term `render_budget.py` takes from here when it sums the render pod's deadline.
+# The widest rendition drawn, 1536x512, measured 232 s end to end on a TITAN on
 # 2026-12-05 — fewer pixels than the 1024x1024 the 35 s was measured at — so what
 # the allowance buys is the weight load, not the sampling.
 SECONDS_PER_STEP = 35.0
-WEIGHT_LOAD_ALLOWANCE_SECONDS = 420.0
+WEIGHT_LOAD_ALLOWANCE_SECONDS = 1200.0
 
 RENDER_TIMEOUT_SECONDS = RENDER_STEPS * SECONDS_PER_STEP + WEIGHT_LOAD_ALLOWANCE_SECONDS
 

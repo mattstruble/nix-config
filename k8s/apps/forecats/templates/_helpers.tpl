@@ -245,6 +245,31 @@ not hold is answered as UTC with no error, which is why neither side may guess.
 {{- end -}}
 
 {{- /*
+Where the shim reads a model's pod spec from when the Deployment does not exist.
+The flag and the mount are one path in two templates — templates/nightly-cronjob.yaml
+mounts the fleet's spec ConfigMap here and templates/nightly-run-configmap.yaml
+hands the same string to `swapk8s start --spec-dir` — and the shim's own default is
+this same path, so a wake that looked somewhere else answers "no deployment and no
+spec" for a model whose spec is mounted two directories away.
+*/ -}}
+{{- define "forecats.specsDir" -}}
+/etc/swapk8s/specs
+{{- end -}}
+
+{{- /*
+The gateway model the render asks, in one definition. Two templates name it and they
+must name the same thing: templates/render-job-configmap.yaml writes it into the
+render pod's environment, where the pipeline looks it up by variable, and
+templates/nightly-run-configmap.yaml passes it to `swapk8s start --model` under the
+job's name. Two `required`s reading the same key would already agree, but a helper
+is the one place the name exists, so a wake cannot warm a model no render asks and
+leave the one it does ask cold.
+*/ -}}
+{{- define "forecats.researchModel" -}}
+{{- required "nightly.researchModel: the gateway model the render's scene brief and occasion research are asked of, and the model the claim wakes under its own job name" .Values.nightly.researchModel -}}
+{{- end -}}
+
+{{- /*
 The address a viewer reports a suspected violation of the MiniMax H3 grant to.
 It is required by the render and by the pipeline's publish stage, and it is the
 one value in this chart that an obligation, rather than a preference, put there.

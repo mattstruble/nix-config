@@ -204,6 +204,7 @@ in
       headEndValuesText = ''
         headEnd:
           bundle: ${builtins.unsafeDiscardStringContext cfg.aiChart.headEndBundle}
+          specsConfigMap: ${swapk8sSpecsName}
           cardClaimer:
             namespace: ${forecatsNamespace}
             serviceAccount: ${forecatsClaimerServiceAccount}
@@ -564,6 +565,14 @@ in
       # name, and its namespace is `forecatsNamespace` above rather than a second
       # copy of it here.
       forecatsClaimerServiceAccount = "forecats-nightly";
+      # The ConfigMap the ai chart renders the on-demand models' pod specs into.
+      # One name because three mechanisms match on it: the head-end mounts it, the
+      # nightly claimer mounts a copy of the same object, and the forecats apply
+      # pass below selects it out of the ai render to place it in the claimer's
+      # namespace - a ConfigMap volume reads only ConfigMaps of its own namespace,
+      # and a wake that finds no Deployment has nowhere else to read the spec it
+      # creates one from.
+      swapk8sSpecsName = "swapk8s-specs";
       # One list for both files, so a claim can never ask for a mode its pre-bound
       # PV does not offer. The items carry their own indentation: an interpolated
       # value lands after the surrounding string's indentation has been stripped.
@@ -754,6 +763,41 @@ in
             window in the forecats chart would be a deadline term no render can see.'';
         in
         lib.throwIfNot (builtins.length lines == 1) reason (builtins.fromJSON (builtins.head (builtins.match pattern (builtins.head lines))));
+      # The research model the nightly's claim wakes, checked against the ai
+      # chart's on-demand set. The wake reads the model's spec from the specs
+      # ConfigMap the ai chart renders, so a name outside that set is a wake that
+      # fails every night and a panel drawn without the line - checked here
+      # rather than trusted to two comment blocks that say so.
+      forecatsResearchModel =
+        let
+          aiValues = k8sDir + "/apps/ai/values";
+          # One entry per file under models:; the entry's key is the model name
+          # the chart merges on, and lifecycle: on-demand is what lets the
+          # claimer wake it.
+          onDemand = lib.filter (name:
+            builtins.match ".*lifecycle: on-demand.*" (builtins.unsafeDiscardStringContext
+              (builtins.readFile (aiValues + "/${name}.yaml"))) != null) [
+            "flash-next-strata-iq4xs-2gpu"
+            "flash-next-strata-iq4xs"
+            "gemma-4-26b-a4b-think"
+            "gemma-4-26b-a4b"
+            "qwen3-6-35b-iq4xs"
+            "swift-qwen3-8-27b"
+          ];
+          # One whole line, counted the way the pod-claim window is: a line list
+          # matching the pattern, exactly one required.
+          statedLines = builtins.filter (l: builtins.match "  researchModel: [A-Za-z0-9._/-]+" l != null)
+            (lib.splitString "\n" (builtins.unsafeDiscardStringContext
+              (builtins.readFile (k8sDir + "/apps/forecats/values.yaml"))));
+          stated = if statedLines == [ ] then null
+            else builtins.head (builtins.match "  researchModel: ([A-Za-z0-9._/-]+)" (builtins.head statedLines));
+        in
+        lib.throwIfNot (builtins.length statedLines == 1)
+          "forecats: ${builtins.toString (builtins.length statedLines)} lines in k8s/apps/forecats/values.yaml matched '  researchModel: <name>', and exactly one is required: the claim's wake is checked against the ai chart's on-demand set through this line, and a second copy would be a value no render can see move."
+          (lib.throwIfNot (builtins.elem stated onDemand)
+            "forecats: nightly.researchModel is ${stated}, which no model in k8s/apps/ai/values/ declares lifecycle: on-demand. The wake reads that model's spec from the specs ConfigMap the ai chart renders, so a name the set does not carry is a wake that fails every night and a panel drawn without the line. Name an on-demand model, or declare this one on-demand.")
+          stated;
+
       # The zone the nightly's CronJob is scheduled in. `time.timeZone` is nullable
       # and null means "UTC, set imperatively"; a nightly scheduled in a zone nobody
       # named is exactly what the explicit `spec.timeZone` exists to prevent, so the
@@ -816,6 +860,10 @@ in
             # one the render merges, so the key comes from a values file only when a
             # hand-written -f is passed after it.
             activeDeadlineSeconds: ${forecatsRenderPodBudgetSeconds}
+          # The model the nightly's claim wakes, asserted by forecatsResearchModel
+          # against the ai chart's on-demand set at evaluation: a name the set
+          # does not carry fails the deploy, not the wake at 03:00.
+          researchModel: ${forecatsResearchModel}
         render:
           # The nightly's own command, as a store path the store volume mounts
           # read-only. The font the overlay stage opens is fixed inside this
@@ -892,6 +940,11 @@ in
         # of the two answers "free" for a card the other already holds.
         fleet:
           namespace: ${modelNamespace}
+          # The ConfigMap of the fleet's pod specs, applied into this namespace by
+          # the forecats pass below (a ConfigMap volume cannot reach across a
+          # namespace boundary) so the claim's own wake can create the model it is
+          # warming from the spec the ai chart rendered.
+          specsConfigMap: ${swapk8sSpecsName}
         persistence:
           volumes:
         ${lib.concatMapStrings (name: let
@@ -1868,10 +1921,29 @@ in
               $ENVSUBST -no-unset -no-empty < ${forecatsSecretManifest} > "$T/forecats-secret.yaml"
               [ -s "$T/forecats-secret.yaml" ] || { echo "error: envsubst produced empty forecats-secret.yaml" >&2; exit 1; }
               # The forecats pass carries the claims its own PVs are pre-bound to,
-              # the Secret the render pod reads, and the chart's render. All three
-              # or none: the pass prunes by selector, so a document missing one of
-              # them deletes whatever the cluster already holds of the other two.
+              # the Secret the render pod reads, the chart's render, and the fleet's
+              # spec ConfigMap. All four or none: the pass prunes by selector, so a
+              # document missing one of them deletes whatever the cluster already
+              # holds of the other three.
               label_all forecats "true" ${forecatsClaimManifest} ${appChartRenders.forecats}/rendered.yaml "$T/forecats-secret.yaml" > "$T/forecats.json"
+              # The spec ConfigMap travels by reference rather than by copy. The
+              # claimer's pod wakes the model its own render is about to ask, and a
+              # wake that finds no Deployment reads the pod spec out of --spec-dir -
+              # a directory a ConfigMap volume can only fill from its own namespace,
+              # which is why the object is selected out of the ai render instead of
+              # a second template rendering the same specs. The selection reads the
+              # same binding the ai chart renders the object under, so the name cannot
+              # disagree with itself; what can disagree is whether the head-end was
+              # rendered at all, and an empty selection is a claimer pod mounting a
+              # ConfigMap no pass ever created. So the pass is skipped whole, naming
+              # the render that owes the object, rather than applied with a pod that
+              # sits in CreateContainerConfigError.
+              label_all forecats ".kind == \"ConfigMap\" and .metadata.name == \"${swapk8sSpecsName}\"" ${appChartRenders.ai}/rendered.yaml > "$T/forecats-specs.yaml"
+              if [ -s "$T/forecats-specs.yaml" ]; then
+                cat "$T/forecats-specs.yaml" >> "$T/forecats.json"
+              else
+                forecats_skip "the ai render carries no ${swapk8sSpecsName} ConfigMap, which is where the claimer's wake reads the pod specs it creates a model from"
+              fi
             fi
             cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" > "$T/cluster.yaml"
             cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" > "$T/monitoring-static.json"

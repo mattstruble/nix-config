@@ -1,4 +1,13 @@
 {{- if and .Values.headEnd.enable (not (empty .Values.headEnd.bundle)) }}
+{{- /*
+The ConfigMap's name is a value rather than a line of this file because two other
+mechanisms read it: nix selects this object out of the ai render to apply it into
+the claimer's namespace (a ConfigMap volume reads only its own namespace, and the
+wake a claim runs needs the specs where the claimer pod is), and the forecats chart
+mounts it under that same name. A name written here and read there is a mount that
+resolves on one chart and not on the other.
+*/ -}}
+{{- $specs := required "headEnd.specsConfigMap: the name of the ConfigMap this renders, and the name every pod that reads the specs mounts. nix supplies it and selects this object by it, because the claimer's namespace gets a copy of this document rather than a copy of this template." .Values.headEnd.specsConfigMap }}
 {{- $any := false }}
 {{- range $name, $m := .Values.models }}
   {{- if and $m.enable (eq ($m.lifecycle | default "static") "on-demand") }}{{ $any = true }}{{ end }}
@@ -7,7 +16,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: swapk8s-specs
+  name: {{ $specs }}
   labels:
     app.kubernetes.io/part-of: ai
     app.kubernetes.io/component: model-swapper

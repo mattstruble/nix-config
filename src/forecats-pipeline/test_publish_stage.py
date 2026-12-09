@@ -30,6 +30,7 @@ from forecats_pipeline.contracts import (
     Published,
     Rendered,
     Scene,
+    SceneOrigin,
     Staleness,
     WeatherToday,
 )
@@ -69,6 +70,10 @@ SCENE = Scene(
     foreground="two cats and a feather wand",
     background="a sunlit living room",
 )
+
+# Who the publish step is told invented that scene. It is asked and never guesses,
+# so a fallback cannot be filed in the sidecar as a model's work.
+ORIGIN = SceneOrigin(source="model")
 
 WEIGHT = "/var/lib/llama-models/h3image/minimax_h3_image_pruned-Q3_K_M.gguf"
 REFERENCE_PHOTO = "/var/lib/forecats/refs/owner.png"
@@ -220,6 +225,7 @@ def publish(
         renditions if renditions is not None else drawn(tmp_path),
         payloads,
         scene=SCENE,
+        scene_origin=ORIGIN,
         output_dir=tmp_path,
         **over,
     )
@@ -1365,6 +1371,7 @@ def test_a_day_with_no_sky_publishes_no_weather_words(tmp_path: Path):
         drawn(tmp_path),
         {},
         scene=SCENE,
+        scene_origin=ORIGIN,
         output_dir=tmp_path,
         report_address=REPORT_INBOX,
     )
