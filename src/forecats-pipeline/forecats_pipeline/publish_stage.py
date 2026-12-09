@@ -49,10 +49,12 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
+from enum import StrEnum
 from os import close, fchmod, replace
 from pathlib import Path
 from shutil import move
 from tempfile import mkstemp
+from typing import assert_never
 
 from PIL import Image
 
@@ -235,12 +237,16 @@ THUMB_VARIANT = _PUBLISHED.tile_variant
 # this is the same answer read out of it, not a second one to keep in step.
 DEVICE_VARIANTS: tuple[str, ...] = _PUBLISHED.device_variants
 
-# A cause `_bytes_refusal` grows that is not in this set drops the rendition and
-# publishes the day without it; `_publishable_renditions` states which causes refuse
-# the day, and that is the sentence a new cause has to be read against.
-_DECODE = "decode"
-_SHAPE = "shape"
-_CAUSES_THAT_REFUSE_THE_DAY = frozenset({_DECODE, _SHAPE})
+class _ByteCause(StrEnum):
+    """Why a rendition's bytes cannot be published: one member per answer `_bytes_refusal` gives.
+
+    What a member costs the day is decided in `_refuses_the_day`, which names every
+    member and has no default. A member added here and not answered there is a run
+    that stops on the omission, never a rendition dropped from the day quietly.
+    """
+
+    DECODE = "decode"
+    SHAPE = "shape"
 
 
 def _stamp(template: str, day: date) -> str:
@@ -377,10 +383,10 @@ def publish_panel(
     viewer joins a record to the gallery on.
 
     The panel is never one of those placeholders: see `_panel_of`. A rendition whose
-    own bytes cannot be published is answered by `_publishable_renditions`: a cause
-    that is in the bytes refuses the day, and this call then returns the refusal
-    having written nothing at all, while any other cause drops the rendition and the
-    day publishes without it.
+    own bytes cannot be published is answered by `_publishable_renditions`, which
+    returns the day's refusal for a cause that refuses the day — this call then
+    returns it having written nothing at all — and the dropped rendition, beside the
+    ones to write, for a cause that drops one.
     """
     _named_not_addressed(payloads)
     if not report_address.strip():
@@ -394,13 +400,13 @@ def publish_panel(
             "nothing is published beside the panel until it is set"
         )
     panel = _panel_of(rendered)
-    publishable, dropped, refusal = _publishable_renditions(rendered)
-    if refusal is not None:
-        return refusal
+    renditions = _publishable_renditions(rendered)
+    if isinstance(renditions, PipelineRefusal):
+        return renditions
     # Read out before the first write: `rendition_file` refuses a rendition the
     # artefacts file does not name, and a refusal raised here is one that leaves the
     # sidecar, the tile and the dither unwritten rather than half a day behind.
-    rendition_states = _rendition_states(context.for_day, publishable, dropped)
+    rendition_states = _rendition_states(context.for_day, renditions)
     rendered_at = published_at or datetime.now(UTC)
     if rendered_at.tzinfo is None or rendered_at.utcoffset() is None:
         raise ValueError("published_at must be timezone-aware; it is what staleness is measured from")
@@ -436,7 +442,8 @@ def publish_panel(
             # entry, because an entry names the file it would have been published
             # under and this file is written before any of them exist.
             "renditions": {
-                name: _cli_record(context.for_day, source) for name, source in publishable.items()
+                name: _cli_record(context.for_day, source)
+                for name, source in renditions.to_publish.items()
             },
             # No entry for the device file. This file is written before any of the
             # day's pictures exist, and the dither carries no fact of its own to
@@ -449,7 +456,7 @@ def publish_panel(
     )
     _write_json(
         output_dir / prompt_name(context.for_day),
-        _prompt_record(context, caption, publishable, scene),
+        _prompt_record(context, caption, renditions, scene),
     )
     _write_thumb(panel, context.for_day, output_dir)
     _write_device_file(panel, context.for_day, output_dir)
@@ -472,7 +479,7 @@ def publish_panel(
     # viewer has to guess which PNG is the panel. The panel goes last for the reason
     # stated beside the sidecar write above: a banner that arrived with no panel
     # beside it is invisible to the gallery and is overwritten by the next run.
-    for name, source in publishable.items():
+    for name, source in renditions.to_publish.items():
         if name != PANEL.name:
             move(source.image_path, output_dir / rendition_file(context.for_day, source.rendition))
     move(panel.image_path, panel_path)
@@ -521,64 +528,84 @@ def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:
     return panel
 
 
-def _publishable_renditions(
-    rendered: Mapping[str, Rendered],
-) -> tuple[dict[str, Rendered], dict[str, Rendered], PipelineRefusal | None]:
-    """The renditions whose bytes are the picture they would be published as, the refused ones, and the day's own refusal.
+@dataclass(frozen=True)
+class _PublishableRenditions:
+    """The renditions a day is written from, and the ones its bytes were refused for.
 
-    A refusal is answered two ways, by its cause. A cause that is in the bytes — they
-    do not decode, or they decode to a shape the render was not asked for — is a fact
-    about the build the render ran under, and nothing here can tell it from the
-    attempt that met it: an sd-cli bumped to a build that rounds to a latent grid
+    What `_publishable_renditions` answers a day it did not refuse with: a day it did
+    refuse comes back as the refusal, so no caller reads a half of a call that
+    answered by refusing the day.
+    """
+
+    to_publish: Mapping[str, Rendered]
+    dropped: Mapping[str, Rendered]
+
+
+def _refuses_the_day(cause: _ByteCause) -> bool:
+    """Whether a rendition refused for `cause` takes the day with it, or is dropped alone.
+
+    `DECODE` and `SHAPE` both refuse the day and no member drops one, which is the
+    whole answer today and the whole policy: both causes are in the bytes, so both are
+    facts about the build the render ran under and nothing here can tell one from the
+    attempt that met it — an sd-cli bumped to a build that rounds to a latent grid
     writes the same wrong shape every night. Dropping the rendition on such a cause
-    publishes every one of those nights the same way — banner missing, panel
-    published, exit 0, the date never revisited — so the cause refuses the day: it is
-    the third element of what this returns, which the caller hands back so the run
-    exits non-zero into the render failure the alert already reads. The redraw either
-    draws the day or says this line a second time, and the second time is what a
-    build that writes this shape leaves behind.
+    publishes every one of those nights the same way — banner missing, panel published,
+    exit 0, the date never revisited. Refusing the day sends the run non-zero into the
+    render failure the alert already reads, and the redraw either draws the day or says
+    this line a second time.
 
-    Any other cause drops the rendition and the day publishes without it:
-    `gallery.json` is rebuilt from the files on the volume, so the day lists the
-    variants it holds and no page is handed a tile it cannot decode. The cost is paid
-    knowingly — a panel with no banner is a day no later run finishes
+    A member that dropped one would be named here instead, and the day would publish
+    without the rendition: `gallery.json` is rebuilt from the files on the volume, so
+    the day lists the variants it holds and no page is handed a tile it cannot decode.
+    The cost is paid knowingly — a panel with no banner is a day no later run finishes
     (`existing_panel`) — and it is paid against a drawing that did arrive and would
     otherwise be thrown away with the rendition that did not.
 
-    The dropped half is returned as well as printed, because the print is not a
-    record: a nightly's whole log is its stdout and the pod holding it is collected a
-    day later. The sidecar and the prompt artefact name only the renditions that were
-    written and the gallery lists only files that exist, so `freshness.json` — the
-    always-current file the staleness machinery already reads — is where a refused
-    rendition stays visible, and where "the banner was refused" is not the same
-    published state as "this household never had a banner".
-
-    The panel is refused whole instead of dropped, as `_panel_of` refuses a
-    placeholder one.
+    The `match` names every member of `_ByteCause` and has no default: a member added
+    to the enum reaches `assert_never` rather than the drop branch of
+    `_publishable_renditions`.
     """
-    publishable: dict[str, Rendered] = {}
+    match cause:
+        case _ByteCause.DECODE | _ByteCause.SHAPE:
+            return True
+    assert_never(cause)
+
+
+def _publishable_renditions(
+    rendered: Mapping[str, Rendered],
+) -> _PublishableRenditions | PipelineRefusal:
+    """The renditions whose bytes are the picture they would be published as, or the day's refusal.
+
+    What a refusal costs is decided by its cause at `_refuses_the_day`; the panel is
+    refused whole whatever its cause, as `_panel_of` refuses a placeholder one, because
+    it is the name the day is published under and the bytes the tile and the device
+    file are cut from — a day published without its panel is no day at all.
+
+    A dropped rendition is returned as well as printed, because the print is not a
+    record: a nightly's whole log is its stdout and the pod holding it is collected a
+    day later. The sidecar names only the renditions that were written and the gallery
+    lists only files that exist, so the two records that say a rendition was refused —
+    `freshness.json` for the newest panel and the day's own prompt artefact for every
+    older one — are where "the banner was refused" stops being the same published
+    state as "this household never had a banner".
+    """
+    to_publish: dict[str, Rendered] = {}
     dropped: dict[str, Rendered] = {}
     for name, source in rendered.items():
         refusal = _bytes_refusal(source)
         if refusal is None:
-            publishable[name] = source
+            to_publish[name] = source
             continue
         cause, reason = refusal
-        if name == PANEL.name:
-            raise ValueError(reason)
-        if cause in _CAUSES_THAT_REFUSE_THE_DAY:
-            return (
-                publishable,
-                dropped,
-                PipelineRefusal(
-                    stage="publish",
-                    reason=(
-                        f"{reason}; the day is refused rather than published without its "
-                        f"{source.rendition}, because a {source.rendition} the publish "
-                        "dropped is one no later run draws and nothing alerts on, and the "
-                        "redraw that follows either draws the day or repeats this line — "
-                        "which is what a build that writes this shape has to leave behind"
-                    ),
+        if name == PANEL.name or _refuses_the_day(cause):
+            return PipelineRefusal(
+                stage="publish",
+                reason=(
+                    f"{reason}; the day is refused rather than published without its "
+                    f"{source.rendition}, because a {source.rendition} the publish "
+                    "dropped is one no later run draws and nothing alerts on, and the "
+                    "redraw that follows either draws the day or repeats this line — "
+                    "which is what a build that writes this shape has to leave behind"
                 ),
             )
         # The print is for whoever is watching the pod re-run the day; the entry in
@@ -586,13 +613,12 @@ def _publishable_renditions(
         # every published record: it quotes the scratch path.
         dropped[name] = source
         print(f"publish: {name} is not published ({reason})")
-    return publishable, dropped, None
+    return _PublishableRenditions(to_publish=to_publish, dropped=dropped)
 
 
 def _rendition_states(
     day: date,
-    publishable: Mapping[str, Rendered],
-    dropped: Mapping[str, Rendered],
+    renditions: _PublishableRenditions,
 ) -> dict[str, dict[str, object]]:
     """What `freshness.json` says about every rendition this run was asked to publish.
 
@@ -605,7 +631,7 @@ def _rendition_states(
     bytes at, and this file is served beside the picture.
     """
     states: dict[str, dict[str, object]] = {}
-    for was_dropped, group in ((False, publishable), (True, dropped)):
+    for was_dropped, group in ((False, renditions.to_publish), (True, renditions.dropped)):
         for name, source in group.items():
             states[name] = {
                 "file": rendition_file(day, source.rendition),
@@ -615,7 +641,7 @@ def _rendition_states(
     return states
 
 
-def _bytes_refusal(source: Rendered) -> tuple[str, str] | None:
+def _bytes_refusal(source: Rendered) -> tuple[_ByteCause, str] | None:
     """Why these bytes cannot be published, as which cause it is and the sentence naming the file, or `None`.
 
     The pixels are read and not only the header: `Image.open` parses the IHDR and
@@ -637,7 +663,7 @@ def _bytes_refusal(source: Rendered) -> tuple[str, str] | None:
             shape = picture.size
     except (OSError, Image.DecompressionBombError) as problem:
         return (
-            _DECODE,
+            _ByteCause.DECODE,
             (
                 f"{source.image_path} is not a picture the {source.rendition} rendition "
                 f"can be published as: {problem}"
@@ -645,7 +671,7 @@ def _bytes_refusal(source: Rendered) -> tuple[str, str] | None:
         )
     if shape != (source.width_px, source.height_px):
         return (
-            _SHAPE,
+            _ByteCause.SHAPE,
             (
                 f"{source.image_path} decodes to {shape[0]}x{shape[1]} and not the "
                 f"{source.width_px}x{source.height_px} the {source.rendition} render was "
@@ -737,7 +763,7 @@ def _named_not_addressed(payloads: dict[str, object]) -> None:
 def _prompt_record(
     context: DayContext,
     caption: Caption,
-    rendered: Mapping[str, Rendered],
+    renditions: _PublishableRenditions,
     scene: Scene,
 ) -> dict[str, object]:
     """The public half of what made this panel.
@@ -750,15 +776,21 @@ def _prompt_record(
     exist.
 
     The top-level prompt is the panel's, because it is the picture the page hangs;
-    `renditions` names every rendition the day holds and the clause each was drawn
-    from, which is the part a viewer reads when the banner and the panel disagree.
-    A placeholder is said as a fact and not as a reason: a refusal quotes the paths
-    the render could not open, and nothing published quotes a path.
+    `renditions` names every rendition the day holds or was refused its bytes for, and
+    the clause each was drawn from, which is the part a viewer reads when the banner and
+    the panel disagree. A placeholder is said as a fact and not as a reason: a refusal
+    quotes the paths the render could not open, and nothing published quotes a path.
+
+    `dropped` is the fact `freshness.json` already carries, and it is carried here
+    because that file is one record for the newest panel alone: a day's own artefact
+    is the only place an older day keeps "this rendition's bytes were refused", and
+    without it the page for that day says "no banner published" — what a household
+    that never had a banner says — beside a homepage saying the render was refused.
     """
     return {
         "for_day": context.for_day.isoformat(),
         "prompt": caption.text,
-        "seed": _panel_of(rendered).seed,
+        "seed": _panel_of(renditions.to_publish).seed,
         "style": caption.style,
         "activity": scene.activity,
         "weather_words": context.weather.forecast_words if context.weather else None,
@@ -770,8 +802,13 @@ def _prompt_record(
                 "width_px": source.width_px,
                 "height_px": source.height_px,
                 "placeholder": source.placeholder_reason is not None,
+                "dropped": was_dropped,
             }
-            for name, source in rendered.items()
+            for was_dropped, group in (
+                (False, renditions.to_publish),
+                (True, renditions.dropped),
+            )
+            for name, source in group.items()
         },
     }
 

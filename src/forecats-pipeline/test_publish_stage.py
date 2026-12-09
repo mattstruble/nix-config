@@ -121,12 +121,13 @@ def rendered(
     tmp_path: Path,
     rendition: str,
     *,
+    day: date = DAY,
     width_px: int,
     height_px: int,
     prompt: str,
 ) -> Rendered:
     """One rendition's bytes, under the scratch name the render left them at."""
-    source = tmp_path / f"render-{DAY.isoformat()}-{rendition}.png"
+    source = tmp_path / f"render-{day.isoformat()}-{rendition}.png"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(gradient_png(width_px, height_px))
     return Rendered(
@@ -145,22 +146,36 @@ def rendered(
 def drawn(
     tmp_path: Path,
     *,
+    day: date = DAY,
     panel_px: tuple[int, int] = PANEL_PX,
     banner_px: tuple[int, int] = BANNER_PX,
 ) -> dict[str, Rendered]:
     """Both of the day's drawings, as the render stage hands them over."""
     return {
         PANEL.name: rendered(
-            tmp_path, PANEL.name, width_px=panel_px[0], height_px=panel_px[1], prompt=PANEL_PROMPT
+            tmp_path,
+            PANEL.name,
+            day=day,
+            width_px=panel_px[0],
+            height_px=panel_px[1],
+            prompt=PANEL_PROMPT,
         ),
         BANNER.name: rendered(
             tmp_path,
             BANNER.name,
+            day=day,
             width_px=banner_px[0],
             height_px=banner_px[1],
             prompt=BANNER_PROMPT,
         ),
     }
+
+
+def wrong_shape_banner(tmp_path: Path, day: date = DAY) -> dict:
+    """The night's two drawings, the banner's bytes at a shape the render was not asked for."""
+    renditions = drawn(tmp_path, day=day)
+    renditions[BANNER.name].image_path.write_bytes(gradient_png(BANNER_PX[1], BANNER_PX[0]))
+    return renditions
 
 
 def refused_banner(directory: Path) -> dict:
@@ -543,14 +558,17 @@ def test_a_panel_whose_bytes_are_not_a_picture_publishes_nothing(tmp_path: Path)
     The publish is the only place that can see it: the gallery is built from the
     files on the volume, and a panel that decodes to nothing is listed exactly like a
     panel that decodes. Checked before anything is written, so the day that failed is
-    a day the next run draws again.
+    a day the next run draws again. Refused as data and not raised: the nightly's
+    refusal path takes this run's bytes back, and an exception walks past it.
     """
     renditions = drawn(tmp_path)
     renditions[PANEL.name].image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
 
-    with pytest.raises(ValueError, match="not a picture"):
-        publish(tmp_path, renditions=renditions)
+    refusal = publish(tmp_path, renditions=renditions)
 
+    assert isinstance(refusal, PipelineRefusal)
+    assert refusal.stage == "publish"
+    assert "not a picture" in refusal.reason
     assert list(tmp_path.glob("panel-*")) == []
     assert list(tmp_path.glob("*.json")) == []
 
@@ -604,14 +622,17 @@ def test_a_panel_of_a_shape_it_was_not_asked_for_is_no_day(tmp_path: Path):
 
     A banner's wrong shape costs a rendition; the panel's is published under the date
     and a second run for that date finds the file and skips, so the wrong shape is
-    that day for good.
+    that day for good. It is refused as the same data the banner's refusal is, so the
+    nightly reads it as a host condition and not as a bug in this program.
     """
     renditions = drawn(tmp_path)
     renditions[PANEL.name].image_path.write_bytes(gradient_png(PANEL_PX[0] * 2, PANEL_PX[1]))
 
-    with pytest.raises(ValueError, match=f"not the {PANEL_PX[0]}x{PANEL_PX[1]}"):
-        publish(tmp_path, renditions=renditions)
+    refusal = publish(tmp_path, renditions=renditions)
 
+    assert isinstance(refusal, PipelineRefusal)
+    assert refusal.stage == "publish"
+    assert f"not the {PANEL_PX[0]}x{PANEL_PX[1]}" in refusal.reason
     assert list(tmp_path.glob("panel-*")) == []
     assert list(tmp_path.glob("*.json")) == []
 
@@ -714,29 +735,21 @@ def test_the_freshness_record_tells_a_half_day_from_a_whole_one(tmp_path: Path):
     assert "CUDA" not in (half / FRESHNESS_NAME).read_text(encoding="utf-8")
 
 
-def test_a_refusal_whose_cause_is_not_the_bytes_still_publishes_the_day_without_it(
-    tmp_path, monkeypatch, capsys
-):
-    """The other half of the split `_publishable_renditions` states: a cause outside the bytes drops.
+def test_a_dropped_rendition_is_named_by_both_of_the_day_s_records(tmp_path, monkeypatch, capsys):
+    """The other half of the split `_refuses_the_day` states: a cause that drops leaves the day.
 
-    Nothing the publish can see today is outside them, so the half is held open by a
-    stubbed cause. What it asserts is that a drop stayed a drop: the panel publishes,
-    the rendition is named in the always-current file as the one the volume does not
-    hold, and the day is not refused for it.
+    Nothing the publish can see today drops one, so the half is held open by a stubbed
+    policy. What it asserts is that a drop stayed a drop — the panel publishes, the
+    rendition is not on the volume — and that the fact reached both records: the
+    always-current file the homepage reads, and the day's own artefact the day page
+    reads. One answer for a day that has both is the point.
 
     It is recorded as a state and not as a reason: a refusal quotes the scratch path
-    the render left the bad bytes at, and this file is served beside the picture.
+    the render left the bad bytes at, and both files are served beside the picture.
     """
-    scratch = tmp_path / f"render-{DAY.isoformat()}-{BANNER.name}.png"
+    monkeypatch.setattr(publish_stage, "_refuses_the_day", lambda cause: False)
 
-    def not_the_bytes(source):
-        if source.rendition == BANNER.name:
-            return "colour profile", f"{source.image_path} carries a profile nothing reads"
-        return None
-
-    monkeypatch.setattr(publish_stage, "_bytes_refusal", not_the_bytes)
-
-    publish(tmp_path, published_at=MORNING)
+    publish(tmp_path, renditions=wrong_shape_banner(tmp_path), published_at=MORNING)
 
     assert image_size(tmp_path / panel_name(DAY)) == PANEL_PX
     assert not (tmp_path / banner_name(DAY)).exists()
@@ -745,8 +758,69 @@ def test_a_refusal_whose_cause_is_not_the_bytes_still_publishes_the_day_without_
         "placeholder": False,
         "dropped": True,
     }
-    assert scratch.name not in (tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8")
-    assert "carries a profile nothing reads" in capsys.readouterr().out
+    assert prompt(tmp_path)["renditions"][BANNER.name]["dropped"] is True
+    assert prompt(tmp_path)["renditions"][PANEL.name]["dropped"] is False
+    published = (tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8") + prompt_text(tmp_path)
+    assert f"render-{DAY.isoformat()}-{BANNER.name}.png" not in published
+    assert "decodes to" in capsys.readouterr().out
+
+
+def test_an_older_day_keeps_the_rendition_its_own_bytes_were_refused_for(tmp_path, monkeypatch):
+    """`freshness.json` is one file for the newest panel, so it cannot hold an older day's fact.
+
+    A dropped rendition read out of that file alone is a fact about tonight, and every
+    dropped day before it goes back to saying "no banner published" — what a household
+    that never had a banner says. The day's own artefact is where the day keeps it, and
+    this is the join the day page makes when the volume has moved on.
+    """
+    monkeypatch.setattr(publish_stage, "_refuses_the_day", lambda cause: False)
+    later = DAY + timedelta(days=1)
+
+    publish(tmp_path, renditions=wrong_shape_banner(tmp_path), published_at=MORNING)
+    publish(
+        tmp_path,
+        day=later,
+        renditions=drawn(tmp_path, day=later),
+        published_at=MORNING + timedelta(days=1),
+    )
+
+    assert freshness(tmp_path)["for_day"] == later.isoformat()
+    assert prompt(tmp_path, DAY)["renditions"][BANNER.name]["dropped"] is True
+    assert prompt(tmp_path, later)["renditions"][BANNER.name]["dropped"] is False
+
+
+def test_no_cause_the_byte_guard_answers_with_drops_a_rendition():
+    """Every cause `_bytes_refusal` answers with refuses the day, so none drops one today.
+
+    Read out of `_ByteCause` rather than listed here: a member added to the enum is
+    asked its policy by this test, and one added without an answer in
+    `_refuses_the_day` fails here instead of publishing a day missing a rendition.
+    """
+    assert all(publish_stage._refuses_the_day(cause) for cause in publish_stage._ByteCause)
+
+
+def test_a_cause_the_split_does_not_name_drops_nothing_and_publishes_nothing(tmp_path, monkeypatch):
+    """A cause added to the guard without a policy is a bug in this program, not a drop.
+
+    The default the publish used to hold was the silent one this module exists to
+    refuse, so the split has no default: an unnamed cause stops the run where it is
+    met, with nothing written, rather than publishing the day without its banner.
+    """
+
+    def a_cause_nothing_answers_for(source):
+        if source.rendition == BANNER.name:
+            return "colour profile", f"{source.image_path} carries a profile nothing reads"
+        return None
+
+    monkeypatch.setattr(publish_stage, "_bytes_refusal", a_cause_nothing_answers_for)
+
+    # `typing.assert_never` raises `AssertionError`, and `main` reports it as the
+    # unhandled bug in this program that an unlisted cause is.
+    with pytest.raises(AssertionError, match="colour profile"):
+        publish(tmp_path, published_at=MORNING)
+
+    assert list(tmp_path.glob("panel-*")) == []
+    assert list(tmp_path.glob("*.json")) == []
 
 
 def test_a_panel_already_on_disk_is_found_by_its_date(tmp_path: Path):
@@ -1227,6 +1301,7 @@ def test_the_prompt_artefact_is_the_public_half_of_the_sidecar(tmp_path: Path):
                 "width_px": PANEL_PX[0],
                 "height_px": PANEL_PX[1],
                 "placeholder": False,
+                "dropped": False,
             },
             "banner": {
                 "file": "panel-2026-03-08-banner.png",
@@ -1234,6 +1309,7 @@ def test_the_prompt_artefact_is_the_public_half_of_the_sidecar(tmp_path: Path):
                 "width_px": BANNER_PX[0],
                 "height_px": BANNER_PX[1],
                 "placeholder": False,
+                "dropped": False,
             },
         },
     }

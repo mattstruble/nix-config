@@ -199,6 +199,32 @@ class SelectiveRenderer:
         )
 
 
+class WrongShapePanelRenderer:
+    """A `Renderer` whose panel bytes are another shape than the `Rendered` claims.
+
+    `Rendered.width_px` echoes what the CLI was handed and never what it wrote, so a
+    child that exits 0 having drawn something else is met at the publish — the way the
+    entry point builds the renderer is what a test of that refusal has to reach.
+    """
+
+    name = "wrong-shape-panel"
+
+    def __init__(self) -> None:
+        self._draws = FakeRenderer(weights=("/refs/model.gguf",))
+
+    def render(self, caption, *, rendition, seed, reference_photos, destination):
+        drawn = self._draws.render(
+            caption,
+            rendition=rendition,
+            seed=seed,
+            reference_photos=reference_photos,
+            destination=destination,
+        )
+        if rendition.name == PANEL.name:
+            destination.write_bytes(gradient_png(64, 64))
+        return drawn
+
+
 class FourEventCalendar:
     """A `CalendarProvider` for a date busier than a prompt can hold.
 
@@ -297,6 +323,25 @@ from PIL import Image
 argv = sys.argv[1:]
 shape = (int(argv[argv.index("-W") + 1]), int(argv[argv.index("-H") + 1]))
 if shape == (1536, 512):
+    shape = (64, 64)
+buffer = BytesIO()
+Image.linear_gradient("L").resize(shape).convert("RGB").save(buffer, format="PNG")
+pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(buffer.getvalue())
+"""
+
+# The same build met on the panel instead: the day's own bytes, drawn at a shape nobody
+# handed it, exiting 0. The publish is the only stage that sees it, and the refusal it
+# answers with is the day's.
+WRONG_SHAPE_PANEL_CLI = """#!{interpreter}
+import pathlib
+import sys
+from io import BytesIO
+
+from PIL import Image
+
+argv = sys.argv[1:]
+shape = (int(argv[argv.index("-W") + 1]), int(argv[argv.index("-H") + 1]))
+if shape == (800, 480):
     shape = (64, 64)
 buffer = BytesIO()
 Image.linear_gradient("L").resize(shape).convert("RGB").save(buffer, format="PNG")
@@ -663,6 +708,54 @@ def test_a_banner_of_a_shape_the_render_was_not_asked_for_refuses_the_night(tmp_
 
     assert isinstance(run(panels), Published)
     assert image_size(panels / panel_name(DAY)) == (800, 480)
+
+
+def test_a_panel_of_a_shape_it_was_not_asked_for_refuses_the_night_and_its_scratch(tmp_path):
+    """The panel's own bytes refuse the day as data, and the run's bytes leave with the refusal.
+
+    The banner's wrong shape was already a refusal; the panel's raised, walked past the
+    discard below the publish call, and left both renditions under their scratch names on
+    the served volume. Refused, the date is left as unwritten as a day whose child never
+    started, and a later run whose CLI drew the shape it was handed publishes it.
+    """
+    renderer, household = real_cli(tmp_path, WRONG_SHAPE_PANEL_CLI)
+    panels = tmp_path / "panels"
+
+    outcome = run(panels, renderer=renderer, household=household)
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "publish"
+    assert "decodes to 64x64" in outcome.reason
+    assert list(panels.iterdir()) == []
+
+    assert isinstance(run(panels), Published)
+    assert image_size(panels / panel_name(DAY)) == (800, 480)
+
+
+def test_the_entry_point_reports_a_panel_byte_refusal_at_publish(tmp_path, monkeypatch, capsys):
+    """The one line a nightly leaves names the stage that refused, which is not this program.
+
+    A panel whose bytes are another picture than the render was told to draw is a host
+    and build condition the publish models and words for an operator; raised, it reached
+    the catch-all and was reported as an unhandled `ValueError` at `stage=pipeline`, the
+    label reserved for a bug here.
+    """
+    monkeypatch.setattr(pipeline, "FakeRenderer", WrongShapePanelRenderer)
+    monkeypatch.setenv(CALENDAR_FEEDS_ENV, f"home={DAY_ICS.as_uri()}")
+    monkeypatch.setenv(REPORT_ADDRESS_ENV, REPORT_INBOX)
+    for name in POD_REMOVED_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    exit_code = main(
+        nightly_argv(tmp_path / "panels")
+        + ["--household-file", str(household_file(tmp_path)), "--weather", "rain"]
+    )
+
+    printed = capsys.readouterr().out
+    assert exit_code == 1
+    assert "refused at publish:" in printed
+    assert "unhandled" not in printed
+    assert list((tmp_path / "panels").iterdir()) == []
 
 
 def test_the_published_prompt_names_no_path_and_no_address(tmp_path: Path):

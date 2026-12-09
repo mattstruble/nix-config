@@ -174,14 +174,15 @@ Two globs because the day leaves its picture under two families of name.
 its device file, the provenance sidecar, the prompt artefact — together with the staged
 scratch a save killed by the pod deadline leaves of the very picture being taken down:
 the published name, some characters nobody predicted, and `.tmp`, since a killed process
-runs no rollback. `render-<date>-*` is the bytes a rendition the publish step refused
-keeps under its scratch name, including the refusal that only the decode finds — a whole
-picture at the wrong shape — and the panel's own bytes, which are refused before any of
-the run's bytes are taken back. Neither name is served: the viewer answers the published
-names anchored at both ends, so a `.tmp` suffix and a `render-` prefix are refused. Both
-are the day's bytes on a volume the household keeps, so erasure wins and the takedown
-retains nothing — no "keep the scratch copy until the reply is sent", because the record
-a report needs is the reply, not the file.
+runs no rollback. `render-<date>-*` is the bytes a rendition keeps under the scratch
+name the render drew them at: a run killed outright leaves them, and every refusal the
+publish step answers with — the refusal only the decode finds, a whole picture at the
+wrong shape, either of those met on the panel — takes them back on the way out. Neither
+name is served: the viewer answers the published names anchored at both ends, so a
+`.tmp` suffix and a `render-` prefix are refused. Both are the day's bytes on a volume
+the household keeps, so erasure wins and the takedown retains nothing — no "keep the
+scratch copy until the reply is sent", because the record a report needs is the reply,
+not the file.
 
 `gallery.json` is rewritten by the next publish and lists only the days whose panel is
 still on the volume. Deleting the device file stops the next refresh and not the one
@@ -220,10 +221,11 @@ because the panel is drawn first and the panel is the day:
   render was not asked to draw. This is a refused day and not a half-published one:
   nothing is written, the Job fails, and `freshness.json` still names the day before,
   which is what the staleness alert reads, so the date stays unwritten and a later run
-  draws it. Step 1 costs nothing and is what clears the scratch names a refusal met on
-  the panel leaves where they were written; step 2 redraws. The fix is on the host
-  again — the measured build named above, because a build that rounds to another grid
-  draws the same wrong shape every night and every redraw answers the same line.
+  draws it. Step 1 costs nothing — a refusal met on the panel takes both renditions'
+  scratch bytes back with it, so there is nothing there to clear — and step 2 redraws.
+  The fix is on the host again — the measured build named above, because a build that
+  rounds to another grid draws the same wrong shape every night and every redraw answers
+  the same line.
 
 No rendition is ever dropped and the day published without it: a panel with no banner is
 a day no later run finishes, and a missing rendition that is not a failed night is one
