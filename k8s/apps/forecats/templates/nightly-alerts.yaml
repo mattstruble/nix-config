@@ -17,6 +17,7 @@ chart's own objects are really given.
 {{- $ns := include "forecats.namespace" . -}}
 {{- $cronjob := include "forecats.nightlyName" . -}}
 {{- $renderPrefix := include "forecats.renderJobGenerateName" . -}}
+{{- $published := (fromYaml (include "forecats.publishedArtefacts" .)) -}}
 {{- /*
 The Prometheus CR this cluster runs selects rules with spec.ruleSelector:
 matchLabels: release: <the release kube-prometheus-stack is installed as>, so a
@@ -42,11 +43,15 @@ schedule.
 {{- $runDeadline := int (include "forecats.nightlyRunDeadlineSeconds" .) -}}
 {{- $silentFor := add $interval $runDeadline -}}
 {{- /*
-The panel's own record, and the only address it has: the viewer answers
-/freshness.json and the ingress is the way to it. tlsSecret is empty for this
-host today, which is the whole reason the scheme below is http.
+The panel's own record, and the only address it has: the viewer answers the
+freshness artefact under the name the artefacts file gives it, and the ingress is
+the way to it. The name is read from that source rather than written here because
+a rename would otherwise leave this link at a path the viewer's whitelist 404s,
+and a link is the one thing no render, test or alert expression goes red over.
+tlsSecret is empty for this host today, which is the whole reason the scheme
+below is http.
 */ -}}
-{{- $freshnessUrl := printf "http://%s/freshness.json" (required "ingress.host" .Values.ingress.host) -}}
+{{- $freshnessUrl := printf "http://%s/%s" (required "ingress.host" .Values.ingress.host) $published.freshness -}}
 {{- /*
 The two kube-state-metrics series the staleness expression falls back through,
 spelled out here rather than built from $labels at alert time: an annotation
