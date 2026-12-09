@@ -50,9 +50,12 @@ data:
     # that fetched the gallery rather than by a server that had to have known.
     day_path = re.compile(r"\A/[0-9]{4}-[0-9]{2}-[0-9]{2}/?\Z")
     # A name the pipeline never publishes, resolved inside the published directory
-    # by the readiness probe. The pipeline writes panels, its records, the gallery
-    # manifest and — under a dot-prefixed name this server cannot be made to answer
-    # — the staged file it renames from; none of those begins with this one.
+    # by the readiness probe. What the pipeline writes here is panels, its records,
+    # the gallery manifest, and the scratch each of those is staged under — the
+    # published name, some characters nobody predicted and a `.tmp` suffix, renamed
+    # onto the published name once the write is whole. None begins with a dot, and
+    # every served pattern below matches one whole published name between its
+    # anchors, so this server cannot be made to answer this name or a scratch one.
     probe_name = ".readiness-probe"
 
     class Handler(BaseHTTPRequestHandler):
@@ -312,8 +315,17 @@ data:
       return Number.isNaN(hours) ? null : hours;
     }
 
-    function showAge(instant, isToday) {
+    // An instant printed here is about the picture on screen and no other: a caller
+    // holding a record that names some other day passes `disagreement` — the sentence
+    // naming the two days — instead of that record's instant, the same refusal
+    // `renditionsOf` makes of a record for another day.
+    function showAge(instant, isToday, disagreement) {
       const age = document.getElementById('age');
+      if (disagreement) {
+        age.textContent = disagreement;
+        age.className = 'stale';
+        return;
+      }
       if (!instant) {
         age.textContent = 'nothing published here says when this was drawn';
         return;
@@ -558,7 +570,19 @@ data:
         // missing or unreadable.
         renderPanel(entry, renditionsOf(entry.day, freshness, prompt.record));
         renderPrompt(prompt.record, missing);
-        showAge(freshness ? freshness.rendered_at : null, true);
+        // The freshness artefact is about the day its `for_day` names, and `start`
+        // falls back to the newest gallery day when that day is not in the gallery —
+        // a nightly whose index rename died leaves exactly that pair. The artefact is
+        // then not a statement about when this picture was drawn, and its instant
+        // would print "published 0 minutes ago" beside another day's panel; the
+        // disagreement is the report, the same way `renditionsOf` drops the record.
+        const dayNamed = freshness
+          ? (typeof freshness.for_day === 'string' ? freshness.for_day : 'no day')
+          : null;
+        const disagreement = dayNamed === null || dayNamed === entry.day ? null
+          : 'the freshness artefact is about ' + dayNamed + ' and this page shows ' + entry.day
+            + ' — nothing published here says when this was drawn';
+        showAge(freshness ? freshness.rendered_at : null, true, disagreement);
       }
     }
 

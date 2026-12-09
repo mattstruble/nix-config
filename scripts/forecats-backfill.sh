@@ -21,9 +21,14 @@ for day in "$@"; do
   name="backfill-${day}"
   echo "== $day"
   if K get job -n forecats "$name" >/dev/null 2>&1; then
-    status=$(K get job -n forecats "$name" -o jsonpath='{.status.conditions[0].type}' 2>/dev/null || true)
-    if [ "$status" = "Complete" ]; then echo "   already complete; skipping"; continue; fi
-    echo "   rerunning (was $status)"
+    # Every condition, matched whole, as the wait below does it: the first condition
+    # is not reliably a terminal one, so a skip that reads only it never fires and a
+    # re-run deletes a day that already has its panel.
+    conditions=$(K get job -n forecats "$name" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null || true)
+    case " $conditions " in
+      *" Complete "*) echo "   already complete; skipping"; continue ;;
+    esac
+    echo "   rerunning (conditions: ${conditions:-none reported})"
     K delete job -n forecats "$name" >/dev/null
     # Wait for the day's render pod to actually leave the card. A pod that is
     # still terminating holds its VRAM, the scan counts it, and the claim is

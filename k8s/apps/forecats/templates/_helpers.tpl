@@ -270,13 +270,22 @@ source for a name — which is why there is no checker for the agreement and a g
 deal of refusal here.
 
 What is refused is what a name could otherwise be: a path (`../`, a slash), a
-staging name (the publish step writes under a dot-prefixed sibling and renames,
-so serving one would publish a half-written artefact), a variant with no date in
-it (one file the next day overwrote), a fixed name with a date in it (the page
-fetches it before it knows a date), two artefacts answering one path, or a
-private name that walked into the served list. The last of those is the boundary
-the tailnet-only decision rests on: the provenance sidecar carries the reference
-photo paths, the weight paths and the report address, and it is served to nobody.
+dot-prefixed name (nothing the publish step finishes writing is named that way,
+and the readiness probe `server.py` resolves a dot-prefixed name inside the
+published directory on the strength of that), a variant with no date in it (one
+file the next day overwrote), a fixed name with a date in it (the page fetches it
+before it knows a date), two artefacts answering one path, or a private name that
+walked into the served list. The last of those is the boundary the tailnet-only
+decision rests on: the provenance sidecar carries the reference photo paths, the
+weight paths and the report address, and it is served to nobody.
+
+A scratch name is not on that list because no list of names could hold one: the
+publish step stages every artefact under the published name, some characters
+nobody predicted, and a `.tmp` suffix, and renames it onto the published name once
+the write is whole. What keeps that file — and the `render-` scratch a refused
+rendition keeps — unserved is the anchor at both ends of every pattern below,
+which admits one finished published name; this list decides that a name is served
+at all, the anchor decides that a name beside one is not.
 
 The two classification lists are refused unless between them they split the
 published variants exactly. A name in both is a dither drawn as a picture, where
@@ -379,7 +388,7 @@ able to serve it safely, and returned unchanged.
 {{- fail (printf "%s is %q: a published name is letters, digits, dots, dashes and underscores around the one variable {date}. A name carrying a slash is a path, and this server resolves names inside the published directory and nothing else." .what $name) -}}
 {{- end -}}
 {{- if or (hasPrefix "." $name) (contains ".." $name) -}}
-{{- fail (printf "%s is %q: a dot-prefixed name is the publish step's staging namespace, where a half-written artefact waits for a rename. The names the viewer serves are finished artefacts." .what $name) -}}
+{{- fail (printf "%s is %q: a published name never begins with a dot. The publish step stages under a `.tmp` suffix and never a dot prefix, and the readiness probe `server.py` resolves a dot-prefixed name inside the published directory precisely because nothing served begins that way." .what $name) -}}
 {{- end -}}
 {{- if and .dated (not (contains "{date}" $name)) -}}
 {{- fail (printf "%s is %q and carries no {date}: a published artefact named for no day is one file every nightly overwrites, and a gallery in which every date is the same picture." .what $name) -}}
