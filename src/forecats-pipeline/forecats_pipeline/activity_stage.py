@@ -23,7 +23,11 @@ from datetime import date
 from pathlib import Path
 
 from forecats_pipeline.contracts import DayContext, Household, Scene
-from forecats_pipeline.gateway import completion_content, post_completion
+from forecats_pipeline.gateway import (
+    MODEL_CALL_TIMEOUT_SECONDS,
+    completion_content,
+    post_completion,
+)
 
 __all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
 
@@ -134,7 +138,7 @@ class ActivityGenerator:
         *,
         model: str = "gemma-4-26b-a4b",
         api_key: str | None = None,
-        timeout: float = 120.0,
+        timeout: float = MODEL_CALL_TIMEOUT_SECONDS,
         history_path: Path | None = None,
         cache_path: Path | None = None,
         history_length: int = 20,

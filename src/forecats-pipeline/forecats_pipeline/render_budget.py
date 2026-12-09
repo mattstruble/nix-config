@@ -26,12 +26,13 @@ rendition refusing by name, the card is taken and the model evicted for nothing,
 the claimer's log says nothing about why, and the retry, under the same
 configuration, is killed in the same place.
 
-The timeouts this adds up are named here rather than at the call sites so the sum
-reads from the number the calls actually run with; `pipeline._researcher` and
-`pipeline._generator` take `MODEL_CALL_TIMEOUT_SECONDS` from this module, and
-`test_pipeline.py` binds the two call sites to it — a call site that went back to
-a literal of its own leaves this sum green and the pod short of the night. What
-crosses the boundary into nix is the total and nothing else — the terms stay
+The timeouts this adds up are read from the code that runs to them rather than
+restated here, so the sum reads from the number the calls actually run with:
+`MODEL_CALL_TIMEOUT_SECONDS` comes from `gateway.py`, which enforces it, and
+`RENDER_TIMEOUT_SECONDS` from `render_stage.py`; `test_pipeline.py` binds the two
+model call sites to the first — a call site that went back to a literal of its own
+leaves this sum green and the pod short of the night. What crosses the boundary
+into nix is the total and nothing else — the terms stay
 Python's, so no JSON field restates a constant and drifts from it.
 
 Regenerate the file after moving any term:
@@ -44,6 +45,7 @@ import math
 from pathlib import Path
 
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
+from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.render_stage import RENDITIONS, RENDER_TIMEOUT_SECONDS
 
 __all__ = [
@@ -52,7 +54,6 @@ __all__ = [
     "GATHER_SECONDS",
     "HEADROOM_SECONDS",
     "MODEL_CALLS_PER_NIGHTLY",
-    "MODEL_CALL_TIMEOUT_SECONDS",
     "PUBLISH_MARGIN_SECONDS",
     "RENDITION_SECONDS",
     "RENDER_POD_BUDGET_SECONDS",
@@ -60,19 +61,6 @@ __all__ = [
     "budget_text",
     "write_budget_file",
 ]
-
-# What one model call may take on the nightly path, end to end. The 03:00 model is
-# asleep: a wake is a card claim plus a cold MTP load, ~150 s measured. The stage
-# defaults of 60 s and 120 s expired mid-wake and the brief that followed timed out
-# against a model still loading — two silent fallbacks a night. Both stages that ask
-# a model are built with this number, so the gather is priced at the timeout the
-# calls run with and not at one remembered here.
-#
-# `gateway.post_completion` holds the calls to it against the monotonic clock,
-# because `urllib`'s own timeout is rearmed by every successful receive: a gateway
-# that trickled bytes would keep one "300 s" call alive for as long as it liked and
-# this term would stop being a bound.
-MODEL_CALL_TIMEOUT_SECONDS = 300.0
 
 # The gather's other HTTP: the sky, the calendar feeds, the fetches the day-context
 # stage makes. It is what separates the stages before the first rendition from the

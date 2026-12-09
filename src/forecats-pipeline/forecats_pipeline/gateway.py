@@ -45,7 +45,21 @@ import time
 import urllib.request
 from collections.abc import Mapping, Sequence
 
-__all__ = ["ModelCallTimeout", "completion_content", "post_completion"]
+__all__ = [
+    "MODEL_CALL_TIMEOUT_SECONDS",
+    "ModelCallTimeout",
+    "completion_content",
+    "post_completion",
+]
+
+# What one model call may take, end to end, and the bound every stage that asks a
+# model runs with. The 03:00 model is asleep: a wake is a card claim plus a cold MTP
+# load, ~150 s measured, and the 60 s and 120 s these calls used to default to
+# expired mid-wake — two silent fallbacks a night, the brief that followed timed out
+# against a model still loading. `render_budget.py` imports this number to price a
+# nightly's gather, so a stage that ran with a bound of its own left the render pod
+# short of the night that sum was sized for.
+MODEL_CALL_TIMEOUT_SECONDS = 300.0
 
 
 class ModelCallTimeout(TimeoutError):

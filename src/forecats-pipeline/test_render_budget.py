@@ -6,11 +6,11 @@ from pathlib import Path
 
 from forecats_pipeline import render_budget
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
+from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.render_budget import (
     BUDGET_FILE_NAME,
     GATHER_HTTP_SECONDS,
     HEADROOM_SECONDS,
-    MODEL_CALL_TIMEOUT_SECONDS,
     PUBLISH_MARGIN_SECONDS,
 )
 from forecats_pipeline.render_stage import RENDITIONS, RENDER_TIMEOUT_SECONDS

@@ -873,33 +873,27 @@ def test_the_names_the_page_fetches_are_the_names_the_publish_writes(tmp_path: P
         assert (tmp_path / name).is_file(), name
 
 
-def test_a_rendition_takes_its_name_from_itself_and_not_from_its_key(tmp_path: Path):
-    """The key is the call's index; the rendition names the file the day is served by.
+def test_a_key_that_names_another_rendition_publishes_nothing(tmp_path: Path):
+    """One rendition, one name: the key a rendition is called by is the name it carries.
 
-    A caller may key `rendered` by whatever it iterated. What a page joins on is the
-    file name: the viewer collects `renditions[*].file` from the prompt artefact and
-    the freshness record and matches each against the gallery's variant names, so
-    bytes moved under one name and records naming another is a placeholder annotation
-    that silently stops appearing beside the picture it describes.
+    The key and `Rendered.rendition` are the same fact stated twice, and every
+    published record reads the second one. A call where they disagree is a caller that
+    iterated the gallery tile and drew the banner, and what it would leave is bytes
+    under one name beside records naming another — a page joining a picture to no file,
+    and a placeholder annotation appearing beside a picture it is not about.
 
-    The key here is itself a published variant, because that is the call where both
-    derivations name a file a page could fetch and nothing refuses: the banner's bytes
-    would become the tile, and the banner a record naming a file the volume lacks.
+    The key here is itself a published variant, because that is the call that reads as
+    a day: the banner's bytes would become the tile, and the banner a record naming a
+    file the volume does not hold.
     """
     drawings = drawn(tmp_path)
     keyed_by_order = {PANEL.name: drawings[PANEL.name], "thumb": drawings[BANNER.name]}
 
-    publish(tmp_path, renditions=keyed_by_order)
+    with pytest.raises(ValueError, match="key 'thumb' carries 'banner'"):
+        publish(tmp_path, renditions=keyed_by_order)
 
-    assert image_size(tmp_path / banner_name(DAY)) == BANNER_PX
-    assert image_size(tmp_path / thumb_name(DAY)) == PANEL_PX
-    named = {
-        rendition["file"]
-        for record in (prompt(tmp_path), freshness(tmp_path), provenance(tmp_path))
-        for rendition in record["renditions"].values()
-    }
-    assert named == {panel_name(DAY), banner_name(DAY)}
-    assert sorted(freshness(tmp_path)["renditions"]) == [PANEL.name, "thumb"]
+    assert not (tmp_path / panel_name(DAY)).exists()
+    assert not (tmp_path / FRESHNESS_NAME).exists()
 
 
 def test_the_published_artefacts_file_names_every_variant_a_dated_slug():

@@ -27,7 +27,11 @@ from datetime import date
 from pathlib import Path
 
 from forecats_pipeline.contracts import Occasion, printable_text
-from forecats_pipeline.gateway import completion_content, post_completion
+from forecats_pipeline.gateway import (
+    MODEL_CALL_TIMEOUT_SECONDS,
+    completion_content,
+    post_completion,
+)
 
 __all__ = [
     "MAX_DESCRIBED_CHARS",
@@ -77,7 +81,7 @@ class OccasionResearcher:
         *,
         model: str = "gemma-4-26b-a4b",
         api_key: str | None = None,
-        timeout: float = 60.0,
+        timeout: float = MODEL_CALL_TIMEOUT_SECONDS,
         cache_path: Path | None = None,
     ) -> None:
         self._endpoint = endpoint

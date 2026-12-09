@@ -89,7 +89,7 @@ def test_a_gateway_that_is_down_still_renders_the_day(monkeypatch):
 def test_a_gateway_still_answering_is_not_a_night_without_a_panel(trickle_gateway):
     """A call still arriving at its bound is a panel without props, not a kill.
 
-    The timeout is the pipeline's `MODEL_CALL_TIMEOUT_SECONDS` at the scale a
+    The timeout is the gateway's `MODEL_CALL_TIMEOUT_SECONDS` at the scale a
     suite can wait for, and the gateway is a socket that never finishes its body.
     What is under test is this stage's "never raises" promise against a peer that
     keeps sending: the alternative is the render pod's deadline ending the nightly

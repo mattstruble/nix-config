@@ -39,6 +39,7 @@ __all__ = [
     "PANEL",
     "PHOTO_DIRECTORY_ENV",
     "RENDITIONS",
+    "RENDER_TIMEOUT_SECONDS",
     "REPORT_ADDRESS_ENV",
     "WEIGHT_FILE_NAMES",
     "FakeRenderer",

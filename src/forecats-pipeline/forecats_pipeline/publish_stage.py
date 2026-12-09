@@ -377,10 +377,10 @@ def publish_panel(
     `rendered` is keyed by rendition name and holds what the render stage drew —
     a placeholder is a `Rendered` too, carrying the reason it stands in for a
     drawing, and the day publishes with it rather than without the rendition that
-    refused. That key is the order the renditions are iterated and recorded under,
-    never the name one is published under: a rendition takes its name from its own
-    `Rendered.rendition`, which is what every record below names it by and what the
-    viewer joins a record to the gallery on.
+    refused. A key is the `Rendered.rendition` of the value it keys, and a call where
+    the two disagree is refused here: every name below — the file written, the sidecar
+    entry, the freshness record a page joins to the gallery on — is read off the
+    `Rendered`, so the key is the call's order and never a second name for a picture.
 
     The panel is never one of those placeholders: see `_panel_of`. A rendition whose
     own bytes cannot be published is answered by `_publishable_renditions`, which
@@ -388,6 +388,7 @@ def publish_panel(
     returns it having written nothing at all — and the dropped rendition, beside the
     ones to write, for a cause that drops one.
     """
+    _require_rendition_identity(rendered)
     _named_not_addressed(payloads)
     if not report_address.strip():
         # The obligation is on the published picture, so the check sits at the write
@@ -496,6 +497,24 @@ def publish_panel(
         for_day=context.for_day,
         staleness=staleness,
     )
+
+
+def _require_rendition_identity(rendered: Mapping[str, Rendered]) -> None:
+    """Refuse a call that keys a rendition under a name the rendition does not carry.
+
+    The key and `Rendered.rendition` are one fact stated twice, and the second
+    statement is what every published record reads: a call where they disagree is a
+    caller that iterated one surface and drew another, and what it leaves is a file
+    the volume holds under one name beside records naming another — the state a page
+    joins wrongly, and joins without saying so.
+    """
+    for key, source in rendered.items():
+        if key != source.rendition:
+            raise ValueError(
+                f"the rendition passed under the key {key!r} carries {source.rendition!r} "
+                "as its own name; a rendition is written and recorded under the name it "
+                "carries, so the map is keyed by that name and by nothing else"
+            )
 
 
 def _panel_of(rendered: Mapping[str, Rendered]) -> Rendered:

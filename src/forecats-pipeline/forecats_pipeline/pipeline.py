@@ -33,6 +33,7 @@ from forecats_pipeline.day_context_stage import (
     build_day_context,
 )
 from forecats_pipeline.fixed_weather import FixedWeatherProvider
+from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.household import load_household
 from forecats_pipeline.occasion_research import OccasionResearcher
 from forecats_pipeline.overlay_stage import overlay_forecast
@@ -42,7 +43,6 @@ from forecats_pipeline.publish_stage import (
     panel_name,
     publish_panel,
 )
-from forecats_pipeline.render_budget import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
     PANEL,
@@ -618,11 +618,11 @@ def _researcher(output_dir: Path) -> OccasionResearcher | None:
         api_key=key,
         model=os.environ.get(RESEARCH_MODEL_ENV, "gemma-4-26b-a4b"),
         cache_path=output_dir / "research-cache.json",
-        # The wake budget is named on the constant, and what it costs the night is
-        # added there too: `render_budget.py` sums the calls a gather may make —
-        # one brief plus `BRIEF_OCCASIONS` research calls at this timeout — into
-        # the render pod's deadline, publishes the sum for nix to render, and the
-        # chart refuses a deadline under it.
+        # The wake budget is named on the constant in `gateway.py`, where the bound is
+        # enforced, and what it costs the night is added there too: `render_budget.py`
+        # sums the calls a gather may make — one brief plus `BRIEF_OCCASIONS` research
+        # calls at this timeout — into the render pod's deadline, publishes the sum for
+        # nix to render, and the chart refuses a deadline under it.
         timeout=MODEL_CALL_TIMEOUT_SECONDS,
     )
 
@@ -733,7 +733,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         prog="forecats-pipeline",
         description="Gather today, draw it, publish it, or say why not.",
     )
-    parser.add_argument("--day", help="ISO date to render; defaults to today where --timezone says")
+    parser.add_argument(
+        "--day",
+        help=(
+            f"ISO date to render; when neither it nor {FOR_DAY_ENV} is set, today "
+            "where --timezone says"
+        ),
+    )
     parser.add_argument("--location", default="home")
     parser.add_argument("--timezone", required=True)
     parser.add_argument("--latitude", type=float, required=True)
