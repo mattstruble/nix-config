@@ -815,6 +815,16 @@ in
       # is not.
       forecatsPublishedArtefacts = builtins.fromJSON (builtins.readFile
         ../../src/forecats-pipeline/forecats_pipeline/published-artefacts.json);
+      # The render pod's deadline, read out of the file the pipeline adds its own
+      # stage constants up into. Every term of that sum is a Python constant (the
+      # sampler schedule, the rendition list, the occasion cap, the model-call
+      # timeout), so a figure written beside the chart value moves with nothing
+      # going red; `render_budget.py` states once which layer refuses what, and
+      # what a kill instead of a refusal costs. What this evaluation cannot see is
+      # that the file is current: the suite asserts it (`test_render_budget.py`),
+      # and a render that clears the number never claims the budget is generous.
+      forecatsRenderPodBudgetSeconds = toString (builtins.fromJSON (builtins.readFile
+        ../../src/forecats-pipeline/forecats_pipeline/render-budget.json)).render_pod_budget_seconds;
       forecatsValuesText = ''
         # The namespace the apply pass creates and applies into. A template that
         # names a namespace inside a string it emits reads this: the render runs
@@ -839,6 +849,17 @@ in
         # on the node, and the schedule is evaluated by kube-controller-manager).
         nightly:
           timeZone: "${forecatsScheduleTimeZone}"
+          render:
+            # The floor the pipeline publishes for one nightly: the sum its stages
+            # price, read from render-budget.json beside the artefact names.
+            budgetSeconds: ${forecatsRenderPodBudgetSeconds}
+            # The render pod's bound, set to that floor. templates/_helpers.tpl
+            # refuses a render whose bound is under the floor and names both, so a
+            # split is caught at render time and not as a pod killed mid-rendition
+            # at 03:20. Nothing nix emits reaches that refusal: this -f is the last
+            # one the render merges, so the key comes from a values file only when a
+            # hand-written -f is passed after it.
+            activeDeadlineSeconds: ${forecatsRenderPodBudgetSeconds}
           # The model the nightly's claim wakes, asserted by forecatsResearchModel
           # against the ai chart's on-demand set at evaluation: a name the set
           # does not carry fails the deploy, not the wake at 03:00.

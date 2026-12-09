@@ -41,8 +41,9 @@ run's test for "this day is already published" is the publish step's test, and a
 copy of the file name here would be a dedup that stops matching the file: the run
 would claim a card, draw the day again and overwrite the only record of it.
 */ -}}
-{{- $full := required "viewer.published.variants.full: the nightly tests for a panel that is already published by name, and the publish step is what names it" (fromYaml (include "forecats.publishedArtefacts" .)).variants.full -}}
-{{- $panelParts := splitList "{date}" $full -}}
+{{- $published := (fromYaml (include "forecats.publishedArtefacts" .)) -}}
+{{- $panelName := index $published.variants $published.panelVariant -}}
+{{- $panelParts := splitList "{date}" $panelName -}}
 {{- $window := int (required "claim.podClaimWindowSeconds: nix renders this from headEnd.podClaimWindowSeconds in the ai chart, because the router's wake deadline is summed from the same number" .Values.claim.podClaimWindowSeconds) -}}
 {{- $cardWait := int (required "nightly.claimer.cardWaitSeconds: the card budget one attempt gets" .Values.nightly.claimer.cardWaitSeconds) -}}
 {{- $attempt := int (include "forecats.nightlyAttemptSeconds" .) -}}

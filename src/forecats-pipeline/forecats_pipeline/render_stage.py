@@ -1,10 +1,15 @@
-"""Stage 3: make the picture.
+"""Stage 3: make the pictures.
 
-Two implementations of one `Renderer` contract. `FakeRenderer` writes a
-placeholder PNG and is what the suite runs against — the chain is testable with
-no GPU and no weights on disk. `SdCliRenderer` is the real one: it runs the
-diffusion CLI as a child process, in this container, on the card this container
-was placed on.
+A day is drawn twice: the panel the wall hangs, and the banner a page loads above
+its text. A diffusion model draws one seed at one aspect ratio and cannot redraw
+that same picture wider, so the two shapes are two drawings of one scene brief,
+and the seed is the only thing they are promised to share.
+
+Two implementations of one `Renderer` contract, called once per rendition.
+`FakeRenderer` writes a placeholder PNG and is what the suite runs against — the
+chain is testable with no GPU and no weights on disk. `SdCliRenderer` is the real
+one: it runs the diffusion CLI as a child process, in this container, on the card
+this container was placed on.
 
 Nothing here reaches another host. The stage used to SSH to the box with the
 cards and scp the PNG back, which asked a pod for a hostname and an SSH key in
@@ -24,18 +29,38 @@ from struct import Struct
 from typing import Protocol
 from zlib import crc32, compressobj
 
-from forecats_pipeline.contracts import Caption, PipelineRefusal
+# The rendition vocabulary lives in `contracts.py`: the caption stage and the publish
+# stage name the same surfaces, and a stage that reached the render stage to name one
+# could not become a node of its own. `PANEL`, `BANNER` and `RENDITIONS` are imported
+# here only to be re-exported, for the callers that already name this module for them
+# — `render_budget.py` and the package facade.
+from forecats_pipeline.contracts import (
+    BANNER,
+    PANEL,
+    RENDITIONS,
+    Caption,
+    PipelineRefusal,
+    Rendered,
+    Rendition,
+)
 
 __all__ = [
+    "BANNER",
     "MODEL_DIRECTORY_ENV",
+    "PANEL",
     "PHOTO_DIRECTORY_ENV",
+    "RENDITIONS",
+    "RENDER_TIMEOUT_SECONDS",
     "REPORT_ADDRESS_ENV",
     "WEIGHT_FILE_NAMES",
     "FakeRenderer",
     "Rendered",
+    "Rendition",
     "Renderer",
     "SdCliRenderer",
     "SdCliSettings",
+    "TerminalRenderRefusal",
+    "draw_placeholder",
 ]
 
 # sd-cli needs the real `libcuda.so.1` on `LD_LIBRARY_PATH`. Without it CUDA does
@@ -87,21 +112,26 @@ REPORT_ADDRESS_ENV = "FORECATS_REPORT_ADDRESS"
 # a 6-step run, so moving to 20 steps made every render die at 600 s with a
 # message that blamed ssh. Anything that has to agree with the schedule is now
 # derived from it.
-# The render Job's activeDeadlineSeconds (k8s/apps/forecats/values.yaml) must stay
-# above RENDER_TIMEOUT_SECONDS with slack: under it, the Job controller kills a
-# render this budget says can still finish, and the failure surfaces as a dead pod
-# with no refusal line instead of one this stage reports. It is 2400 against this
-# 1900.
+# The render Job's activeDeadlineSeconds is derived from this constant by
+# `render_budget.py` (nix renders the sum into the chart), so a change here moves
+# the pod deadline with it and the Job controller never kills a render this
+# budget says can still finish.
 RENDER_STEPS = 20
 CFG_SCALE = 3.5
 
 # Measured on a TITAN RTX at 1024x1024: about 35 s a step once the weights are
 # resident. The allowance is for loading 18 GB of weights on a host whose page
 # cache is competing with a serving model, which has been observed to cost
-# minutes rather than seconds — and since the claim's wake runs beside the
-# render, the load streams the same NVMe the wake's own model load streams;
-# the contested-nightly run killed a render at 420 s of allowance. 1200 s is
-# the observed concurrent load with room to spare, inside the run's deadline.
+# minutes rather than seconds — and since the claim's wake runs beside the render,
+# the load streams the same NVMe the wake's own model load streams; the
+# contested-nightly run killed a render at 420 s of allowance. 1200 s is the
+# observed concurrent load with room to spare, inside the run's deadline.
+#
+# The budget is one render call's and a nightly spends it once per rendition — the
+# term `render_budget.py` takes from here when it sums the render pod's deadline.
+# The widest rendition drawn, 1536x512, measured 232 s end to end on a TITAN on
+# 2026-12-05 — fewer pixels than the 1024x1024 the 35 s was measured at — so what
+# the allowance buys is the weight load, not the sampling.
 SECONDS_PER_STEP = 35.0
 WEIGHT_LOAD_ALLOWANCE_SECONDS = 1200.0
 
@@ -111,26 +141,24 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 @dataclass(frozen=True)
-class Rendered:
-    """A panel that exists, and what it took to draw it.
+class TerminalRenderRefusal(PipelineRefusal):
+    """A render refusal the nightly's second attempt would answer word for word.
 
-    `weights` and `reference_photos` are paths, not digests: a provenance field
-    must not cost a read of the 18 GB it describes, and the digests of what is on
-    the volume are the placement step's job (`stage_inputs.py`), taken when the
-    bytes arrived.
+    The claimer retries an attempt whose render Job failed, and what the retry buys
+    is a redraw of the same day under the same configuration. A cause that lives in
+    the configuration rather than in the attempt is answered identically by attempt
+    two, and marking it here is what lets the banner be published as a placeholder
+    beside the panel instead of spending the night's only retry on it.
+
+    Every other refusal this stage answers with is a plain `PipelineRefusal`, and the
+    pipeline reads an unmarked one as worth the second attempt: a retry costs one
+    render inside a run deadline that already budgets two attempts, and the opposite
+    mistake costs a flat band published under a date no later run redraws.
     """
-
-    panel_path: Path
-    renderer: str
-    seed: int
-    width_px: int
-    height_px: int
-    weights: tuple[str, ...]
-    reference_photos: tuple[Path, ...]
 
 
 class Renderer(Protocol):
-    """Answers "draw this caption" and says which picture it drew."""
+    """Answers "draw this caption for this surface" and says which picture it drew."""
 
     name: str
 
@@ -138,6 +166,7 @@ class Renderer(Protocol):
         self,
         caption: Caption,
         *,
+        rendition: Rendition,
         seed: int,
         reference_photos: Sequence[Path],
         destination: Path,
@@ -147,9 +176,9 @@ class Renderer(Protocol):
 class FakeRenderer:
     """A `Renderer` that writes a flat-colour PNG and never asks for a GPU.
 
-    The placeholder is a real, decodable PNG at the requested size so that
+    The placeholder is a real, decodable PNG at the rendition's own size so that
     everything downstream — copying, sidecars, the e-ink conversion — sees a
-    panel shaped like the real thing.
+    picture shaped like the real thing, at the shape that rendition has.
     """
 
     name = "fake"
@@ -161,22 +190,79 @@ class FakeRenderer:
         self,
         caption: Caption,
         *,
+        rendition: Rendition,
         seed: int,
         reference_photos: Sequence[Path],
         destination: Path,
     ) -> Rendered:
-        width, height = 64, 64
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(_placeholder_png(width, height, caption.text))
+        destination.write_bytes(
+            _placeholder_png(rendition.width_px, rendition.height_px, caption.text)
+        )
         return Rendered(
-            panel_path=destination,
+            rendition=rendition.name,
+            image_path=destination,
             renderer=self.name,
+            prompt=caption.text,
             seed=seed,
-            width_px=width,
-            height_px=height,
+            width_px=rendition.width_px,
+            height_px=rendition.height_px,
             weights=self._weights,
             reference_photos=tuple(reference_photos),
         )
+
+
+def draw_placeholder(
+    rendition: Rendition,
+    caption: Caption,
+    *,
+    seed: int,
+    destination: Path,
+    renderer: str,
+    reason: str,
+) -> Rendered:
+    """The bytes a rendition that refused is published with.
+
+    The placeholder stands in for the rendition that refused, for the day it is
+    published under and for no other: a published date is never drawn again, because
+    every later run finds the panel and skips, so the flat band is that day's banner
+    for good and not a state the next night returns from. Only a rendition whose
+    absence leaves the day's own file a real drawing reaches a published directory;
+    a placeholder for the panel refuses the day instead of standing in for it.
+
+    It is a real, decodable PNG at the rendition's own size, so the page, the derived
+    thumbnail and the device pass all see a picture shaped like the one missing.
+
+    `reason` travels with it, which is why this returns a `Rendered` and not the
+    bytes: a flat colour is honest only while the sidecar beside it says what it is
+    and why.
+
+    It stands in for a `TerminalRenderRefusal` alone. A refusal the second attempt
+    could change never reaches it: that attempt redraws the day, and a placeholder
+    published for a cause the retry would have passed is the one outcome the retry
+    cannot undo.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(
+        _placeholder_png(
+            rendition.width_px, rendition.height_px, f"{rendition.name}:{caption.text}"
+        )
+    )
+    return Rendered(
+        rendition=rendition.name,
+        image_path=destination,
+        renderer=renderer,
+        prompt=caption.text,
+        seed=seed,
+        width_px=rendition.width_px,
+        height_px=rendition.height_px,
+        # Nothing was drawn, so no weight file was opened and no reference photo
+        # was read: naming the ones the render would have used would let the
+        # sidecar describe a command that never ran.
+        weights=(),
+        reference_photos=(),
+        placeholder_reason=reason,
+    )
 
 
 @dataclass(frozen=True)
@@ -261,22 +347,19 @@ class SdCliRenderer:
         binary: str,
         settings: SdCliSettings,
         *,
-        width_px: int = 1024,
-        height_px: int = 1024,
         timeout_seconds: float = RENDER_TIMEOUT_SECONDS,
     ) -> None:
         if not binary.strip():
             raise ValueError("binary must be the diffusion CLI to run")
         self._binary = binary
         self._settings = settings
-        self._width_px = width_px
-        self._height_px = height_px
         self._timeout_seconds = timeout_seconds
 
     def render(
         self,
         caption: Caption,
         *,
+        rendition: Rendition,
         seed: int,
         reference_photos: Sequence[Path],
         destination: Path,
@@ -288,10 +371,12 @@ class SdCliRenderer:
         if absent:
             return PipelineRefusal(stage="render", reason=self._absent_reason(absent))
 
-        # The CLI writes the panel itself, so the directory has to exist first
+        # The CLI writes the picture itself, so the directory has to exist first
         # and a refusal after this point may leave a partial file behind.
         destination.parent.mkdir(parents=True, exist_ok=True)
-        argv = self._command(caption, seed=seed, reference_photos=reference_photos, destination=destination)
+        argv = self._command(
+            caption, rendition, seed=seed, reference_photos=reference_photos, destination=destination
+        )
         log = self._run(argv)
         if isinstance(log, PipelineRefusal):
             return log
@@ -313,11 +398,13 @@ class SdCliRenderer:
             )
 
         return Rendered(
-            panel_path=destination,
+            rendition=rendition.name,
+            image_path=destination,
             renderer=self.name,
+            prompt=caption.text,
             seed=seed,
-            width_px=self._width_px,
-            height_px=self._height_px,
+            width_px=rendition.width_px,
+            height_px=rendition.height_px,
             weights=self._settings.weights,
             reference_photos=tuple(reference_photos),
         )
@@ -374,6 +461,7 @@ class SdCliRenderer:
     def _command(
         self,
         caption: Caption,
+        rendition: Rendition,
         *,
         seed: int,
         reference_photos: Sequence[Path],
@@ -406,9 +494,9 @@ class SdCliRenderer:
             "--seed",
             str(seed),
             "-W",
-            str(self._width_px),
+            str(rendition.width_px),
             "-H",
-            str(self._height_px),
+            str(rendition.height_px),
             "-o",
             str(destination),
         ]
@@ -456,7 +544,23 @@ class SdCliRenderer:
                 stage="render",
                 reason=f"{self.name}: {command[0]} exceeded {self._timeout_seconds:g}s and was killed",
             )
+        except (FileNotFoundError, PermissionError) as error:
+            # The two ways CPython says the child never started for a fact about the host
+            # that no redraw changes: the CLI is not a path this host holds
+            # (`FileNotFoundError`), or it is a path and is not executable
+            # (`PermissionError`). `ENOEXEC` — a binary that is no executable at all —
+            # has no subclass of its own and arrives as a plain `OSError`, so it falls to
+            # the clause below and costs one wasted attempt: a wrong binary is an
+            # operator-fixable state, and the wasted attempt is the honest price of never
+            # drawing a flat band over pressure.
+            return TerminalRenderRefusal(
+                stage="render", reason=f"{self.name}: could not run {command[0]}: {error}"
+            )
         except OSError as error:
+            # `posix_spawn` under `EAGAIN`/`ENOMEM`, and `os.pipe` for the capture streams
+            # under `EMFILE`: the memory and fd pressures the nightly's second attempt is
+            # priced for, so the day keeps its retry rather than publishing a band under
+            # a date no later run redraws.
             return PipelineRefusal(
                 stage="render", reason=f"{self.name}: could not run {command[0]}: {error}"
             )

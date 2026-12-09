@@ -25,7 +25,18 @@ props, and a night variant of every sky.
 import hashlib
 from datetime import date
 
-from forecats_pipeline.contracts import Caption, DayContext, Household, Scene, WeatherToday, day_seed
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
+from forecats_pipeline.contracts import (
+    BANNER,
+    PANEL,
+    Caption,
+    DayContext,
+    Household,
+    Rendition,
+    Scene,
+    WeatherToday,
+    day_seed,
+)
 
 __all__ = [
     "PANEL_STYLE",
@@ -48,11 +59,30 @@ PANEL_STYLE = (
     "colours, deep readable depth"
 )
 
-# The composition a household that names none gets: the square, eye-level, both
-# animals in frame view that every panel before the list was drawn in — and the
-# view the owner read as "two cats flanking a prop", because it is what the
-# square asks the model to give.
-DEFAULT_COMPOSITION = "a square, eye-level view with both animals fully in frame"
+# The camera for a day that invented none: a table scene has no generator to ask.
+# Deliberately silent about the shape of the picture — the rendition clause below
+# states it once per caption, and a shape word here tells the model a square and
+# the rendition's ratio in the same breath on every fallback day.
+DEFAULT_COMPOSITION = "an eye-level view with both animals fully in frame"
+
+# The frame each rendition is drawn to, in the words the model is given. A
+# diffusion model draws one seed at one aspect ratio and cannot redraw that same
+# picture wider, so the two shapes are two drawings of one scene brief; the owner
+# accepted the differing pictures because the two surfaces are read differently —
+# the wall holds the whole scene, a dashboard header is read at the height it has.
+#
+# Keyed by the rendition rather than by the ratio: a caller names the surface it
+# is filling and the ratio it implies travels with the answer. The keys are the
+# rendition constants themselves, so a clause cannot outlive the surface it frames
+# and no other surface reaches it; the ratio in each clause is read off the
+# rendition, so a surface re-sized to another shape cannot go on being composed for
+# the shape it no longer has.
+COMPOSITION_BY_RENDITION: dict[Rendition, str] = {
+    PANEL: f"Compose for a {PANEL.ratio} landscape picture; keep nothing important "
+    "near the edges.",
+    BANNER: f"Compose for a {BANNER.ratio} landscape strip; keep the animals' faces on "
+    "the centre line and nothing important near the top or bottom edges.",
+}
 
 # The pose a household that names none gets: the arrangement every panel before
 # the list was drawn in, and the one the owner read as two cats sitting beside a
@@ -97,17 +127,14 @@ The art style should be: {style}
 
 Make the weather unmistakable in the picture, and keep the scene lively for the time of year.
 
-In the bottom left corner, drawn in the style of the illustration rather than pasted on top of it, a small weather box reading: {weather_words}, high {high}, low {low}, {date}.
-
 Heuristics:
 - Capture the mood of the weather, the season and the activity.
 - This is for a colour e-ink screen, so avoid very fine detail that would be lost in dithering.
 
 Rules:
 - Only a single image.
-- Compose for a square crop; keep nothing important near the edges.
-- Keep the weather box clear of the edges and of the cats.
-- No text anywhere except in the weather box.
+- {composition_clause}
+- No text anywhere in the picture.
 """
 
 # What the sky does to the light. Phrased as light, not ground: the first panels
@@ -345,19 +372,33 @@ def draft_caption(
     scene: Scene,
     *,
     location: str = "home",
+    rendition: Rendition = PANEL,
 ) -> Caption:
     """Write the caption for one day, given the scene someone chose for it.
+
+    One scene brief and one frame: `rendition` picks the composition clause, and
+    that clause is the only line of the caption a surface changes.
 
     Raises:
         ValueError: if the day has no weather. A `DayContext` may legitimately
             carry a refusal instead of a sky, and this stage must not answer that
             day with an invented one.
+        ValueError: if the rendition names a surface with no frame. A banner that
+            silently took the panel's clause is a banner drawn at the wrong shape
+            and a panel that cannot be told from it afterwards.
     """
     if context.weather is None:
         raise ValueError(
             "a caption needs a sky; a day carrying only refusals is declined by the "
             "pipeline before it reaches this stage"
         )
+    try:
+        composition_clause = COMPOSITION_BY_RENDITION[rendition]
+    except KeyError:
+        raise ValueError(
+            f"no composition clause for rendition {rendition.name!r}; this stage draws "
+            f"{', '.join(sorted(other.name for other in COMPOSITION_BY_RENDITION))}"
+        ) from None
     weather = context.weather
     style = style_for_day(household, context.for_day)
     # The scene's own composition — invented with the activity — or the default
@@ -395,12 +436,10 @@ def draft_caption(
         consistency=_consistency(household),
         weather_is_outside=WEATHER_IS_OUTSIDE,
         composition=composition,
+        composition_clause=composition_clause,
         date=context.for_day.strftime("%-d %B %Y"),
         location=location,
         weather=_forecast(weather),
-        weather_words=weather.forecast_words,
-        high=f"{weather.temperature_high_c:g}",
-        low=f"{weather.temperature_low_c:g}",
         occasion=_occasion(context.occasions),
         background=scene.background,
         style=style,
@@ -523,12 +562,14 @@ def _occasion(occasions) -> str:
 
 
 def _named(occasions) -> str:
-    return ", ".join(occasion.title for occasion in occasions[:2])
+    return ", ".join(occasion.title for occasion in occasions[:BRIEF_OCCASIONS])
 
 
 def _props(occasions) -> str:
     return ", ".join(
-        occasion.described_as for occasion in occasions[:2] if occasion.described_as
+        occasion.described_as
+        for occasion in occasions[:BRIEF_OCCASIONS]
+        if occasion.described_as
     )
 
 

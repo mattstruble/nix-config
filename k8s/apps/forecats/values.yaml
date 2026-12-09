@@ -3,7 +3,8 @@
 # `namespace`, `pod.*`, `prometheus.ruleReleaseLabel`, everything under `render:`
 # except the flags below, `gpu.pool`, `fleet.namespace`, `fleet.specsConfigMap`,
 # everything under `claim:` (the window the router's wake deadline is summed from,
-# and the identity a claim runs as), `nightly.timeZone`, everything
+# and the identity a claim runs as), `nightly.timeZone`, `nightly.render.budgetSeconds`
+# and `nightly.render.activeDeadlineSeconds`, everything
 # under `persistence:` — including each volume's owner and mode, which is what the
 # uid under `pod:` is tested against — `secret.*` and `report.address` are
 # deliberately absent: nix
@@ -19,7 +20,8 @@
 # a mount that resolves in one chart and not the other), the service account that
 # fleet's namespace is bound to for exactly that,
 # the zone the host's clock runs on, and the claim window the router's wake deadline
-# is summed from are the same facts read by other software.
+# is summed from are the same facts read by other software, and the render pod's
+# deadline is a sum the pipeline adds from the constants its own stages run on.
 # `just k8s-render` and the CI preview pass the same file; a bare `helm template`
 # fails the `required` guards rather than rendering defaults.
 #
@@ -100,14 +102,18 @@ nightly:
   run:
     # The wall-clock bound on one run: every attempt plus every gap between them.
     # The claimer refuses to start an attempt it cannot finish inside what is
-    # left, so this is also "how late can today's panel be drawn" — 05:00 at the
+    # left, so this is also "how late can today's panel be drawn" — 05:40 at the
     # latest, with 03:00 as the normal answer.
     #
-    # It must hold two attempts and a gap (asserted in templates/_helpers.tpl,
-    # where an attempt is added up from the card wait, the pod-claim window and
-    # the render's deadline), and ForecatsPanelNotDrawn's threshold must clear a
-    # whole day plus this (asserted in templates/nightly-alerts.yaml).
-    deadlineSeconds: 7200
+    # It must hold two attempts and the gap between them, and clear them by
+    # enough to buy the retry: a deadline that clears the sum by minutes leaves a
+    # night whose first attempt ran its full budget and never got a second one.
+    # templates/_helpers.tpl adds an attempt up from the card wait, the pod-claim
+    # window nix supplies and the render's deadline, refuses the render when this
+    # stops clearing two of them plus the gap, and names the numbers it summed.
+    # ForecatsPanelNotDrawn's threshold must clear a whole day plus this
+    # (asserted in templates/nightly-alerts.yaml).
+    deadlineSeconds: 13200
     # What the run waits after an attempt that got no card or drew nothing, before
     # claiming again. Every attempt runs the claimer, and the claimer spends one
     # eviction of its own when it finds no free card, so this gap is also how long
@@ -118,7 +124,7 @@ nightly:
   # the base only has to be a shell — the same pin the ai chart's tools container
   # runs its nix store binaries on.
   claimer:
-    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    image: python:3.12-alpine@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612
     # Where the claim's placement flock lives. It is only the same lock as the
     # head-end's if the path is the same file, and the head-end's is an emptyDir
     # inside its own pod — so a claim from this pod serialises against other
@@ -161,24 +167,15 @@ nightly:
     # into it: a second render on a card nothing has claimed since, and possibly one
     # a model has taken back.
     backoffLimit: 0
-    # Measured on the render host at 14.86 s for the GPU phase; the gather stages
-    # in front of it are HTTP. This is the bound on a hung feed or a wedged
-    # driver, not on a normal run, so it is generous by design.
-    #
-    # This deadline must stay above the pipeline's RENDER_TIMEOUT_SECONDS
-    # (forecats_pipeline/render_stage.py) with slack: that constant is the
-    # pipeline's own budget for the same work, and a deadline under it kills at
-    # the Job what the pipeline would have reported cleanly — a dead pod with no
-    # `refused` line, and a burned attempt. It is 2400 against a pipeline budget
-    # of 1900 (a 20-step schedule plus the 1200 s weight-load allowance the
-    # concurrent wake load forced). Two attempts plus the gap must still fit the
-    # run deadline, which nightlyRunDeadlineSeconds fail-checks at render.
-    activeDeadlineSeconds: 2400
+    # `nightly.render.activeDeadlineSeconds` is absent from this file: nix renders it
+    # from render-budget.json, beside the `nightly.render.budgetSeconds` floor below
+    # which templates/_helpers.tpl refuses to render. The bound is over the whole nightly.
+    # The number and why the pipeline adds it: src/forecats-pipeline/forecats_pipeline/render_budget.py
     # The backstop, not the retirement. The claimer deletes this Job as soon as it
     # has read the verdict and copied the render's own lines into the nightly log
     # (templates/nightly-run-configmap.yaml), because a Completed render pod keeps
     # its 2Gi memory request charged against the node's allocatable for as long as
-    # the pod object exists, and the pod holds no RAM to account for — its cgroup
+    # the pod object exists, and the pod holds no RAM to account for - its cgroup
     # is gone. What this TTL bounds is the run that never got to the delete: one
     # killed or evicted between the create and the harvest.
     #
@@ -194,8 +191,11 @@ nightly:
     # nightly unalertable — the claimer's Job or the render's, depending on which
     # file was edited.
     jobGenerateName: forecats-render-
-    # The panel is drawn at the e-ink display's aspect; the pipeline owns the
-    # size, the plate and the seed, so nothing here restates them.
+    # The day is drawn twice — the panel the wall hangs, at the e-ink display's
+    # shape, and the banner a page loads beside it — and the publish step adds the
+    # device file the display is fed, dithered from the panel at the panel's own
+    # shape. The pipeline owns every shape, the plate and the seed, so nothing here
+    # restates them.
     # sd-cli holds the H3 GGUF and the text encoder in memfd shmem, which the
     # cgroup cannot reclaim: the kernel oom log of 2026-11-30 shows both loads
     # resident together at 14.7 GiB shmem + 1.2 GiB anon before the kill — the
@@ -208,14 +208,18 @@ nightly:
         memory: 2Gi
       limits:
         memory: 24Gi
-  # The forecast box is drawn by Pillow from the forecast the source reported,
-  # not painted by the model: a number the model invented is a wrong number on
-  # the wall of the house. Turning this off is a decision about the picture, not
-  # a knob for a host, so it is a value and not a flag the pipeline defaults.
-  # Off since 2026-11-27 by owner decision: the scene the model renders already
-  # carries the day's weather and occasion, and the semi-transparent plate over
-  # the lower-left corner read as a caption the picture did not need. What is
-  # given up is the one place the numbers were verified rather than interpreted.
+  # Off by owner decision since 2026-11-27, and the caption no longer asks the
+  # model for a box either: its text rule is "no text anywhere in the picture".
+  # So the forecast numbers surface on no surface at all — neither the plate nor
+  # the render — until the owner decides where they go, and the pipeline's
+  # Pillow overlay stage stays in the tree, dormant, as the candidate mechanism
+  # for that deferred decision.
+  #
+  # When the plate is switched back on the numbers come from the forecast the
+  # source reported, never from the model: a number the model invented is a
+  # wrong number on the wall of the house. Whether the plate is drawn is a
+  # decision about the picture, not a knob for a host, so it is a value and not
+  # a flag the pipeline defaults.
   drawForecastPlate: false
   # The gateway model the scene brief and the occasion research are asked of.
   # The fleet runs this model and a thinking variant of it; the comparison the
@@ -233,17 +237,28 @@ viewer:
   # The only thing that reads the published directory in this chart. It answers the
   # published names and nothing else — see templates/viewer-configmap.yaml for why
   # it is not `python -m http.server` over the panels volume.
-  image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+  image: python:3.12-alpine@sha256:f78d4aeebc7903c6a445e7480e2d765dc0f67e6d235564e66f1f556172e60612
   port: 8080
   # `published` is deliberately absent, like every other value here that another
   # mechanism reads: nix renders it from
   # src/forecats-pipeline/forecats_pipeline/published-artefacts.json, the file the
   # publish step names its own writes with. The whitelist the server matches a
-  # request against and the two names the page fetches are both rendered out of it
+  # request against, the two names the page fetches before it knows a date, and
+  # which published variants are device files are all rendered out of it
   # (templates/_helpers.tpl), so a name written here as well would be a second
   # answer to "what is the gallery called" — and the page would fetch a path
   # nothing writes, which is a broken picture that no test on either side of the
   # boundary can see.
+  #
+  # Which published variants the page draws, in the order they are worth seeing:
+  # the first is the day's own panel and is drawn above the day's name, and the
+  # gallery tile is the last of them a day holds. Which variants are device files,
+  # which is the day's own panel and which is the tile are the publish step's
+  # decisions and are not here; templates/_helpers.tpl refuses a render in which a
+  # name is in both lists — a browser shown the dither the hardware is fed — or in
+  # which a published variant is in neither, and refuses this order unless its first
+  # name is viewer.published.panel_variant and its last viewer.published.tile_variant.
+  pictureVariants: [full, banner, thumb]
   resources:
     requests:
       cpu: 10m

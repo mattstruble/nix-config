@@ -4,8 +4,14 @@
   "variants": {
     "full": "panel-{date}.png",
     "banner": "panel-{date}-banner.png",
-    "thumb": "panel-{date}-thumb.png"
+    "thumb": "panel-{date}-thumb.png",
+    "eink": "panel-{date}-eink.png"
   },
+  "panel_variant": "full",
+  "tile_variant": "thumb",
+  "device_variants": [
+    "eink"
+  ],
   "prompt": "panel-{date}.prompt.json",
   "private": [
     "panel-{date}.provenance.json"

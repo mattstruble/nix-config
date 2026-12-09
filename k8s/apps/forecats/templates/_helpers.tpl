@@ -60,6 +60,32 @@ shapes rather than trusting it to have been written correctly.
 {{- end -}}
 
 {{- /*
+The render pod's deadline, or a refusal naming both numbers.
+
+The deadline is not this chart's to size. The pod runs the whole nightly — gather,
+both renditions, the publish — and the bound over all of it is the sum of what those
+stages spend, which only the pipeline can add: `render_budget.py` sums it from the
+constants the stages run on and publishes it in
+`src/forecats-pipeline/forecats_pipeline/render-budget.json`, the file nix reads
+into `nightly.render.budgetSeconds` beside the deadline it renders from that same
+source. A figure restated in a values file is a figure the sampler schedule, the
+rendition list or the occasion cap moves without anyone editing it.
+
+Below the budget this deadline is never set, which is what the refusal below
+moves from 03:20 to render time; `render_budget.py` states once which layer
+refuses what and what a kill costs a refusal, and a green render claims only
+that the deadline is not under the budget.
+*/ -}}
+{{- define "forecats.renderDeadlineSeconds" -}}
+{{- $budget := int (required "nightly.render.budgetSeconds: set by services.k3s.appChartValues.forecats in nix/services/k3s.nix, which reads src/forecats-pipeline/forecats_pipeline/render-budget.json — the budget the pipeline computes for one nightly from its own stage constants" .Values.nightly.render.budgetSeconds) -}}
+{{- $deadline := int (required "nightly.render.activeDeadlineSeconds: the render pod's own deadline, and a term of one attempt because the run waits for the Job it created; nix renders it from the same render-budget.json that carries nightly.render.budgetSeconds" .Values.nightly.render.activeDeadlineSeconds) -}}
+{{- if lt $deadline $budget -}}
+{{- fail (printf "nightly.render.activeDeadlineSeconds is %d and the pipeline's budget for one nightly is %d. The pod runs the gather, both renditions and the publish inside the deadline; under the budget it is killed partway into a rendition instead of that rendition refusing with its cause, and the claimer's retry is killed in the same place. The budget is summed in src/forecats-pipeline/forecats_pipeline/render_budget.py and published in render-budget.json beside the published artefact names: raise the deadline to it, or move the constant that lowered it and let the file follow." $deadline $budget) -}}
+{{- end -}}
+{{- $deadline -}}
+{{- end -}}
+
+{{- /*
 The nightly's budgets, added in one place.
 
 Four numbers decide whether a night draws: the interval between two schedule
@@ -73,6 +99,8 @@ reads it from here rather than re-adding it:
     The window is a term because the claimer holds the placement flock for it
     after its command exits, confirming a gpu-job pod carrying the card appeared;
     the render's deadline is a term because the run waits for the Job it created.
+    The deadline itself is the pipeline's published budget, refused below it by
+    `forecats.renderDeadlineSeconds` above and not re-added here.
   - the run deadline must hold two attempts and the gap between them, or the run
     is a nightly with no retry, and the retry inside the run is the whole reason
     the schedule is one line a day.
@@ -88,7 +116,7 @@ reads it from here rather than re-adding it:
 {{- define "forecats.nightlyAttemptSeconds" -}}
 {{- $cardWait := int (required "nightly.claimer.cardWaitSeconds: the card budget one attempt gets" .Values.nightly.claimer.cardWaitSeconds) -}}
 {{- $window := int (required "claim.podClaimWindowSeconds: nix renders this from headEnd.podClaimWindowSeconds in the ai chart, because the router's wake deadline is summed from the same number" .Values.claim.podClaimWindowSeconds) -}}
-{{- $render := int (required "nightly.render.activeDeadlineSeconds: the render pod's own deadline, and a term of one attempt because the run waits for the Job it created" .Values.nightly.render.activeDeadlineSeconds) -}}
+{{- $render := int (include "forecats.renderDeadlineSeconds" .) -}}
 {{- add $cardWait (add $window $render) -}}
 {{- end -}}
 
@@ -255,29 +283,102 @@ The published names the viewer answers, or a refusal.
 
 `viewer.published` is not this chart's to write. nix renders it from
 `src/forecats-pipeline/forecats_pipeline/published-artefacts.json`, the same file
-the publish step names its own writes with, and this helper renders both halves
-of the viewer out of it: the whitelist `server.py` matches a request against, and
-the two names `index.html` fetches before it knows a date. A path the page asks
-for that the publish step does not write is therefore not a bug this chart can
-introduce — it has no other source for a name — which is why there is no checker
-for the agreement and a great deal of refusal here.
+the publish step names its own writes with, and this helper renders the whole
+vocabulary of the viewer out of it: the whitelist `server.py` matches a request
+against, the two names `index.html` fetches before it knows a date, the two lists
+that decide what the page does with a variant — `viewer.pictureVariants`, which it
+draws, and `viewer.published.device_variants`, which it links — and the two named
+variants that say which picture the day is and which is its gallery tile,
+`panel_variant` and `tile_variant`. A path the page asks for that the publish step
+does not write is therefore not a bug this chart can introduce — it has no other
+source for a name — which is why there is no checker for the agreement and a great
+deal of refusal here.
 
 What is refused is what a name could otherwise be: a path (`../`, a slash), a
-staging name (the publish step writes under a dot-prefixed sibling and renames,
-so serving one would publish a half-written artefact), a variant with no date in
-it (one file the next day overwrote), a fixed name with a date in it (the page
-fetches it before it knows a date), two artefacts answering one path, or a
-private name that walked into the served list. The last of those is the boundary
-the tailnet-only decision rests on: the provenance sidecar carries the reference
-photo paths, the weight paths and the report address, and it is served to nobody.
+dot-prefixed name (nothing the publish step finishes writing is named that way,
+and the readiness probe `server.py` resolves a dot-prefixed name inside the
+published directory on the strength of that), a variant with no date in it (one
+file the next day overwrote), a fixed name with a date in it (the page fetches it
+before it knows a date), two artefacts answering one path, or a private name that
+walked into the served list. The last of those is the boundary the tailnet-only
+decision rests on: the provenance sidecar carries the reference photo paths, the
+weight paths and the report address, and it is served to nobody.
+
+A scratch name is not on that list because no list of names could hold one: the
+publish step stages every artefact under the published name, some characters
+nobody predicted, and a `.tmp` suffix, and renames it onto the published name once
+the write is whole. What keeps that file — and the `render-` scratch a refused
+rendition keeps — unserved is the anchor at both ends of every pattern below,
+which admits one finished published name; this list decides that a name is served
+at all, the anchor decides that a name beside one is not.
+
+The two classification lists are refused unless between them they split the
+published variants exactly. A name in both is a dither drawn as a picture, where
+the clean render it was dithered from is the one the wall has; a name in neither
+is a served file the page would have to guess a place for. `index.html` makes an
+`<img>` only for a name it was handed as a picture, so this split is what keeps a
+dither off the wall — and what a green render does not claim is that the gallery
+index names no variant outside it, which is the publish step's file to say. The
+render refuses the drawn list at both of its ends too, because the page reads a
+position out of each: its head must be the variant named `panel_variant`, its tail
+the one named `tile_variant`. Run the render once with a device variant moved into
+the drawn list: it fails, and names the name:
+
+    helm template forecats k8s/apps/forecats -f k8s/apps/forecats/values.yaml \
+      -f <(nix eval --raw .#nixosConfigurations.mjolnir.config.services.k3s.appChartValues.forecats) \
+      --set 'viewer.published.device_variants[0]=banner'
 */ -}}
 {{- define "forecats.publishedArtefacts" -}}
 {{- $published := required "viewer.published: set by services.k3s.appChartValues.forecats in nix/services/k3s.nix, which reads src/forecats-pipeline/forecats_pipeline/published-artefacts.json — the names the publish step writes and the names the page fetches are that one file, and a copy of it here is the drift this excludes" .Values.viewer.published -}}
+{{- $variants := required "viewer.published.variants: the public variant names and the files each is written under. Every one of them is served; the two lists below are what decides whether the page draws it or links it, and neither of them is this chart's to invent" $published.variants -}}
+{{- $deviceVariants := required "viewer.published.device_variants: the variants the publish step writes for a piece of hardware rather than for a reader — DEVICE_VARIANTS in publish_stage.py, carried in the file nix reads because the chart imports no Python. The page links these names and never draws them" $published.device_variants -}}
+{{- $pictureVariants := required "viewer.pictureVariants: the variants the page draws, in the order they are worth seeing, in k8s/apps/forecats/values.yaml. Which of them are device files is the publish step's list, not this one" .Values.viewer.pictureVariants -}}
+{{- range $variant := $deviceVariants -}}
+{{- if not (hasKey $variants $variant) -}}
+{{- fail (printf "viewer.published.device_variants names %q and viewer.published.variants has no such variant: the page would link a file the whitelist refuses, and a variant renamed on one side of published-artefacts.json is a variant nothing classifies" $variant) -}}
+{{- end -}}
+{{- end -}}
+{{- range $variant := $pictureVariants -}}
+{{- if not (hasKey $variants $variant) -}}
+{{- fail (printf "viewer.pictureVariants names %q and viewer.published.variants has no such variant: the page would tell every day that it holds no %q, because nothing publishes one under that name" $variant $variant) -}}
+{{- end -}}
+{{- if has $variant $deviceVariants -}}
+{{- fail (printf "viewer.pictureVariants draws %q and viewer.published.device_variants says it is a device file: a browser would be shown the dither the hardware is fed, which is a worse picture of the same art than the clean render it was dithered from. Take %q out of one of the two lists" $variant $variant) -}}
+{{- end -}}
+{{- end -}}
+{{- /*
+Pinning the head is what makes the page's reverse walk for a tile total without a
+check of its own: the gallery index lists the days whose panel file is on the volume,
+not the renditions that survived the nightly, so the rendition the walk falls back to
+is one every listed day holds, and a day whose smaller renditions were refused still
+gets a tile. What a green render does not claim is that the names in between run from
+the bigger to the smaller, which no manifest can measure.
+*/ -}}
+{{- $panelVariant := required "viewer.published.panel_variant: which variant is the day's own picture — PANEL_VARIANT in publish_stage.py reads the same field of the same file, and the page draws this variant above the day's name" $published.panel_variant -}}
+{{- $tileVariant := required "viewer.published.tile_variant: which variant is the gallery tile — THUMB_VARIANT in publish_stage.py reads the same field of the same file, and `_write_thumb` cuts the tile from the panel's bytes to be it" $published.tile_variant -}}
+{{- range $named := list (dict "what" "viewer.published.panel_variant" "variant" $panelVariant) (dict "what" "viewer.published.tile_variant" "variant" $tileVariant) -}}
+{{- if not (hasKey $variants $named.variant) -}}
+{{- fail (printf "%s names %q and viewer.published.variants has no such variant: the publish step writes no file a page could fetch for it, and published-artefacts.json has named a variant in one field and dropped the key it names in the other" $named.what $named.variant) -}}
+{{- end -}}
+{{- end -}}
+{{- $head := default "nothing" (first $pictureVariants) -}}
+{{- if ne $head $panelVariant -}}
+{{- fail (printf "viewer.pictureVariants heads with %q and the day's own panel is the variant named by viewer.published.panel_variant, %q: the page draws the first name above the day's name and walks the list in reverse for the gallery tile, so a list headed by anything else draws the day's own picture in the list beside it and ends the tile walk at a rendition a day may not hold. Head viewer.pictureVariants in k8s/apps/forecats/values.yaml with %s" $head $panelVariant $panelVariant) -}}
+{{- end -}}
+{{- $tail := default "nothing" (last $pictureVariants) -}}
+{{- if ne $tail $tileVariant -}}
+{{- fail (printf "viewer.pictureVariants ends with %q and the gallery tile is the variant named by viewer.published.tile_variant, %q: the page takes the tile as the last name a day holds, and %q is the file the publish step cuts from the panel to be that tile, so a list ending with anything else hangs a bigger picture on the wall and never shows the tile that was cut for it. Put %s last in k8s/apps/forecats/values.yaml, or change the rendition the publish step cuts the tile from" $tail $tileVariant $tileVariant $tileVariant) -}}
+{{- end -}}
+{{- range $variant := keys $variants | sortAlpha -}}
+{{- if and (not (has $variant $pictureVariants)) (not (has $variant $deviceVariants)) -}}
+{{- fail (printf "viewer.published.variants serves %q and neither list classifies it: viewer.pictureVariants in k8s/apps/forecats/values.yaml is where a variant is drawn, viewer.published.device_variants in published-artefacts.json is where one is linked, and a served name in neither is a name the page would have to guess a place for" $variant) -}}
+{{- end -}}
+{{- end -}}
 {{- $items := list
       (dict "what" "viewer.published.manifest" "name" $published.manifest "dated" false)
       (dict "what" "viewer.published.freshness" "name" $published.freshness "dated" false)
       (dict "what" "viewer.published.prompt" "name" $published.prompt "dated" true) -}}
-{{- range $variant, $name := (required "viewer.published.variants: the public variant names and the files each is written under, keyed by the name a page shows beside the picture; a variant added there is served, linked and rendered by this chart without an edit to it" $published.variants) -}}
+{{- range $variant, $name := $variants -}}
 {{- $items = append $items (dict "what" (printf "viewer.published.variants.%s" $variant) "name" $name "dated" true) -}}
 {{- end -}}
 {{- $served := list -}}
@@ -299,7 +400,7 @@ photo paths, the weight paths and the report address, and it is served to nobody
 {{- end -}}
 {{- $privateNames = append $privateNames $name -}}
 {{- end -}}
-{{- dict "manifest" $published.manifest "freshness" $published.freshness "variants" $published.variants "served" $served "private" $privateNames | toYaml -}}
+{{- dict "manifest" $published.manifest "freshness" $published.freshness "variants" $variants "served" $served "pictureVariants" $pictureVariants "deviceVariants" $deviceVariants "panelVariant" $panelVariant "tileVariant" $tileVariant "private" $privateNames | toYaml -}}
 {{- end -}}
 
 {{- /*
@@ -312,7 +413,7 @@ able to serve it safely, and returned unchanged.
 {{- fail (printf "%s is %q: a published name is letters, digits, dots, dashes and underscores around the one variable {date}. A name carrying a slash is a path, and this server resolves names inside the published directory and nothing else." .what $name) -}}
 {{- end -}}
 {{- if or (hasPrefix "." $name) (contains ".." $name) -}}
-{{- fail (printf "%s is %q: a dot-prefixed name is the publish step's staging namespace, where a half-written artefact waits for a rename. The names the viewer serves are finished artefacts." .what $name) -}}
+{{- fail (printf "%s is %q: a published name never begins with a dot. The publish step stages under a `.tmp` suffix and never a dot prefix, and the readiness probe `server.py` resolves a dot-prefixed name inside the published directory precisely because nothing served begins that way." .what $name) -}}
 {{- end -}}
 {{- if and .dated (not (contains "{date}" $name)) -}}
 {{- fail (printf "%s is %q and carries no {date}: a published artefact named for no day is one file every nightly overwrites, and a gallery in which every date is the same picture." .what $name) -}}

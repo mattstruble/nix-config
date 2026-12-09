@@ -14,6 +14,7 @@ from pathlib import Path
 
 import day_context
 import forecats_pipeline
+from conftest import EINK_ROOT
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
     PHOTO_DIRECTORY_ENV,
@@ -23,10 +24,11 @@ from forecats_pipeline.render_stage import (
 # The four files a render opens; placement refuses a manifest that leaves one out.
 REQUIRED = list(WEIGHT_FILE_NAMES)
 
-# The two source trees, as the running interpreter found them. `-m` imports the
-# package, and the package imports the day-context layer.
+# The three source trees, as the running interpreter found them. `-m` imports the
+# package, and the package imports the day-context layer and the Spectra6 pass.
 SOURCE_ROOTS = os.pathsep.join(
-    str(Path(module.__file__).parent.parent) for module in (day_context, forecats_pipeline)
+    [str(Path(module.__file__).parent.parent) for module in (day_context, forecats_pipeline)]
+    + [EINK_ROOT]
 )
 
 

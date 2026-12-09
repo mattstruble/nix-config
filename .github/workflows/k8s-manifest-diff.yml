@@ -94,13 +94,20 @@ jobs:
           # renders without them and its own `required` guards decide whether that
           # is a failure; the preview never papers over a missing input with a
           # placeholder store path, which is a value no pod ever mounts.
+          #
+          # The eval runs in the tree the render is for: the base's values are the
+          # values the base shipped, not this PR's. A PR that changes a nix-supplied
+          # value must show that change as a diff against what the base actually
+          # rendered, not trip the base's own guards with the PR's numbers.
           CHART_VALUES=$(mktemp -d)
           chart_values() {
-            local chart=$1
-            if nix eval --raw ".#nixosConfigurations.mjolnir.config.services.k3s.appChartValues.$chart" > "$CHART_VALUES/$chart" 2>/dev/null; then
+            local root=$1 label=$2 chart=$3
+            local key=$label-$chart
+            if [ -f "$CHART_VALUES/$key" ]; then return 0; fi
+            if (cd "$root" && nix eval --raw ".#nixosConfigurations.mjolnir.config.services.k3s.appChartValues.$chart" > "$CHART_VALUES/$key" 2>/dev/null); then
               return 0
             fi
-            rm -f "$CHART_VALUES/$chart"
+            rm -f "$CHART_VALUES/$key"
             echo "::warning::nix eval gave no values for the $chart chart; its render must fail rather than preview something else" >&2
           }
           render() {
@@ -108,24 +115,24 @@ jobs:
             # chart when it carries a Chart.yaml — the rule nix/services/k3s.nix and
             # `just k8s-render` apply. Rendering the base from its own tree is what
             # makes a newly added app show as entirely new instead of invisible.
-            local root=${1:-$PWD}
+            local root=${1:-$PWD} label=${2:-pr}
             local chart dir f rc=0
             for dir in "$root"/k8s/apps/*/; do
               [ -f "$dir/Chart.yaml" ] || continue
               chart=$(basename "$dir")
+              chart_values "$root" "$label" "$chart"
               local F=(-f "$dir/values.yaml")
               # The -f test: a chart with no values/ directory leaves the glob
               # literal, and helm fails on the file it cannot open.
               for f in "$dir"values/*.yaml; do
                 if [ -f "$f" ]; then F+=(-f "$f"); fi
               done
-              [ -f "$CHART_VALUES/$chart" ] && F+=(-f "$CHART_VALUES/$chart")
+              [ -f "$CHART_VALUES/$label-$chart" ] && F+=(-f "$CHART_VALUES/$label-$chart")
               helm template "$chart" "$dir" "${F[@]}" || rc=1
             done
             return $rc
           }
-          for dir in k8s/apps/*/; do [ -f "$dir/Chart.yaml" ] && chart_values "$(basename "$dir")"; done
-          render > /tmp/pr.yaml
+          render . pr > /tmp/pr.yaml
           # The render lands in a public pull-request comment. The contract in
           # k8s/apps/wiki/SECRETS.md is that the chart references a Secret and
           # never creates one, so assert the output holds no Secret document
@@ -150,7 +157,7 @@ jobs:
           BASE="${{ github.event.pull_request.base.sha }}"
           if git cat-file -e "$BASE:k8s" 2>/dev/null; then
             git worktree add --detach --quiet /tmp/base-wt "$BASE"
-            render /tmp/base-wt > /tmp/base.yaml
+            render /tmp/base-wt base > /tmp/base.yaml
           else
             : > /tmp/base.yaml  # base has no k8s/ - everything is new
           fi

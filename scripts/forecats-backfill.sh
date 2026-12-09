@@ -21,9 +21,14 @@ for day in "$@"; do
   name="backfill-${day}"
   echo "== $day"
   if K get job -n forecats "$name" >/dev/null 2>&1; then
-    status=$(K get job -n forecats "$name" -o jsonpath='{.status.conditions[0].type}' 2>/dev/null || true)
-    if [ "$status" = "Complete" ]; then echo "   already complete; skipping"; continue; fi
-    echo "   rerunning (was $status)"
+    # Every condition, matched whole, as the wait below does it: the first condition
+    # is not reliably a terminal one, so a skip that reads only it never fires and a
+    # re-run deletes a day that already has its panel.
+    conditions=$(K get job -n forecats "$name" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null || true)
+    case " $conditions " in
+      *" Complete "*) echo "   already complete; skipping"; continue ;;
+    esac
+    echo "   rerunning (conditions: ${conditions:-none reported})"
     K delete job -n forecats "$name" >/dev/null
     # Wait for the day's render pod to actually leave the card. A pod that is
     # still terminating holds its VRAM, the scan counts it, and the claim is
@@ -54,11 +59,43 @@ json.dump(job, open(path, "w"))
 PYEOF
   K apply -f "$tmp" >/dev/null
   rm -f "$tmp"
-  # Wait for the whole chain: claim -> render -> publish. The job's own
-  # backoffLimit bounds a day that keeps failing; the alerting reads the same
-  # failure the operator would.
-  K wait --for=condition=complete "job/$name" -n forecats --timeout=40m >/dev/null 2>&1 \
-    || { echo "   FAILED or timed out; stopping the batch" >&2; exit 1; }
+  # Wait for the whole chain: claim -> render -> publish. The bound is the Job's
+  # own activeDeadlineSeconds, read off the object just created. Two places define
+  # that number: activeDeadlineSeconds in
+  # k8s/apps/forecats/templates/nightly-cronjob.yaml, and the run deadline it is
+  # added to there — nightly.run.deadlineSeconds in
+  # k8s/apps/forecats/values.yaml. A minute count written here is a second answer
+  # to "how long may a day take", and the day that takes longest is the one a
+  # backfill exists for — it would abort mid-render.
+  bound=$(K get job -n forecats "$name" -o jsonpath='{.spec.activeDeadlineSeconds}')
+  # The bound is an arithmetic operand below, so a shape the API server's field
+  # type did not admit — empty, whitespace, a command substitution — refuses by
+  # name here instead of surfacing as an arithmetic error.
+  case $bound in
+    ''|*[!0-9]*) echo "   the Job's activeDeadlineSeconds is not a non-negative integer: [$bound]; cannot bound the wait" >&2; exit 1 ;;
+  esac
+  # Slack: the pod's termination grace plus the controller's recording of the
+  # condition this wait watches. No step of the chain may outlast the bound.
+  timeout=$(( bound + 180 ))
+  # `kubectl wait --for=condition=complete` never resolves for a Job that ended on
+  # its Failed condition, so a day that dies in its first second would cost the
+  # whole bound before the batch stopped. Poll both terminal conditions instead,
+  # as the claimer's own loop does in templates/nightly-run-configmap.yaml.
+  deadline=$(( $(date +%s) + timeout ))
+  while :; do
+    # The jsonpath joins the types with spaces and the match keeps them: a Job also
+    # passes through SuccessCriteriaMet and FailureTarget, and a substring cannot
+    # stand in for either terminal condition.
+    conditions=$(K get job -n forecats "$name" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null) \
+      || { echo "   the Job left the namespace without reporting a condition; stopping the batch" >&2; exit 1; }
+    case " $conditions " in
+      *" Complete "*) break ;;
+      *" Failed "*) echo "   FAILED; stopping the batch" >&2; exit 1 ;;
+    esac
+    [ "$(date +%s)" -lt "$deadline" ] \
+      || { echo "   no terminal condition after ${timeout}s; stopping the batch" >&2; exit 1; }
+    sleep 5
+  done
   echo "   published"
 done
 echo "== gallery manifest:"
