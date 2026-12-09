@@ -58,6 +58,12 @@ from PIL import Image
 
 PAYLOADS = {"api.open-meteo.com": {"daily": {"time": ["2026-03-08"]}}}
 
+# The artefacts file the module reads its whole published vocabulary out of, and
+# the keys it holds: enumerated by the file rather than listed here, so a key added
+# there is a case below without a second list to keep in step with it.
+ARTEFACTS = Path(publish_stage.__file__).with_name("published-artefacts.json")
+ARTEFACT_KEYS = sorted(json.loads(ARTEFACTS.read_text(encoding="utf-8")))
+
 # The scene the caption was written from, and so the activity the prompt artefact
 # publishes: the pipeline hands the publish the scene it drew the caption from, so
 # a day's page names the words that were actually sent.
@@ -238,6 +244,24 @@ def strings(record: object):
 def image_size(path: Path) -> tuple[int, int]:
     with Image.open(path) as image:
         return image.size
+
+
+def artefacts(tmp_path: Path, *, drop: str | None = None, **changes: object):
+    """The shipped artefacts file with `changes` applied and `drop` removed, as the module reads it.
+
+    Read back from a file rather than assembled field by field here: the names this
+    module writes are that file's, and a fixture holding its own vocabulary could
+    agree with nothing.
+    """
+    raw = json.loads(ARTEFACTS.read_text(encoding="utf-8"))
+    if drop is not None:
+        del raw[drop]
+    raw.update(changes)
+    directory = tmp_path / "artefacts"
+    directory.mkdir(exist_ok=True)
+    path = directory / ARTEFACTS.name
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return publish_stage._PublishedArtefacts.read(path)
 
 
 def left_edge(path: Path) -> list[tuple[int, int, int]]:
@@ -818,14 +842,23 @@ def test_the_published_artefacts_file_names_every_variant_a_dated_slug():
     file while `variants` carries no such key is a file nothing publishes and a name
     the chart would refuse.
     """
-    spec = json.loads(
-        (Path(publish_stage.__file__).with_name("published-artefacts.json")).read_text(encoding="utf-8")
-    )
+    spec = json.loads(ARTEFACTS.read_text(encoding="utf-8"))
 
     for variant, name in spec["variants"].items():
         assert name.count("{date}") == 1, variant
         assert Path(name).name == name, variant
         assert not name.startswith("."), variant
+
+    # The prompt artefact and the private ones are read by the publish too, and the
+    # line between them is a served file and an unserved one: a `prompt` with no
+    # `{date}` is one artefact every nightly overwrites, and a `{date}` in the two
+    # names a page fetches before it knows a date is a name it cannot fetch at all.
+    for name in (spec["prompt"], *spec["private"]):
+        assert name.count("{date}") == 1, name
+        assert Path(name).name == name, name
+        assert not name.startswith("."), name
+    for field in ("manifest", "freshness"):
+        assert "{date}" not in spec[field], field
 
     for field in ("panel_variant", "tile_variant"):
         assert spec[field] in spec["variants"], field
@@ -851,6 +884,72 @@ def test_a_rendition_the_artefacts_file_does_not_name_refuses_the_day(tmp_path: 
 
     assert list(tmp_path.glob("panel-*")) == []
     assert list(tmp_path.glob("*.json")) == []
+
+
+@pytest.mark.parametrize("key", ARTEFACT_KEYS)
+def test_a_dropped_artefacts_key_names_the_key_and_the_file(tmp_path: Path, key: str):
+    """Every key the module reads is a name it cannot invent, and says which one is gone.
+
+    The file is read at import, so a bare `KeyError` is what every entry point of the
+    pipeline raises — `--help` among them — and it names a Python detail instead of
+    the file to edit and the published artefact that has stopped existing.
+    """
+    with pytest.raises(ValueError, match=f"carries no {key!r} key"):
+        artefacts(tmp_path, drop=key)
+
+
+def test_the_prompt_and_sidecar_names_are_literals_of_their_own_keys():
+    """The two dated names the panel's name does not decide, pinned to the file.
+
+    Both were once `.png` cut off the panel's name with a suffix glued on, which is a
+    second answer that survives an edit of `prompt` or `private`: the whitelist nix
+    renders from that file moves, the file the publish writes does not, and the page
+    fetches the artefact into a 404 while the nightly exits 0.
+    """
+    spec = json.loads(ARTEFACTS.read_text(encoding="utf-8"))
+
+    assert prompt_name(DAY) == spec["prompt"].replace("{date}", DAY.isoformat())
+    assert provenance_name(DAY) == spec["private"][0].replace("{date}", DAY.isoformat())
+
+
+def test_a_renamed_prompt_or_private_key_moves_the_name_the_publish_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Renaming either artefact key renames the file the publish writes.
+
+    The literal equality above would still hold if either name were cut off the
+    panel's name, because the shipped file happens to be shaped that way; this is the
+    case where the two derivations part — the whitelist nix renders from the file
+    moves, and a name derived off the panel goes on writing the old file beside it.
+    """
+    monkeypatch.setattr(
+        publish_stage,
+        "_PUBLISHED",
+        artefacts(tmp_path, prompt="words-{date}.json", private=("how-{date}.json",)),
+    )
+
+    assert prompt_name(DAY) == "words-2026-03-08.json"
+    assert provenance_name(DAY) == "how-2026-03-08.json"
+
+
+def test_a_second_private_artefact_is_refused_until_it_has_its_own_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """One private file is written per day, however long the private list grows.
+
+    A second name there is a second artefact, and writing it under the sidecar's name
+    — or the sidecar under its — is a record that explains nothing about the picture
+    beside it; the refusal sends whoever adds one to the record it carries and the
+    step that writes it.
+    """
+    monkeypatch.setattr(
+        publish_stage,
+        "_PUBLISHED",
+        artefacts(tmp_path, private=("how-{date}.json", "where-{date}.json")),
+    )
+
+    with pytest.raises(ValueError, match="lists 2 private artefacts"):
+        provenance_name(DAY)
 
 
 def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
@@ -1030,6 +1129,42 @@ def test_a_banner_is_not_a_day(tmp_path: Path):
     publish(tmp_path)
 
     assert [entry["day"] for entry in read_gallery(tmp_path)["days"]] == ["2026-03-08"]
+
+
+def test_a_renamed_full_variant_moves_the_gallery_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The days on the wall are the name the file gives the day, whatever that name is.
+
+    The index is read back out of the volume by the same name the publish writes
+    under, because a rename of `variants.full` that left an older pattern behind
+    rewrites the gallery empty on a night that drew every panel: the viewer reports
+    no panel, the run exits 0, and the date is never revisited.
+    """
+    for name in (
+        "wall-2026-03-08.poster.png",
+        "wall-2026-03-07.poster.png",
+        "wall-2026-03-07.poster-banner.png",
+        # The name the file used to carry, which is no day once the file does not.
+        "panel-2026-03-06.png",
+    ):
+        (tmp_path / name).write_bytes(gradient_png(8, 8))
+
+    monkeypatch.setattr(
+        publish_stage,
+        "_PUBLISHED",
+        artefacts(
+            tmp_path,
+            variants={
+                "full": "wall-{date}.poster.png",
+                "banner": "wall-{date}.poster-banner.png",
+                "thumb": "wall-{date}.poster-thumb.png",
+                "eink": "wall-{date}.poster-eink.png",
+            },
+        ),
+    )
+
+    assert publish_stage.retained_days(tmp_path) == (date(2026, 3, 8), date(2026, 3, 7))
 
 
 def test_the_retention_window_is_a_value_and_not_a_deletion(tmp_path, monkeypatch):

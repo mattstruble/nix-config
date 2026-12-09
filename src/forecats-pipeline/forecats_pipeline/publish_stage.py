@@ -47,7 +47,7 @@ whitelist exists to refuse.
 import json
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from os import close, fchmod, replace
 from pathlib import Path
@@ -91,23 +91,124 @@ __all__ = [
     "variant_names",
 ]
 
-# The published vocabulary, read out of the file that ships beside this module:
-# every variant, the name each is written under, which of them is the day's own
-# picture and which the gallery tile, and which of them are device files. nix
-# renders that same file into the viewer's whitelist
-# (`nix/services/k3s.nix`) and the chart refuses a name outside it, so a second
-# copy of the vocabulary here would be a second answer to "what is the banner
-# called" — and the two disagree on the day one of them is edited, which is a
-# panel a page cannot fetch.
-_PUBLISHED = json.loads(
-    (Path(__file__).with_name("published-artefacts.json")).read_text(encoding="utf-8")
-)
-
 # The one part of a published name that moves from day to day.
 _DATE_PLACEHOLDER = "{date}"
 
-FRESHNESS_NAME = "freshness.json"
-GALLERY_NAME = "gallery.json"
+# The artefacts file's own name, spelled out by every refusal that comes out of
+# reading it, because it is the file a person has to edit.
+_PUBLISHED_FILE = "published-artefacts.json"
+
+
+def _required(spec: Mapping[str, object], key: str) -> object:
+    """One key of the artefacts file, or a refusal naming the key and the file.
+
+    The file is read at import, so a bare `KeyError` reaches every entry point of
+    the pipeline including `--help`, and names a Python detail instead of the file
+    to edit and the published artefact that has stopped existing.
+    """
+    if key not in spec:
+        raise ValueError(
+            f"{_PUBLISHED_FILE} carries no {key!r} key; that file is what names every "
+            "published artefact — the publish step writes these names and nix renders "
+            "the viewer's whitelist from the same file — so a key dropped here is an "
+            "artefact nothing writes and a path a page fetches into a 404"
+        )
+    return spec[key]
+
+
+def _around_date(name: str) -> tuple[str, str]:
+    """The name split around the placeholder, as the nightly's run script and the chart's serve pattern split it.
+
+    A name that does not split in two is a name the gallery reads no date out of.
+    """
+    parts = name.split(_DATE_PLACEHOLDER)
+    if len(parts) != 2:
+        raise ValueError(
+            f"{_PUBLISHED_FILE} names a published artefact {name!r}, which carries "
+            f"{len(parts) - 1} {_DATE_PLACEHOLDER} placeholders; a day is one file per "
+            "date, so a dated name holds exactly one and the date is read out of the "
+            "middle of it"
+        )
+    return parts[0], parts[1]
+
+
+@dataclass(frozen=True)
+class _PublishedArtefacts:
+    """The published vocabulary, read out of the file that ships beside this module.
+
+    Every name this module writes is a field of it: the two undated artefacts, every
+    variant, the prompt artefact, the private artefacts, and which variants are the
+    day's own picture, the gallery tile and the device file. Nothing below holds a
+    name of its own, because the same file is what nix renders the viewer's whitelist
+    from (`nix/services/k3s.nix`) and the chart refuses a name outside it; a name
+    kept twice is a second answer to "what is the day called", and the two disagree
+    on the day one of them is edited, which is a panel a page cannot fetch.
+    """
+
+    manifest: str
+    freshness: str
+    variants: Mapping[str, str]
+    panel_variant: str
+    tile_variant: str
+    device_variants: tuple[str, ...]
+    prompt: str
+    private: tuple[str, ...]
+
+    @classmethod
+    def read(cls, path: Path) -> "_PublishedArtefacts":
+        raw: Mapping[str, object] = json.loads(path.read_text(encoding="utf-8"))
+        return cls(
+            manifest=_required(raw, "manifest"),
+            freshness=_required(raw, "freshness"),
+            variants=_required(raw, "variants"),
+            panel_variant=_required(raw, "panel_variant"),
+            tile_variant=_required(raw, "tile_variant"),
+            device_variants=tuple(_required(raw, "device_variants")),
+            prompt=_required(raw, "prompt"),
+            private=tuple(_required(raw, "private")),
+        )
+
+    def template(self, variant: str) -> str:
+        """The variant's published name, with the day placeholder still in it.
+
+        A name built for a variant the file does not carry is a file no page can be
+        shown — the viewer answers the whitelist nix renders from this file and
+        nothing else — so a missing variant is refused at the write instead.
+        """
+        if variant not in self.variants:
+            raise ValueError(
+                f"{_PUBLISHED_FILE} names no {variant!r} variant, so nothing publishes a "
+                "file a page could fetch for it; that file "
+                "(src/forecats-pipeline/forecats_pipeline/published-artefacts.json) is "
+                f"what names a variant, and it holds {', '.join(sorted(self.variants))}"
+            )
+        return self.variants[variant]
+
+    def panel_glob(self) -> str:
+        """What a volume listing asks for to find a day: the full variant around a `*`."""
+        prefix, suffix = _around_date(self.template(self.panel_variant))
+        return f"{prefix}*{suffix}"
+
+    def panel_day_pattern(self) -> re.Pattern[str]:
+        """The full variant's name as the test for "this file is a day", capturing its date.
+
+        The banner and the thumbnail are not days, so the match is on the whole name
+        and not on a prefix — and the whole name is the file's, because a pattern
+        that kept an older one rewrites the gallery empty on a night that drew every
+        panel, and exits 0.
+        """
+        prefix, suffix = _around_date(self.template(self.panel_variant))
+        return re.compile(
+            rf"\A{re.escape(prefix)}(\d{{4}}-\d{{2}}-\d{{2}}){re.escape(suffix)}\Z"
+        )
+
+
+# The one read of the artefacts file: every name this module writes, and every name
+# it looks for on the volume, comes out of this object.
+_PUBLISHED = _PublishedArtefacts.read(Path(__file__).with_name(_PUBLISHED_FILE))
+
+FRESHNESS_NAME = _PUBLISHED.freshness
+GALLERY_NAME = _PUBLISHED.manifest
 
 # The volume keeps every panel, and the gallery lists every panel the volume
 # keeps. A window is a value here rather than a change here: set it to N and the
@@ -124,19 +225,15 @@ THUMB_MAX_PX = 512
 # variant there renames the published file and the served path together, and a key
 # the file no longer carries is refused by `_variant_file` rather than published
 # under a name invented here.
-PANEL_VARIANT = _PUBLISHED["panel_variant"]
-THUMB_VARIANT = _PUBLISHED["tile_variant"]
+PANEL_VARIANT = _PUBLISHED.panel_variant
+THUMB_VARIANT = _PUBLISHED.tile_variant
 
 # The variants written for a piece of hardware rather than for a reader, and so
 # the names a page must never draw: what a browser is shown is the clean render a
 # device file was dithered from. The artefacts file classifies once and carries
 # that classification to the chart, which reads the file and imports no Python;
 # this is the same answer read out of it, not a second one to keep in step.
-DEVICE_VARIANTS: tuple[str, ...] = tuple(_PUBLISHED["device_variants"])
-
-# A day is a full panel under exactly this name. The banner and the thumbnail are
-# not days, so the match is on the whole name and not on a prefix.
-_PANEL_DAY = re.compile(r"\Apanel-(\d{4}-\d{2}-\d{2})\.png\Z")
+DEVICE_VARIANTS: tuple[str, ...] = _PUBLISHED.device_variants
 
 # A cause `_bytes_refusal` grows that is not in this set drops the rendition and
 # publishes the day without it; `_publishable_renditions` states which causes refuse
@@ -144,6 +241,15 @@ _PANEL_DAY = re.compile(r"\Apanel-(\d{4}-\d{2}-\d{2})\.png\Z")
 _DECODE = "decode"
 _SHAPE = "shape"
 _CAUSES_THAT_REFUSE_THE_DAY = frozenset({_DECODE, _SHAPE})
+
+
+def _stamp(template: str, day: date) -> str:
+    """One published name for one day: the artefacts file's name with the date in it.
+
+    The one substitution a name needs, and the same one the nightly's run script and
+    the chart's serve pattern make on the same file.
+    """
+    return template.replace(_DATE_PLACEHOLDER, day.isoformat())
 
 
 def variant_names(day: date) -> dict[str, str]:
@@ -158,29 +264,12 @@ def variant_names(day: date) -> dict[str, str]:
     e-ink derivative is a key and not a schema change: the gallery, and anything
     reading it, takes whatever variants a day holds.
     """
-    stamp = day.isoformat()
-    return {
-        variant: name.replace(_DATE_PLACEHOLDER, stamp)
-        for variant, name in _PUBLISHED["variants"].items()
-    }
+    return {variant: _stamp(name, day) for variant, name in _PUBLISHED.variants.items()}
 
 
 def _variant_file(day: date, variant: str) -> str:
-    """The published name of one variant, or a refusal naming the file to edit.
-
-    A name built here for a variant the artefacts file does not carry is a file no
-    page can be shown — the viewer answers the whitelist nix renders from that file
-    and nothing else — so a missing variant is said at the write instead.
-    """
-    names = variant_names(day)
-    if variant not in names:
-        raise ValueError(
-            f"published-artefacts.json names no {variant!r} variant, so nothing publishes a "
-            "file a page could fetch for it; that file "
-            "(src/forecats-pipeline/forecats_pipeline/published-artefacts.json) is what "
-            f"names a variant, and it holds {', '.join(sorted(names))}"
-        )
-    return names[variant]
+    """The published name of one variant, or a refusal naming the file to edit."""
+    return _stamp(_PUBLISHED.template(variant), day)
 
 
 def rendition_file(day: date, rendition: str) -> str:
@@ -229,11 +318,29 @@ def device_file_name(day: date) -> str:
 
 
 def prompt_name(day: date) -> str:
-    return panel_name(day).removesuffix(".png") + ".prompt.json"
+    """The prompt artefact's name, read from the file the chart renders its whitelist from.
+
+    Never cut off the panel's name: a `prompt` edited in that file moves the served
+    name, and a name derived off the panel moves only one of the two, leaving the
+    page to fetch the new name into a 404 while the publish keeps writing the old.
+    """
+    return _stamp(_PUBLISHED.prompt, day)
 
 
 def provenance_name(day: date) -> str:
-    return panel_name(day).removesuffix(".png") + ".provenance.json"
+    """The provenance sidecar's name: the one private artefact this module writes.
+
+    Read out of the private list for the same reason the prompt artefact is — the
+    panel's name decides neither, and that list is what the viewer refuses to serve.
+    """
+    if len(_PUBLISHED.private) != 1:
+        raise ValueError(
+            f"{_PUBLISHED_FILE} lists {len(_PUBLISHED.private)} private artefacts "
+            f"({', '.join(_PUBLISHED.private) or 'none'}) and this module writes one "
+            "private file per day beside the panel; a second is a second artefact, "
+            "which needs the record it carries and the step that writes it"
+        )
+    return _stamp(_PUBLISHED.private[0], day)
 
 
 def existing_panel(day: date, output_dir: Path) -> Path | None:
@@ -570,15 +677,17 @@ def retained_days(output_dir: Path) -> tuple[date, ...]:
     answering a request must never call this: what it would publish is the set of
     dates, which is household information and not picture information.
     """
+    pattern = _PUBLISHED.panel_day_pattern()
     days = []
-    for candidate in output_dir.glob("panel-*.png"):
-        named = _PANEL_DAY.match(candidate.name)
+    for candidate in output_dir.glob(_PUBLISHED.panel_glob()):
+        named = pattern.match(candidate.name)
         if named is None:
             continue
         try:
             days.append(date.fromisoformat(named.group(1)))
         except ValueError:
-            # `panel-2026-13-45.png` is a file, not a day on the wall.
+            # A date the calendar has never had, sitting between the two halves of
+            # the full variant's name, is a file and not a day on the wall.
             continue
     days.sort(reverse=True)
     return tuple(days if RETAINED_PANEL_DAYS is None else days[:RETAINED_PANEL_DAYS])
