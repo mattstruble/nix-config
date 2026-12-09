@@ -21,11 +21,14 @@ import pytest
 from conftest import DAY, MORNING, REPORT_INBOX, gradient_png
 from forecats_pipeline import publish_stage
 from forecats_pipeline.contracts import (
+    BANNER,
+    PANEL,
     Caption,
     DayContext,
     Occasion,
     PipelineRefusal,
     Published,
+    Rendered,
     Scene,
     Staleness,
     WeatherToday,
@@ -46,13 +49,7 @@ from forecats_pipeline.publish_stage import (
     rendition_file,
     thumb_name,
 )
-from forecats_pipeline.render_stage import (
-    BANNER,
-    PANEL,
-    REPORT_ADDRESS_ENV,
-    Rendered,
-    draw_placeholder,
-)
+from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, draw_placeholder
 from image_processing import SPECTRA6, recolor_image
 from PIL import Image
 

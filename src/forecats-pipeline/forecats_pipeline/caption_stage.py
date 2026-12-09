@@ -26,8 +26,17 @@ import hashlib
 from datetime import date
 
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
-from forecats_pipeline.contracts import Caption, DayContext, Household, Scene, WeatherToday, day_seed
-from forecats_pipeline.render_stage import BANNER, PANEL
+from forecats_pipeline.contracts import (
+    BANNER,
+    PANEL,
+    Caption,
+    DayContext,
+    Household,
+    Rendition,
+    Scene,
+    WeatherToday,
+    day_seed,
+)
 
 __all__ = [
     "PANEL_STYLE",
@@ -64,13 +73,14 @@ DEFAULT_COMPOSITION = "an eye-level view with both animals fully in frame"
 #
 # Keyed by the rendition rather than by the ratio: a caller names the surface it
 # is filling and the ratio it implies travels with the answer. The keys are the
-# renditions' own names, so a clause cannot outlive the surface it frames; the
-# ratio in each clause is read off the rendition, so a surface re-sized to another
-# shape cannot go on being composed for the shape it no longer has.
-COMPOSITION_BY_RENDITION = {
-    PANEL.name: f"Compose for a {PANEL.ratio} landscape picture; keep nothing important "
+# rendition constants themselves, so a clause cannot outlive the surface it frames
+# and no other surface reaches it; the ratio in each clause is read off the
+# rendition, so a surface re-sized to another shape cannot go on being composed for
+# the shape it no longer has.
+COMPOSITION_BY_RENDITION: dict[Rendition, str] = {
+    PANEL: f"Compose for a {PANEL.ratio} landscape picture; keep nothing important "
     "near the edges.",
-    BANNER.name: f"Compose for a {BANNER.ratio} landscape strip; keep the animals' faces on "
+    BANNER: f"Compose for a {BANNER.ratio} landscape strip; keep the animals' faces on "
     "the centre line and nothing important near the top or bottom edges.",
 }
 
@@ -362,7 +372,7 @@ def draft_caption(
     scene: Scene,
     *,
     location: str = "home",
-    rendition: str = PANEL.name,
+    rendition: Rendition = PANEL,
 ) -> Caption:
     """Write the caption for one day, given the scene someone chose for it.
 
@@ -386,8 +396,8 @@ def draft_caption(
         composition_clause = COMPOSITION_BY_RENDITION[rendition]
     except KeyError:
         raise ValueError(
-            f"no composition clause for rendition {rendition!r}; this stage draws "
-            f"{', '.join(sorted(COMPOSITION_BY_RENDITION))}"
+            f"no composition clause for rendition {rendition.name!r}; this stage draws "
+            f"{', '.join(sorted(other.name for other in COMPOSITION_BY_RENDITION))}"
         ) from None
     weather = context.weather
     style = style_for_day(household, context.for_day)

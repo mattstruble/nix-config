@@ -25,7 +25,16 @@ from day_context.weather_open_meteo import OpenMeteoWeatherProvider
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
 from forecats_pipeline.caption_stage import draft_caption, table_scene
-from forecats_pipeline.contracts import Caption, Household, PipelineRefusal, Published, day_seed
+from forecats_pipeline.contracts import (
+    PANEL,
+    RENDITIONS,
+    Caption,
+    Household,
+    PipelineRefusal,
+    Published,
+    Rendered,
+    day_seed,
+)
 from forecats_pipeline.day_context_stage import (
     CachingFetcher,
     PayloadLog,
@@ -45,11 +54,8 @@ from forecats_pipeline.publish_stage import (
 )
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
-    PANEL,
-    RENDITIONS,
     REPORT_ADDRESS_ENV,
     FakeRenderer,
-    Rendered,
     Renderer,
     SdCliRenderer,
     SdCliSettings,
@@ -234,7 +240,7 @@ def run_nightly(
     # line a rendition changes, and it is the line that names the shape to draw.
     captions = {
         rendition.name: draft_caption(
-            context, household, scene, location=location.name, rendition=rendition.name
+            context, household, scene, location=location.name, rendition=rendition
         )
         for rendition in RENDITIONS
     }

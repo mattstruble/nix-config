@@ -59,15 +59,18 @@ from typing import assert_never
 from PIL import Image
 
 from forecats_pipeline.contracts import (
+    BANNER,
+    PANEL,
     Caption,
     DayContext,
     PipelineRefusal,
     Published,
+    Rendered,
     Scene,
     Staleness,
 )
 from forecats_pipeline.overlay_stage import panel_occasion
-from forecats_pipeline.render_stage import BANNER, PANEL, REPORT_ADDRESS_ENV, Rendered
+from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV
 from image_processing import SPECTRA6, recolor_image
 
 __all__ = [
@@ -669,7 +672,7 @@ def _bytes_refusal(source: Rendered) -> tuple[_ByteCause, str] | None:
     missing. The shape is checked against the rendition because `Rendered.width_px`
     echoes the `-W` the CLI was handed, never what it wrote; that those two can ever
     be equal is an external fact about the pinned sd-cli build — measured at both
-    rendition shapes, see the note beside `render_stage.RENDITIONS` — and nothing in
+    rendition shapes, see the note beside `contracts.RENDITIONS` — and nothing in
     this repo can confirm it.
 
     `DecompressionBombError` is named in the `except` because it subclasses

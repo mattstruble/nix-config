@@ -4,6 +4,11 @@ Every stage returns either a value or a PipelineRefusal. A refusal is data, not
 an exception, because "the weather service was down" and "today has nothing in
 it" must not look the same to the thing that decides whether to publish.
 
+The surfaces a day is drawn for are stated here for the same reason the refusal
+kinds are: the caption stage composes for one and the render stage draws one, and
+a stage that had to import the render stage to name the surface it is writing for
+could not become a node of its own — the rule `WeatherToday` states for the values.
+
 Two rules are stated here as well, because more than one stage derives from
 each: the seed a date is drawn by, and the printable-character rule a text
 carries. A second copy of either is how two stages drift — a re-rendered date
@@ -21,15 +26,23 @@ rests on.
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from math import gcd
 from pathlib import Path
 
+from image_processing import PANEL_SIZE
+
 __all__ = [
+    "BANNER",
+    "PANEL",
+    "RENDITIONS",
     "Caption",
     "DayContext",
     "Occasion",
     "Pet",
     "PipelineRefusal",
     "Published",
+    "Rendered",
+    "Rendition",
     "Staleness",
     "WeatherToday",
     "Household",
@@ -299,6 +312,88 @@ class Caption:
     text: str
     template_hash: str
     style: str
+
+
+@dataclass(frozen=True)
+class Rendition:
+    """One surface the day is drawn for, and the shape it is drawn at.
+
+    The constants below are what `COMPOSITION_BY_RENDITION` in the caption stage
+    is keyed by: a surface added here with no clause there is a caption stage that
+    refuses, not a picture drawn at one shape and published under another.
+
+    The sizes are measurements and not preferences. The panel is the e-ink
+    display's 5:3 because the display is the surface the archive is kept for. The
+    banner is 1536x512: of the two 3:1 sizes tried on 2026-12-05 the wider held
+    identity and line work at 232 s on a TITAN, and the narrower 1440x480 fallback
+    the decision carried was never needed.
+    """
+
+    name: str
+    width_px: int
+    height_px: int
+
+    def __post_init__(self) -> None:
+        if not self.name.strip() or self.width_px <= 0 or self.height_px <= 0:
+            raise ValueError(
+                f"{self.name!r} is not a rendition: it needs the name of the surface "
+                "it is drawn for and a positive width and height to draw it at"
+            )
+
+    @property
+    def ratio(self) -> str:
+        """The shape in the reduced `W:H` form a caption names a frame in.
+
+        A diffusion model draws one seed at one aspect ratio and is told which
+        one in words, so the words are arithmetic on the size the pixels are
+        drawn at: a re-sized surface changes them and nothing else can.
+        """
+        divisor = gcd(self.width_px, self.height_px)
+        return f"{self.width_px // divisor}:{self.height_px // divisor}"
+
+
+# Measured against the pinned sd-cli (532d2c1), not only asked of it: on a TITAN on
+# 2026-12-07 `-W 800 -H 480` and `-W 1536 -H 512` each wrote exactly the requested
+# pixels, with none of the latent-grid rounding a diffusion CLI commonly applies —
+# which is what makes the panel's shape, no multiple of 64, worth asking about. The
+# publish gate compares a finished render's decoded shape to these two numbers
+# (`publish_stage._bytes_refusal`), so it holds for a build measured this way alone.
+
+# The device file is this rendition dithered with nothing resized between them, so
+# the shape is the Spectra6 glass's own — `image_processing.PANEL_SIZE` — and not a
+# preference this file holds alone.
+PANEL = Rendition("panel", PANEL_SIZE.width, PANEL_SIZE.height)
+BANNER = Rendition("banner", 1536, 512)
+
+# Drawn in this order, and the panel first: it is the file a day is named by, and
+# the bytes every derived rendition is cut from.
+RENDITIONS: tuple[Rendition, ...] = (PANEL, BANNER)
+
+
+@dataclass(frozen=True)
+class Rendered:
+    """One rendition that exists, and what it took to draw it.
+
+    `weights` and `reference_photos` are paths, not digests: a provenance field
+    must not cost a read of the 18 GB it describes, and the digests of what is on
+    the volume are the placement step's job (`stage_inputs.py`), taken when the
+    bytes arrived.
+
+    `placeholder_reason` is set when nothing was drawn. It rides on the value
+    rather than beside it because a flat colour that cannot be told from a render
+    afterwards is the state this record exists to prevent.
+    """
+
+    rendition: str
+    image_path: Path
+    renderer: str
+    prompt: str
+    seed: int
+    width_px: int
+    height_px: int
+    weights: tuple[str, ...]
+    reference_photos: tuple[Path, ...]
+    placeholder_reason: str | None = None
 
 
 @dataclass(frozen=True)
