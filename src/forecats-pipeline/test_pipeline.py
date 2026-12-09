@@ -50,6 +50,8 @@ from forecats_pipeline.pipeline import (
     FOR_DAY_ENV,
     PANEL_FONT_ENV,
     RESEARCH_ENDPOINT_ENV,
+    PlaceholderDayRefusal,
+    RetryableDayRefusal,
     Skipped,
     main,
     run_nightly,
@@ -460,7 +462,7 @@ def test_a_banner_that_refused_for_a_cause_a_retry_could_change_refuses_the_nigh
     """
     outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[BANNER.name]))
 
-    assert isinstance(outcome, PipelineRefusal)
+    assert isinstance(outcome, RetryableDayRefusal)
     assert outcome.stage == "render"
     assert "the card went away" in outcome.reason
     assert panel_name(DAY) in outcome.reason
@@ -483,9 +485,9 @@ def test_a_cli_killed_mid_render_refuses_the_night_for_the_retry(tmp_path: Path)
 
     outcome = run(tmp_path / "panels", renderer=renderer, household=household)
 
-    assert isinstance(outcome, PipelineRefusal)
+    assert isinstance(outcome, RetryableDayRefusal)
+    assert outcome.stage == "render"
     assert "exited 139" in outcome.reason
-    assert "a second attempt could answer differently" in outcome.reason
     assert list((tmp_path / "panels").iterdir()) == []
 
 
@@ -500,9 +502,9 @@ def test_a_cli_no_host_holds_refuses_the_day_without_spending_the_retry(tmp_path
 
     outcome = run(tmp_path / "panels", renderer=renderer, household=household)
 
-    assert isinstance(outcome, PipelineRefusal)
+    assert isinstance(outcome, PlaceholderDayRefusal)
+    assert outcome.stage == "render"
     assert "could not run" in outcome.reason
-    assert "a day no later run would redraw" in outcome.reason
     assert list((tmp_path / "panels").iterdir()) == []
 
 
@@ -527,9 +529,9 @@ def test_a_spawn_that_failed_on_pressure_refuses_the_night_for_the_retry(
 
     outcome = run(tmp_path / "panels", renderer=renderer, household=household)
 
-    assert isinstance(outcome, PipelineRefusal)
+    assert isinstance(outcome, RetryableDayRefusal)
+    assert outcome.stage == "render"
     assert "could not run" in outcome.reason
-    assert "a second attempt could answer differently" in outcome.reason
     assert list((tmp_path / "panels").iterdir()) == []
 
 
@@ -544,7 +546,7 @@ def test_a_panel_that_refused_refuses_the_day_so_a_later_run_draws_it(tmp_path: 
     """
     outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[PANEL.name]))
 
-    assert isinstance(outcome, PipelineRefusal)
+    assert isinstance(outcome, RetryableDayRefusal)
     assert outcome.stage == "render"
     assert panel_name(DAY) in outcome.reason
     assert list(tmp_path.iterdir()) == []
@@ -564,7 +566,7 @@ def test_a_panel_that_refused_for_a_terminal_cause_is_never_published_either(
     """
     outcome = run(tmp_path, renderer=SelectiveRenderer(terminal_refuses=[PANEL.name]))
 
-    assert isinstance(outcome, PipelineRefusal)
+    assert isinstance(outcome, PlaceholderDayRefusal)
     assert outcome.stage == "render"
     assert panel_name(DAY) in outcome.reason
     assert list(tmp_path.iterdir()) == []

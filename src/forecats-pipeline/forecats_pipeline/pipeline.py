@@ -13,7 +13,7 @@ stub feed and a fake renderer and no GPU in sight.
 
 import argparse
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -247,46 +247,25 @@ def run_nightly(
         output_dir=output_dir,
     )
     if isinstance(drawn, PipelineRefusal):
-        # A cause a redraw could answer differently, so the attempt fails and says so:
-        # the render Job fails, the claimer sees the failure, and its next attempt draws
-        # the whole day again. Nothing of this run is left on the volume — the panel it
-        # did draw goes back with the refusal, because the file a day is named by is the
-        # one thing that would have made the retry impossible.
-        return PipelineRefusal(
-            stage="render",
-            reason=(
-                f"{day} was not drawn — {drawn.reason} — and the cause is one a second "
-                "attempt could answer differently; nothing is published as "
-                f"{panel_name(day)}, so the date is left for that attempt to draw"
-            ),
-        )
+        # `_draw_day` took this run's bytes back on the way out, so there is nothing
+        # here to unwrite: the panel it did draw is the file that would have made the
+        # next attempt impossible, and it is already gone.
+        return retryable_day_refusal(day, drawn.reason)
 
     panel = drawn[PANEL.name]
     if panel.placeholder_reason is not None:
-        # A placeholder exists so that one refused drawing does not take the other
-        # down, and the two renditions are not alike: the banner hangs beside the
-        # day, the panel is the day, and a flat one is refused here for the cost
-        # `publish_stage._panel_of` states. Refusing keeps the date redrawable, and
-        # every byte this run drew goes with the refusal: a flat colour in the
-        # published directory is a file a hand may hang.
+        # The two renditions are not alike: the banner hangs beside the day, the panel
+        # is the day, and a flat one is refused here for the cost
+        # `publish_stage._panel_of` states. Every byte this run drew goes with the
+        # refusal: a flat colour in the published directory is a file a hand may hang.
         _discard(drawn)
-        # One copy of each reason: the two renders of one day usually fail for one
-        # cause — a diffusion CLI no host holds, a driver that will not start — and a
-        # nightly's whole output is the one line it leaves in a log.
-        causes = list(
-            dict.fromkeys(
-                entry.placeholder_reason
+        return placeholder_day_refusal(
+            day,
+            [
+                reason
                 for entry in drawn.values()
-                if entry.placeholder_reason is not None
-            )
-        )
-        return PipelineRefusal(
-            stage="render",
-            reason=(
-                f"the {PANEL.name} for {day} was not drawn — {'; '.join(causes)} — and a "
-                f"placeholder published as {panel_name(day)} is a day no later run would "
-                "redraw; the date is left unwritten, so a later run draws it"
-            ),
+                if (reason := entry.placeholder_reason) is not None
+            ],
         )
 
     # The overlay is opt-in: pass a font and the numbers are drawn by us and
@@ -389,6 +368,60 @@ def _draw_day(
             )
         drawn[rendition.name] = outcome
     return drawn
+
+
+@dataclass(frozen=True)
+class RetryableDayRefusal(PipelineRefusal):
+    """A refused day whose cause is one the claimer's next attempt may answer.
+
+    The kind is the decision `_draw_day` made by type, so whether the night's retry is
+    worth spending never turns on reading the sentence an operator is shown.
+    """
+
+
+@dataclass(frozen=True)
+class PlaceholderDayRefusal(PipelineRefusal):
+    """A refused day whose panel came back a placeholder.
+
+    Only a `TerminalRenderRefusal` draws a placeholder, so a second attempt answers
+    this cause word for word and the night keeps its retry; the day is refused because
+    the panel's name is the file every later run stops at.
+    """
+
+
+def retryable_day_refusal(day: date, cause: str) -> RetryableDayRefusal:
+    """The refusal of a day a second attempt may yet draw.
+
+    A nightly's whole output is the one line it leaves in a log, so the line names the
+    cause the render answered with and the file nothing was written to — the panel's
+    name, because that file is the one that would have ended the day.
+    """
+    return RetryableDayRefusal(
+        stage="render",
+        reason=(
+            f"{day} was not drawn — {cause} — and the cause is one a second attempt "
+            f"could answer differently; nothing is published as {panel_name(day)}, so "
+            "the date is left for that attempt to draw"
+        ),
+    )
+
+
+def placeholder_day_refusal(day: date, causes: Iterable[str]) -> PlaceholderDayRefusal:
+    """The refusal of a day whose only drawable output was a placeholder for the panel.
+
+    One copy of each cause: the two renders of one day usually fail for one cause — a
+    diffusion CLI no host holds, a driver that will not start — and a nightly leaves one
+    line in a log.
+    """
+    joined = "; ".join(dict.fromkeys(causes))
+    return PlaceholderDayRefusal(
+        stage="render",
+        reason=(
+            f"the {PANEL.name} for {day} was not drawn — {joined} — and a placeholder "
+            f"published as {panel_name(day)} is a day no later run would redraw; the "
+            "date is left unwritten, so a later run draws it"
+        ),
+    )
 
 
 def _discard(drawn: Mapping[str, Rendered]) -> None:
