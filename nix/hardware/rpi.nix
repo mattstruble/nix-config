@@ -58,6 +58,20 @@ in
 
       sdImage = {
         compressImage = false;
+
+        # The root fs is sized to its contents plus a gap; on a 64 GB card that
+        # leaves the root partition nearly full from the first deploy. Bake it
+        # at 15 GB so a card is usable even if expand-root-partition fails at
+        # first boot — which it did, silently, in the pre-NTP window where
+        # journald has nothing. The service still grows it to fill the card
+        # when it works.
+        preBuildCommands = ''
+          if [ ! -w "$root_fs" ]; then
+            cp --no-preserve=mode "$root_fs" ./root-fs.img
+            root_fs=./root-fs.img
+          fi
+          resize2fs $root_fs 15G
+        '';
         populateRootCommands = lib.mkBefore (
           if bootstrapAgeKey != "" then
             ''
