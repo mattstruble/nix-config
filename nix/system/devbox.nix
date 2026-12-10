@@ -106,12 +106,17 @@
           # model drives that session, so root on this host must need the
           # interactive password the agent has none of. The fleet's passwordless
           # rule stays for every other host.
-          # deploy-rs activates a generation by running
+          # The fleet grant is emptied via the named option, NOT by overriding
+          # extraRules: nixpkgs' root and wheel ALL rules live in that same
+          # list, and an override would delete them with it. deploy-rs
+          # activates a generation by running
           # `sudo -u root <store-path>/activate-rs activate|wait` as the ssh
           # user, so that one call is passwordless. Store paths are root-owned
           # and immutable and mestruble is not a trusted user here, so nothing
-          # mestruble can create matches the rule.
-          security.sudo.extraRules = lib.mkForce [
+          # mestruble can create matches the rule. Plain assignment, so this
+          # list MERGES with nixpkgs' defaults instead of replacing them.
+          struble.passwordlessSudo.users = [ ];
+          security.sudo.extraRules = [
             {
               users = [ "mestruble" ];
               commands = [
