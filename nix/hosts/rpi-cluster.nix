@@ -17,9 +17,9 @@ let
 
   hostRoles = {
     sevro = [ "devbox" ];
-    thistle = [ ];
-    pebble = [ ];
-    clown = [ ];
+    thistle = [ "devbox" ];
+    pebble = [ "devbox" ];
+    clown = [ "devbox" ];
   };
 
   mkRpiModules = name: {

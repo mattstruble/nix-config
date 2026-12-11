@@ -19,7 +19,6 @@ host=$1
 build_host=${2:-roque}
 
 repo=/var/tmp/nix-config-rpi-build
-key=/var/tmp/rpi-cluster-age-key
 
 # --no-perms: the tree holds symlinks (e.g. .envrc) and the macOS rsync
 # lchmod on them exits 23 against the Linux target, killing the build under
@@ -33,22 +32,20 @@ ssh "$build_host" "mkdir -p /var/tmp/nix-config-rpi-clones/dotfiles /var/tmp/nix
 rsync -a --no-perms --delete "$HOME/dotfiles/" "$build_host:/var/tmp/nix-config-rpi-clones/dotfiles/"
 rsync -a --no-perms --delete "$HOME/llm-wiki/" "$build_host:/var/tmp/nix-config-rpi-clones/llm-wiki/"
 
-ssh "$build_host" "sudo bash -s" <<'REMOTE'
-set -e
-key=/var/tmp/rpi-cluster-age-key
-repo=/var/tmp/nix-config-rpi-build
-# unlink first: with fs.protected_regular=2, root cannot O_CREAT a stale
-# key file left by an interrupted run in this sticky directory
-rm -f $key
+# The age key decrypts LOCALLY (this Mac is a recipient of
+# rpi-cluster-secrets.yaml) and stages on the build host. The old path
+# root-decrypted remotely via roque's host key, which needed passwordless
+# sudo roque no longer grants.
+key_stage=/var/tmp/rpi-cluster-age-key
+rm -f "$key_stage"
 SOPS_AGE_KEY=$(nix shell nixpkgs#ssh-to-age -c ssh-to-age -private-key < /etc/ssh/ssh_host_ed25519_key) \
-  nix shell nixpkgs#sops -c sops -d --extract '["rpi-cluster/age-key"]' $repo/nix/hosts/rpi-cluster-secrets.yaml > $key
-chown mestruble $key
-chmod 600 $key
-REMOTE
+  nix shell nixpkgs#sops -c sops -d --extract '["rpi-cluster/age-key"]' nix/hosts/rpi-cluster-secrets.yaml > "$key_stage"
+rsync -a --no-perms "$key_stage" "$build_host:/var/tmp/rpi-cluster-age-key"
+rm -f "$key_stage"
 
 # $key/$repo/$host are expanded client-side on purpose
 # shellcheck disable=SC2029
-out=$(ssh "$build_host" "RPI_CLUSTER_AGE_KEY_FILE=$key RPI_DOTFILES_SRC=/var/tmp/nix-config-rpi-clones/dotfiles RPI_LLM_WIKI_SRC=/var/tmp/nix-config-rpi-clones/llm-wiki nix build --impure -L --no-link --print-out-paths $repo#nixosConfigurations.$host.config.system.build.sdImage" | tail -n1)
+out=$(ssh "$build_host" "RPI_CLUSTER_AGE_KEY_FILE=/var/tmp/rpi-cluster-age-key RPI_DOTFILES_SRC=/var/tmp/nix-config-rpi-clones/dotfiles RPI_LLM_WIKI_SRC=/var/tmp/nix-config-rpi-clones/llm-wiki nix build --impure -L --no-link --print-out-paths $repo#nixosConfigurations.$host.config.system.build.sdImage" | tail -n1)
 echo "built $out"
 
 # --partial --inplace: a several-GB image takes longer than one sitting, and
@@ -57,4 +54,4 @@ rsync -a --partial --inplace "$build_host:$out/sd-image/$host.img" "result-$host
 echo "wrote result-$host.img"
 
 # shellcheck disable=SC2029
-ssh "$build_host" "rm -f $key"
+ssh "$build_host" "rm -f /var/tmp/rpi-cluster-age-key"
