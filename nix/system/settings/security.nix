@@ -43,6 +43,13 @@
                       command = "/nix/store/*/activate-rs";
                       options = [ "NOPASSWD" ];
                     }
+                    # A dropped connection leaves deploy-rs's cancel marker
+                    # behind, and a stale marker cancels the next deploy of
+                    # the same closure before it starts.
+                    {
+                      command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-cancel-????????????????????????????????";
+                      options = [ "NOPASSWD" ];
+                    }
                     {
                       command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-canary-????????????????????????????????";
                       options = [ "NOPASSWD" ];

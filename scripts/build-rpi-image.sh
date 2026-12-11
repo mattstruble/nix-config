@@ -29,6 +29,7 @@ rsync -a --no-perms --delete --exclude .git --exclude 'result*' ./ "$build_host:
 # The dev-box home out-of-store-links into ~/dotfiles and reads ~/llm-wiki;
 # a card without them fails its first home-manager activation. Sync the clones
 # to the build host so the image bakes them into /home/mestruble.
+ssh "$build_host" "mkdir -p /var/tmp/nix-config-rpi-clones/dotfiles /var/tmp/nix-config-rpi-clones/llm-wiki"
 rsync -a --no-perms --delete "$HOME/dotfiles/" "$build_host:/var/tmp/nix-config-rpi-clones/dotfiles/"
 rsync -a --no-perms --delete "$HOME/llm-wiki/" "$build_host:/var/tmp/nix-config-rpi-clones/llm-wiki/"
 
