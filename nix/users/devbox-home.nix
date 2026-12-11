@@ -35,7 +35,6 @@
             # back to its rules.
             programs.pi-extensions.decider.enable = false;
 
-            # The gateway arrives in a later slice of the sandbox plan.
             programs.pi-extensions.memory.enable = false;
 
             # The credential helper below is the push credential.
