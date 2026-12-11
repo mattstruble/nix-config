@@ -26,6 +26,12 @@ key=/var/tmp/rpi-cluster-age-key
 # set -e; nothing in the synced tree needs preserved modes.
 rsync -a --no-perms --delete --exclude .git --exclude 'result*' ./ "$build_host:$repo/"
 
+# The dev-box home out-of-store-links into ~/dotfiles and reads ~/llm-wiki;
+# a card without them fails its first home-manager activation. Sync the clones
+# to the build host so the image bakes them into /home/mestruble.
+rsync -a --no-perms --delete "$HOME/dotfiles/" "$build_host:/var/tmp/nix-config-rpi-clones/dotfiles/"
+rsync -a --no-perms --delete "$HOME/llm-wiki/" "$build_host:/var/tmp/nix-config-rpi-clones/llm-wiki/"
+
 ssh "$build_host" "sudo bash -s" <<'REMOTE'
 set -e
 key=/var/tmp/rpi-cluster-age-key
@@ -41,7 +47,7 @@ REMOTE
 
 # $key/$repo/$host are expanded client-side on purpose
 # shellcheck disable=SC2029
-out=$(ssh "$build_host" "RPI_CLUSTER_AGE_KEY_FILE=$key nix build --impure -L --no-link --print-out-paths $repo#nixosConfigurations.$host.config.system.build.sdImage" | tail -n1)
+out=$(ssh "$build_host" "RPI_CLUSTER_AGE_KEY_FILE=$key RPI_DOTFILES_SRC=/var/tmp/nix-config-rpi-clones/dotfiles RPI_LLM_WIKI_SRC=/var/tmp/nix-config-rpi-clones/llm-wiki nix build --impure -L --no-link --print-out-paths $repo#nixosConfigurations.$host.config.system.build.sdImage" | tail -n1)
 echo "built $out"
 
 # --partial --inplace: a several-GB image takes longer than one sitting, and

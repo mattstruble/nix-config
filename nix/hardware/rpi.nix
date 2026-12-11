@@ -9,6 +9,12 @@ let
   # created — the image is unreachable by any means.
   bootstrapAgeKey = builtins.getEnv "RPI_CLUSTER_AGE_KEY_FILE";
 
+  # The dev-box home out-of-store-links into ~/dotfiles and reads ~/llm-wiki;
+  # without them the first home-manager activation hard-fails on the dangling
+  # links. Set by scripts/build-rpi-image.sh; empty for a bare nix build.
+  dotfilesSrc = builtins.getEnv "RPI_DOTFILES_SRC";
+  llmWikiSrc = builtins.getEnv "RPI_LLM_WIKI_SRC";
+
 in
 {
   flake.modules.nixos.rpi-hardware =
@@ -72,8 +78,9 @@ in
           fi
           resize2fs $root_fs 15G
         '';
+
         populateRootCommands = lib.mkBefore (
-          if bootstrapAgeKey != "" then
+          (if bootstrapAgeKey != "" then
             ''
               mkdir -p ./files/var/lib/sops-nix
               install -m 600 ${/. + bootstrapAgeKey} ./files/var/lib/sops-nix/key.txt
@@ -81,6 +88,13 @@ in
           else
             ''
               echo 'WARNING: RPI_CLUSTER_AGE_KEY_FILE not set — this image cannot decrypt its user passwords on first boot and cannot be sshed into; build it with just build-rpi' >&2
+            '')
+          + lib.optionalString (dotfilesSrc != "") ''
+              mkdir -p ./files/home/mestruble
+              cp -a ${dotfilesSrc} ./files/home/mestruble/dotfiles
+              cp -a ${llmWikiSrc} ./files/home/mestruble/llm-wiki
+              # uid/gid of mestruble on the card; the populate runs as root.
+              chown -R 1000:users ./files/home/mestruble
             ''
         );
       };
