@@ -22,6 +22,11 @@
         ];
       };
 
+      programs.direnv = {
+        enable = true;
+        enableZshIntegration = true;
+      };
+
       programs.zoxide = {
         enable = true;
         enableZshIntegration = true;
@@ -81,7 +86,13 @@
               ${pkgs.gnupg}/bin/gpgconf --launch gpg-agent
           fi
 
-          export PATH=/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH
+          # The wrappers dir must stay ahead of sw/bin: sw/bin/sudo is the
+          # unwrapped store binary (no setuid bit) and shadows the setuid
+          # wrapper if it comes first, which sudo refuses with "must be owned
+          # by uid 0". The nix dirs are already in the base PATH from
+          # /etc/zshenv; this only keeps them there when a wrapper reordered
+          # something ahead of them.
+          export PATH=/run/wrappers/bin:/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH
           if [ -e '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh' ]; then
               . '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh'
           fi
