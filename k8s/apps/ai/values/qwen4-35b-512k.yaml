@@ -1,0 +1,65 @@
+models:
+  # Qwen4-35B-A3B (Q4_K_XL) at 512k context — the planner/coder endpoint,
+  # taking flash-next's role (its entry goes enable: false when this one
+  # verifies; the benchmark's contender bar cleared on every gate: decode
+  # 2.1x, prefill 1.6x, needle 6/6 @262k, coding probe parity 15/15).
+  #
+  # Q4_K_XL (Unsloth UD, 99.5%-class) for the quant ceiling: at depth it
+  # costs nothing (123 vs 121 t/s @262k) and its PLE table is 11.5 GiB
+  # (IQ4_NL, inside shard 2) — half the IQ3_S build's 21.8 GiB Q8_0 table.
+  # Deep sessions stream cold experts from RAM, which is the whole point of
+  # the deep slots; the one-card ceiling measured to the FULL native 1M
+  # window, so a 2-GPU variant does not exist for this model.
+  qwen4-35b-512k:
+    enable: true
+    engine: strata-q4lite
+    nixBinary: true
+    lifecycle: on-demand
+    # Deep sessions are long-lived by nature (a coding/planning session pays
+    # a full re-prefill if the card is taken mid-flight), so a longer ttl than
+    # the reviewer's 1800s: four hours covers a work session including
+    # meetings, and the card is still back overnight.
+    ttlSeconds: 3600
+    coldStartSeconds: 240
+    memoryRequest: 24Gi
+    # 11.5 GiB PLE + expert streaming (the arena shares VRAM with the KV) +
+    # KV growing to ~5.4 GiB at 512k + checkpoint parking headroom.
+    memoryLimit: 48Gi
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    gpu: "0,1"
+    gpuIndex: "0"
+    family: qwen
+    model: qwen4-35b-512k
+    port: 8562
+    modelName: "qwen4-35b-512k"
+    nixBinary: true
+    chatTemplate: false
+    strataConfig:
+      args:
+        - "--pack"
+        - "/data/qwen4-35b/UD-Q4_K_XL/pack-q4kxl"
+        - "--native"
+        - "/data/qwen4-35b/UD-Q4_K_XL/q4kxl-trunk40.gguf"
+        - "--native-dense-gguf"
+        - "/data/qwen4-35b/UD-Q4_K_XL/q4kxl-trunk40.gguf"
+        - "--ple-gguf"
+        - "/data/qwen4-35b/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+        - "--expert-profile"
+        - "/data/qwen4-35b/UD-Q4_K_XL/expert-profile.bin"
+        - "--mtp"
+        - "/data/qwen4-35b/mtp/rt"
+        - "--spec"
+        - "3"
+        - "--prefill"
+        - "2048"
+        - "--kv"
+        - "int8"
+        - "--kv-grow"
+        - "--max-context"
+        - "524288"
+      cwd: /data/qwen4-35b/UD-Q4_K_XL
+      tokenizer: /data/qwen4-35b/UD-Q4_K_XL/pack-q4kxl/tokenizer
+      model_name: qwen4-35b-512k
+      log: /var/log/llama.log
+      idle_unload_s: 0
+      lazy_load: false

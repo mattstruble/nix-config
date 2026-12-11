@@ -1,0 +1,85 @@
+models:
+  # Qwen4-35B-A3B on the Strata q4_lite engine (v0.2.29 serve stack) — the
+  # reviewer-tier / dispatch endpoint, replacing the Qwen3.6-35B-A3B slot (its
+  # entry goes enable: false after this endpoint verifies through the gateway;
+  # its GGUF stays on the PVC as the fallback). Benchmark 2026-12-11 (the
+  # qwen4-35b-a3b-benchmark plan map): decode 128-149 t/s at shallow depth,
+  # 121 @262k, needle 6/6 at every depth, tool gate 10/10, coding probe 15/15,
+  # 401-request stability pass with zero errors.
+  #
+  # IQ3_S (GSQ-RCO, 99.1% of base) because the reviewer's operating zone is
+  # 80-140k sessions and its 12.2 GiB expert arena fits entirely in VRAM
+  # there — Q4_K_XL streams experts even shallow and pays ~20-30% decode for
+  # it (149 vs 121 @32k). Full quality numbers and the quant decision in the
+  # plan map.
+  #
+  # engine: strata-q4lite -> the same strata pod body rendered by
+  # templates/_strataDeployment.tpl with the q4 bundle (engine + v0.2.29
+  # serve stack, _strata-q4.nix): the server reads a config JSON rendered
+  # into the {{ name }}-strata-config ConfigMap and is PID 1 (SIGTERM drains;
+  # no STRATA_EXECV dance). Weights/pack/MTP live on the models PVC under
+  # /data/qwen4-35b/, pre-populated by the benchmark round.
+  qwen4-35b:
+    enable: true
+    engine: strata-q4lite
+    nixBinary: true
+    lifecycle: on-demand
+    # The tiered-review contract (decisions/2026-11-13-tiered-review-loop):
+    # this model reviews every orchestrator wave, so a wave must not pay the
+    # wake after lunch. Same 1800s the strata and old-35B entries carry.
+    ttlSeconds: 1800
+    # Same-shape loader precedent (the old-35B's 17G GGUF measures 80-240s
+    # through the same PVC; this pack loads ~12 GiB of experts plus a 21.8G
+    # PLE table). The pod-level measurement ticket refines this before the
+    # first real wake - a placeholder that matches the same-loader precedent,
+    # not a measurement.
+    coldStartSeconds: 240
+    # No reclaimCostSeconds: not measured yet, and an invented figure would
+    # be indistinguishable from a measured one (see the qwen3-6-35b entry).
+    memoryRequest: 24Gi
+    # The PLE table rides the page cache (evictable) and the arena is anon;
+    # the limit tracks the measured working set plus headroom for a 256k
+    # session's KV (~2.7 GiB int8) and checkpoint parking.
+    memoryLimit: 44Gi
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    gpu: "0,1"
+    gpuIndex: "0"
+    family: qwen
+    model: qwen4-35b
+    port: 8561
+    modelName: "qwen4-35b"
+    nixBinary: true
+    chatTemplate: false
+    strataConfig:
+      # engine args. --gpu is NOT here: the strata-config ConfigMap injects
+      # cfg["gpu"]=0 (the container-local index - CDI exposes only the pinned
+      # card). Absolute /data paths: the engine's cwd is the model directory.
+      args:
+        - "--pack"
+        - "/data/qwen4-35b/pack-iq3s"
+        - "--native"
+        - "/data/qwen4-35b/qwen4-35b-trunk40.gguf"
+        - "--native-dense-gguf"
+        - "/data/qwen4-35b/qwen4-35b-trunk40.gguf"
+        - "--ple-gguf"
+        - "/data/qwen4-35b/Qwen4-35B-A3B-ngram-Q8_0.gguf"
+        - "--expert-profile"
+        - "/data/qwen4-35b/expert-profile.bin"
+        - "--mtp"
+        - "/data/qwen4-35b/mtp/rt"
+        # draft 2: the A/B winner at the agentic/review shape (124.4-tunable)
+        - "--spec"
+        - "2"
+        - "--prefill"
+        - "2048"
+        - "--kv"
+        - "int8"
+        - "--kv-grow"
+        - "--max-context"
+        - "262144"
+      cwd: /data/qwen4-35b
+      tokenizer: /data/qwen4-35b/pack-iq3s/tokenizer
+      model_name: qwen4-35b
+      log: /var/log/llama.log
+      idle_unload_s: 0
+      lazy_load: false
