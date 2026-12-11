@@ -189,6 +189,7 @@ in
       # render a strata model rather than mounting an empty path.
       strataBundleValuesText = ''
         strataBundle: ${builtins.unsafeDiscardStringContext cfg.aiChart.strataBundle}
+        strataQ4Bundle: ${builtins.unsafeDiscardStringContext cfg.aiChart.strataQ4Bundle}
       '';
       # Same rule for the swap head-end bundle (llama-swap + swapk8s): retained
       # because `system.build.swapHeadEnd` is in the toplevel closure, so the
@@ -1226,6 +1227,16 @@ in
             keeps it out of the garbage collector's reach. Left empty, any
             enabled engine: strata model fails to render rather than mounting an
             empty path.
+          '';
+        };
+        strataQ4Bundle = lib.mkOption {
+          type = lib.types.str;
+          default = "";
+          example = "/nix/store/xxxx-strata-q4-0.2.29";
+          description = ''
+            Store path of the Strata q4_lite bundle (engine + v0.2.29 serve
+            stack) for engine: strata-q4lite model pods - the same contract as
+            strataBundle, fed by config.system.build.strataQ4.
           '';
         };
         headEndBundle = lib.mkOption {
