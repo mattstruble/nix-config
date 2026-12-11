@@ -22,9 +22,12 @@
           # Rex login server starts sessions as.
           owner = user;
         };
+        sops.secrets."users/${user}/github-token" = {
+          owner = user;
+        };
 
         home-manager.users.${user} =
-          { config, osConfig, ... }:
+          { config, osConfig, pkgs, lib, ... }:
           {
             imports = [ inputs.dotfiles.homeModules.pi ];
 
@@ -40,9 +43,43 @@
             # The memory gateway is a later slice of the sandbox plan.
             programs.pi-extensions.memory.enable = false;
 
-            # The wiki clone has no push credential on this host, so
-            # knowledge-base writes the note and runs no git command.
-            programs.pi-extensions.knowledge-base.autoPush = false;
+            # The wiki clone has a push credential once the github-token lands
+            # (the credential helper below); autoPush only writes the note and
+            # runs the push git already knows how to do.
+            programs.pi-extensions.knowledge-base.autoPush = true;
+
+            # Git identity for the branches and PRs agents open from here.
+            # This HM removed programs.git.{userName,userEmail,config} in favor
+            # of settings (the INI render); the credential helper answers
+            # github.com's prompt from the sops-rendered token — nothing stored
+            # outside sops. Fine-grained PATs are the password half, username
+            # is informational.
+            programs.git = {
+              enable = true;
+              settings = {
+                user = {
+                  name = "Matt Struble";
+                  email = "4325029+mattstruble@users.noreply.github.com";
+                };
+                credential."https://github.com".helper =
+                  toString (pkgs.writeShellScript "github-credential-helper" ''
+                    if [ "$1" = get ]; then
+                      printf 'username=mattstruble\n'
+                      printf 'password=%s\n' "$(cat ${osConfig.sops.secrets."users/${user}/github-token".path})"
+                    fi
+                  '');
+              };
+            };
+
+            # PR creation goes through the gh API; the stored token authenticates
+            # it at activation and every non-expired session after.
+            home.activation.ghAuth = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+              if [ -s "${osConfig.sops.secrets."users/${user}/github-token".path}" ]; then
+                ${lib.getExe pkgs.gh} auth login --with-token \
+                  < ${osConfig.sops.secrets."users/${user}/github-token".path} || true
+              fi
+            '';
+            home.packages = [ pkgs.gh ];
 
             # Rex's community MCP server returns untrusted content; the dev box
             # keeps it because the Rex login server runs here. The server itself
