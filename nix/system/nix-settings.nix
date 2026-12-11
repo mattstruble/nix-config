@@ -12,11 +12,8 @@
         chown -R root:root .
         git pull
       '';
-      # Broken and off fleet-wide (2026-12-02): the upgrade rebuilds from
-      # /etc/nixos after a `git pull`, a second update path that drifts from
-      # what deploy-rs deployed, and allowReboot reboots hosts with live
-      # sessions. deploy-rs is the only update path; re-enable deliberately
-      # per host if ever wanted.
+      # Broken (git pull + allowReboot drifts from deploy-rs, reboots hosts
+      # with live sessions); deploy-rs is the only update path.
       system.autoUpgrade.enable = false;
 
       nix.gc = {

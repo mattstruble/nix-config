@@ -12,14 +12,11 @@
     in
     {
       config = lib.mkIf cfg.humanSetup.enable {
-        # dotfiles/docs/home-modules.md lists allowUnfree on the package set
-        # home-manager receives as a consumer requirement, and
-        # home-manager.useGlobalPkgs makes that set the system's.
+        # dotfiles/docs/home-modules.md lists this as a consumer requirement.
         nixpkgs.config.allowUnfree = true;
 
+        # pi reads the key as the account the login server starts sessions as.
         sops.secrets.${litellmKey} = {
-          # sops-nix renders 0400 root:root; pi reads the key as the account the
-          # Rex login server starts sessions as.
           owner = user;
         };
         sops.secrets."users/${user}/github-token" = {
@@ -31,29 +28,22 @@
           {
             imports = [ inputs.dotfiles.homeModules.pi ];
 
-            # Nothing else on a Pi provides pi's runtime tools; the Macs get them
-            # from Homebrew.
+            # Only the Macs' Homebrew provides these otherwise.
             programs.pi-extensions.runtimeTools.enable = true;
 
-            # The skill-router verifier is kev-server, which needs MLX on Apple
-            # silicon. Off, skill-router uses its rule fallback with no per-turn
-            # timeout.
+            # The verifier (kev-server) needs MLX; off, skill-router falls
+            # back to its rules.
             programs.pi-extensions.decider.enable = false;
 
-            # The memory gateway is a later slice of the sandbox plan.
+            # The gateway arrives in a later slice of the sandbox plan.
             programs.pi-extensions.memory.enable = false;
 
-            # The wiki clone has a push credential once the github-token lands
-            # (the credential helper below); autoPush only writes the note and
-            # runs the push git already knows how to do.
+            # The credential helper below is the push credential.
             programs.pi-extensions.knowledge-base.autoPush = true;
 
-            # Git identity for the branches and PRs agents open from here.
-            # This HM removed programs.git.{userName,userEmail,config} in favor
-            # of settings (the INI render); the credential helper answers
-            # github.com's prompt from the sops-rendered token — nothing stored
-            # outside sops. Fine-grained PATs are the password half, username
-            # is informational.
+            # This HM removed programs.git.{userName,userEmail,config} in
+            # favor of settings; the helper answers github.com's prompt from
+            # the sops-rendered token, so nothing is stored outside sops.
             programs.git = {
               enable = true;
               settings = {
@@ -71,8 +61,6 @@
               };
             };
 
-            # PR creation goes through the gh API; the stored token authenticates
-            # it at activation and every non-expired session after.
             home.activation.ghAuth = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
               if [ -s "${osConfig.sops.secrets."users/${user}/github-token".path}" ]; then
                 ${lib.getExe pkgs.gh} auth login --with-token \
@@ -81,10 +69,8 @@
             '';
             home.packages = [ pkgs.gh ];
 
-            # Rex's community MCP server returns untrusted content; the dev box
-            # keeps it because the Rex login server runs here. The server itself
-            # is added by dotfiles' modules/rex.nix, which homeModules.pi does not
-            # import, so this flag alone registers nothing on Linux yet.
+            # The server is added by dotfiles' modules/rex.nix, which
+            # homeModules.pi does not import — alone, this registers nothing.
             programs.pi-extensions.mcp.rexCommunity.enable = true;
 
             home.file.".pi/agent/models.json".text = builtins.toJSON {

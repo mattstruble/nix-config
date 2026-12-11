@@ -33,9 +33,8 @@
           ];
           openssh.authorizedKeys.keys = [
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEL+QzypEEYDWtg6jJ1siaNho4ZdwsczWwTZWySAZdkm"
-            # sevro's dev-box key: the deploy target (plan phase 6) and the
-            # terminal hop. A stolen key yields mestruble, not root: sudo is
-            # passworded everywhere except deploy-rs's three calls.
+            # sevro's dev-box key: it deploys the fleet (plan phase 6), and a
+            # stolen key yields mestruble, not root.
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAzeaZnBFypd7mtQu1o+IdaHHTY6L3zMjN6GNu9UVF7Z"
           ];
         };

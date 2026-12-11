@@ -10,17 +10,15 @@
     let
       cfg = config.services.beads-dolt-server;
 
-      # The account whose home holds the Dolt data directory. bd reaches the
-      # server as root with an empty password — dolt's default for a fresh data
-      # dir — so no credential is configured here or on the Mac.
+      # bd reaches the server as root with an empty password — dolt's default
+      # for a fresh data dir — so no credential is configured here or on the
+      # Mac.
       user = "mestruble";
 
-      # dotfiles' modules/beads-dolt.nix is the module of record for the port
-      # and the data directory, and its activation is what writes the port file
-      # bd reads (~/.beads/shared-server/dolt-server.port); a port changed on
-      # this host alone leaves bd asking a server that is not listening. That
-      # option arrives with dotfiles' homeModules.pi, which only the humanSetup
-      # slice imports — the same activation this unit already Requires.
+      # dotfiles' modules/beads-dolt.nix owns the port and data dir and writes
+      # the port file bd reads; a port changed here alone leaves bd asking a
+      # server that is not listening. The option arrives with homeModules.pi,
+      # imported only by the humanSetup slice this unit Requires.
       serverArgs =
         config.home-manager.users.${user}.services.beads-dolt.serverArgs or (throw ''
           services.beads-dolt-server renders its command line from
@@ -36,16 +34,14 @@
       };
 
       config = lib.mkIf cfg.enable {
-        # bd refuses a Dolt older than the 2.6.0 its embedded engine pins, and
-        # nixpkgs lags behind that; the overlay pins the tag bd embeds.
+        # bd refuses a Dolt older than 2.6.0 and nixpkgs lags; the overlay
+        # pins the tag bd embeds.
         nixpkgs.overlays = [ inputs.dotfiles.overlays.dolt ];
 
         systemd.services.beads-dolt-server = {
           description = "Beads Dolt server";
 
-          # The data directory and the port file bd reads are both written by
-          # home-manager's activation for this account, so the server waits for
-          # that unit rather than racing it.
+          # home-manager's activation writes the data dir and the port file.
           requires = [ "home-manager-${user}.service" ];
           after = [
             "home-manager-${user}.service"
@@ -54,17 +50,15 @@
           wantedBy = [ "multi-user.target" ];
 
           serviceConfig = {
-            # DynamicUser cannot own files in a home that belongs to a real
-            # account, and dolt writes throughout the data directory.
+            # DynamicUser cannot own files in a real account's home.
             User = user;
             ExecStart = "${pkgs.dolt}/bin/dolt " + lib.concatStringsSep " " serverArgs;
             # No WatchdogSec: dolt 2.6.0 never calls sd_notify, so a watchdog
-            # would expire on a healthy server and kill it as a hung one.
+            # kills a healthy server. No stop timeout: an idle server exits a
+            # second after SIGTERM, far inside the 90s default.
             Restart = "on-failure";
-            # systemd restarts 100ms after a death, and a data dir that will not
-            # open fails at once, so without this a bad directory spins the unit.
-            # No stop timeout is set either: an idle 2.6.0 server was measured to
-            # exit a second after SIGTERM, far inside systemd's 90s default.
+            # A data dir that will not open fails at once; without this the
+            # unit spins at systemd's 100ms default.
             RestartSec = "5s";
           };
         };

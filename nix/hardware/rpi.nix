@@ -1,17 +1,13 @@
 { inputs, ... }:
 let
-  # The sdImage needs the cluster bootstrap age identity
-  # (nix/hosts/rpi-cluster-secrets.yaml) at image-build time; `just build-rpi`
-  # decrypts it outside the nix sandbox and hands over its path via this
-  # variable, which the impure build eval reads. Under pure eval (deploy) it
-  # is empty and the sdImage is never built. Without it a burned card cannot
-  # decrypt its own user passwords on first boot and no ssh user is ever
-  # created — the image is unreachable by any means.
+  # `just build-rpi` decrypts the cluster bootstrap age identity outside the
+  # nix sandbox and hands over its path; without it a burned card cannot
+  # decrypt its own user passwords on first boot and is unreachable.
   bootstrapAgeKey = builtins.getEnv "RPI_CLUSTER_AGE_KEY_FILE";
 
-  # The dev-box home out-of-store-links into ~/dotfiles and reads ~/llm-wiki;
-  # without them the first home-manager activation hard-fails on the dangling
-  # links. Set by scripts/build-rpi-image.sh; empty for a bare nix build.
+  # The dev-box home links into ~/dotfiles and reads ~/llm-wiki; without them
+  # the first home-manager activation hard-fails on the dangling links. Set by
+  # scripts/build-rpi-image.sh; empty for a bare nix build.
   dotfilesSrc = builtins.getEnv "RPI_DOTFILES_SRC";
   llmWikiSrc = builtins.getEnv "RPI_LLM_WIKI_SRC";
 
@@ -65,12 +61,10 @@ in
       sdImage = {
         compressImage = false;
 
-        # The root fs is sized to its contents plus a gap; on a 64 GB card that
-        # leaves the root partition nearly full from the first deploy. Bake it
-        # at 15 GB so a card is usable even if expand-root-partition fails at
-        # first boot — which it did, silently, in the pre-NTP window where
-        # journald has nothing. The service still grows it to fill the card
-        # when it works.
+        # The root fs is baked at 15 GB: expand-root-partition failed
+        # silently at first boot (pre-NTP window, nothing in journald), so I
+        # don't depend on it. It still grows the fs to fill the card when it
+        # works.
         preBuildCommands = ''
           if [ ! -w "$root_fs" ]; then
             cp --no-preserve=mode "$root_fs" ./root-fs.img

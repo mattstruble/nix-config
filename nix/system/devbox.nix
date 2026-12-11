@@ -5,13 +5,13 @@
     let
       cfg = config.struble.devbox;
 
-      # Tailscale Serve forwards to the login server over the tailnet, so the
-      # rex slice needs tailscaled as much as the role does.
+      # I need tailscaled for Serve to reach the login server, so the rex
+      # slice turns the tailscale slice on by default.
       tailscaleWanted = cfg.enable || cfg.rex.enable;
     in
     {
-      # The module system resolves `imports` before it collects the options a
-      # module declares, so gating these on struble.devbox.* recurses.
+      # The module system collects a module's options before resolving its
+      # imports; gating these on struble.devbox.* recurses.
       imports = [
         inputs.rex.nixosModules.default
         inputs.self.modules.nixos.devbox-home
@@ -23,54 +23,39 @@
           this, so the role alone is the whole devbox; a fleet host that wants
           one slice takes that slice's own option.'';
 
-        rex = {
-          enable = lib.mkOption {
-            type = lib.types.bool;
-            default = cfg.enable;
-            description = ''
-              Whether the host runs the Rex login server.
+        rex.enable = lib.mkOption {
+          type = lib.types.bool;
+          default = cfg.enable;
+          description = ''
+            Whether the host runs the Rex login server. Defaults the tailscale
+            slice on (Serve needs it); a host that enrols itself turns
+            tailscale.enable off.'';
+        };
 
-              Takes the tailnet from the tailscale slice, which this one turns
-              on by default because Tailscale Serve forwards to a host that is
-              already enrolled. A fleet server that is not a devbox takes this
-              option alone; one that enrols itself turns `tailscale.enable`
-              off.'';
-          };
+        rex.account = lib.mkOption {
+          type = lib.types.str;
+          default = "mestruble";
+          description = ''
+            The account the login server starts sessions as. Rex writes it
+            into its policy but does not create it.'';
+        };
 
-          account = lib.mkOption {
-            type = lib.types.str;
-            default = "mestruble";
-            description = ''
-              The operating system account the Rex login server starts a server
-              as. The Rex module writes the account into its policy but does not
-              create it; the account comes from the user modules.'';
-          };
-
-          principal = lib.mkOption {
-            type = lib.types.str;
-            default = "tailscale:mattstruble@github";
-            description = ''
-              The principal key that grants a caller this account, in the form
-              Rex's login server matches against the tailnet peer.
-
-              The default has never been checked against a live tailnet. A key
-              that does not match what tailscaled reports admits nobody, and
-              only a login attempt on the host shows that, so the value is an
-              option rather than a literal.'';
-          };
+        rex.principal = lib.mkOption {
+          type = lib.types.str;
+          default = "tailscale:mattstruble@github";
+          description = ''
+            The tailnet identity that may reach this account. A mismatch
+            admits nobody and only a login attempt shows it, so it is an
+            option, not a literal.'';
         };
 
         tailscale.enable = lib.mkOption {
           type = lib.types.bool;
           default = tailscaleWanted;
           description = ''
-            Whether the host joins the tailnet as a client, with the firewall
-            trust that mode needs. The role and the rex slice both default it
-            on: Serve reaches the login server only over the tailnet.
-
-            A host that configures tailscale itself turns this off and keeps
-            its own settings: the slice writes the same firewall and tailscaled
-            options.
+            Whether the host joins the tailnet as a client. A host that
+            configures tailscale itself turns this off; the slice writes the
+            same firewall and tailscaled options.
           '';
         };
 
@@ -83,37 +68,29 @@
             config file it reads. The nix-config shell and editor modules come
             with the server tier, not with this option.
 
-            The ~/dotfiles clone and the litellm key secret have to exist before
-            the first activation: the out-of-store links dangle without the
-            clone, and models.json names a file sops-nix only writes at
+            The ~/dotfiles clone and the litellm key secret have to exist
+            before the first activation: the out-of-store links dangle without
+            the clone, and models.json names a file sops-nix only writes at
             activation.
           '';
         };
       };
 
       config = lib.mkMerge [
-        # The nightly is broken fleet-wide: nix-settings has autoUpgrade `git
-        # pull` /etc/nixos and reboot the host; a dev box is updated by
-        # deploy-rs. Priority 90, not mkDefault — mkDefault loses to the plain
-        # assignment nix-settings makes. 90 loses only to mkForce, so a host
-        # opts back in with `lib.mkForce true`; a plain assignment there does
-        # not win. Gated on the role, not a slice: the rex slice alone keeps
+        # The nightly is broken (nix-settings pulls /etc/nixos and reboots); a
+        # dev box is updated by deploy-rs. mkOverride 90 so a host opts back
+        # in with mkForce true, which still wins. The rex slice alone keeps
         # the nightly.
         (lib.mkIf cfg.enable {
           system.autoUpgrade.enable = lib.mkOverride 90 false;
-
-          # The deploy-rs sudo scoping is fleet-level now (security.nix), so a
-          # sevro ssh key reaches mjolnir/roque without passwordless root: the
-          # same password gates sudo everywhere, and only deploy-rs's three
-          # calls are passwordless.
           struble.passwordlessSudo.users = [ ];
         })
 
         (lib.mkIf cfg.rex.enable {
           services.rex.loginServer = {
             enable = true;
-            # systemd holds the socket, so the first `rex` connect starts the
-            # login server and an idle devbox runs no root process.
+            # The first `rex` connect starts the server; an idle devbox runs
+            # no root process.
             socketActivation = true;
             tailscaleServe.enable = true;
             accounts.${cfg.rex.account}.principals = [ cfg.rex.principal ];
@@ -121,8 +98,8 @@
         })
 
         (lib.mkIf (tailscaleWanted && cfg.tailscale.enable) {
-          # tailscaled chooses the firewall backend itself; these hosts carry
-          # nftables only, so the choice is pinned rather than detected.
+          # tailscaled picks its own firewall backend; these hosts carry
+          # nftables only, so I pin it.
           systemd.services.tailscaled.serviceConfig.Environment = [
             "TS_DEBUG_FIREWALL_MODE=nftables" # pragma: allowlist secret
           ];

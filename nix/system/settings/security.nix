@@ -3,10 +3,10 @@
   flake.modules.nixos.security =
     { config, lib, ... }:
     {
-      # Passwordless sudo is granted per host by naming users here; the
-      # default is none, because a passwordless-ALL rule on any host that a
-      # dev-box ssh key can reach is root for whoever holds that key. The
-      # deploy-rs scoping below is what every host gets instead.
+      # Passwordless sudo per host; I default to none, because a
+      # passwordless-ALL rule on any host a dev-box ssh key can reach is root
+      # for whoever holds that key. The deploy-rs scoping below is what every
+      # host gets instead.
       options.struble.passwordlessSudo.users = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [ ];
@@ -31,12 +31,11 @@
                 }
               ]
               ++ [
-                # deploy-rs activates a generation by running, as the ssh user:
-                # `sudo -u root <store-path>/activate-rs activate|wait` and then
-                # confirming by root-removing its canary. Store paths are
-                # root-owned and immutable; the canary rule's 32 single-character
-                # wildcards match the nix base32 hash exactly and nothing longer,
-                # so no other rm can ride them.
+                # deploy-rs runs, as the ssh user: `sudo -u root
+                # <store>/activate-rs activate|wait`, then confirms by
+                # root-removing its canary. The canary's 32 single-character
+                # wildcards match the nix base32 hash exactly and nothing
+                # longer, so no other rm rides them.
                 {
                   users = [ "mestruble" ];
                   commands = [
