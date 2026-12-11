@@ -48,7 +48,7 @@
 
           principal = lib.mkOption {
             type = lib.types.str;
-            default = "tailscale:mattstruble.github";
+            default = "tailscale:mattstruble@github";
             description = ''
               The principal key that grants a caller this account, in the form
               Rex's login server matches against the tailnet peer.
