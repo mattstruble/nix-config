@@ -115,6 +115,10 @@
           # and immutable and mestruble is not a trusted user here, so nothing
           # mestruble can create matches the rule. Plain assignment, so this
           # list MERGES with nixpkgs' defaults instead of replacing them.
+          # deploy-rs also confirms a deployment by root-removing its canary
+          # (`rm /var/tmp/deploy-rs-canary-<32-char-hash>`) — covered by 32
+          # single-character wildcards: the tail length is fixed, so no longer
+          # argument can ever match, and a store hash is exactly that long.
           struble.passwordlessSudo.users = [ ];
           security.sudo.extraRules = [
             {
@@ -122,6 +126,10 @@
               commands = [
                 {
                   command = "/nix/store/*/activate-rs";
+                  options = [ "NOPASSWD" ];
+                }
+                {
+                  command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-canary-????????????????????????????????";
                   options = [ "NOPASSWD" ];
                 }
               ];
