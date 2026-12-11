@@ -102,39 +102,11 @@
         (lib.mkIf cfg.enable {
           system.autoUpgrade.enable = lib.mkOverride 90 false;
 
-          # Rex starts a session as the account named in its own policy and a
-          # model drives that session, so root on this host must need the
-          # interactive password the agent has none of. The fleet's passwordless
-          # rule stays for every other host.
-          # The fleet grant is emptied via the named option, NOT by overriding
-          # extraRules: nixpkgs' root and wheel ALL rules live in that same
-          # list, and an override would delete them with it. deploy-rs
-          # activates a generation by running
-          # `sudo -u root <store-path>/activate-rs activate|wait` as the ssh
-          # user, so that one call is passwordless. Store paths are root-owned
-          # and immutable and mestruble is not a trusted user here, so nothing
-          # mestruble can create matches the rule. Plain assignment, so this
-          # list MERGES with nixpkgs' defaults instead of replacing them.
-          # deploy-rs also confirms a deployment by root-removing its canary
-          # (`rm /var/tmp/deploy-rs-canary-<32-char-hash>`) — covered by 32
-          # single-character wildcards: the tail length is fixed, so no longer
-          # argument can ever match, and a store hash is exactly that long.
+          # The deploy-rs sudo scoping is fleet-level now (security.nix), so a
+          # sevro ssh key reaches mjolnir/roque without passwordless root: the
+          # same password gates sudo everywhere, and only deploy-rs's three
+          # calls are passwordless.
           struble.passwordlessSudo.users = [ ];
-          security.sudo.extraRules = [
-            {
-              users = [ "mestruble" ];
-              commands = [
-                {
-                  command = "/nix/store/*/activate-rs";
-                  options = [ "NOPASSWD" ];
-                }
-                {
-                  command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-canary-????????????????????????????????";
-                  options = [ "NOPASSWD" ];
-                }
-              ];
-            }
-          ];
         })
 
         (lib.mkIf cfg.rex.enable {
