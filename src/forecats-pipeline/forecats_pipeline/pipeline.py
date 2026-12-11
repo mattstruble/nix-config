@@ -1,9 +1,9 @@
 """One entry point: today's panel, or the reason there isn't one.
 
-Running this twice for the same date is not a bug and not a re-render. The
-second run finds the panel that is already published and stops, because the
-file is named by date and a second render would replace the only record of the
-first — the provenance sidecar would describe a picture that no longer exists.
+Running this twice for the same date is not a bug and not a re-render: the second
+run stops at the panel the date is already named by, and a day whose panel was not
+drawn is refused rather than published flat. Both costs are stated where they are
+paid — `publish_stage.existing_panel`, `publish_stage._panel_of`.
 
 Everything that touches the outside world is constructed here and nowhere
 else: the providers, the fetcher, the renderer, the calendar feed URL. The
@@ -13,7 +13,7 @@ stub feed and a fake renderer and no GPU in sight.
 
 import argparse
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -22,10 +22,20 @@ from day_context import CalendarProvider, Location, UrllibFetcher, WeatherProvid
 from day_context import WeatherCondition
 from day_context.weather_open_meteo import OpenMeteoWeatherProvider
 
-from forecats_pipeline.activity_stage import ActivityGenerator
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
 from forecats_pipeline.caption_stage import draft_caption, table_scene
-from forecats_pipeline.contracts import Household, PipelineRefusal, Published, SceneOrigin, day_seed
+from forecats_pipeline.contracts import (
+    PANEL,
+    RENDITIONS,
+    Caption,
+    Household,
+    PipelineRefusal,
+    Published,
+    Rendered,
+    SceneOrigin,
+    day_seed,
+)
 from forecats_pipeline.day_context_stage import (
     CachingFetcher,
     PayloadLog,
@@ -33,10 +43,16 @@ from forecats_pipeline.day_context_stage import (
     build_day_context,
 )
 from forecats_pipeline.fixed_weather import FixedWeatherProvider
+from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.household import load_household
 from forecats_pipeline.occasion_research import OccasionResearcher
 from forecats_pipeline.overlay_stage import overlay_forecast
-from forecats_pipeline.publish_stage import FRESHNESS_NAME, existing_panel, publish_panel
+from forecats_pipeline.publish_stage import (
+    FRESHNESS_NAME,
+    existing_panel,
+    panel_name,
+    publish_panel,
+)
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
     REPORT_ADDRESS_ENV,
@@ -44,6 +60,8 @@ from forecats_pipeline.render_stage import (
     Renderer,
     SdCliRenderer,
     SdCliSettings,
+    TerminalRenderRefusal,
+    draw_placeholder,
 )
 
 __all__ = [
@@ -169,9 +187,18 @@ def run_nightly(
         # A calendar title is not an image. This is the only place a festival's
         # appearance enters the pipeline, and it is optional: no researcher
         # means an honest plain panel, not an invented one.
+        #
+        # Only the occasions a prompt can name are worth a model call each, so
+        # the ask is capped at `BRIEF_OCCASIONS`. Occasions past the cap keep
+        # their titles and still reach the published record, which names the
+        # first of them; they are the ones that go undescribed.
+        researched = tuple(
+            researcher.research(occasion, day)
+            for occasion in context.occasions[:BRIEF_OCCASIONS]
+        )
         context = replace(
             context,
-            occasions=tuple(researcher.research(o, day) for o in context.occasions),
+            occasions=(*researched, *context.occasions[BRIEF_OCCASIONS:]),
         )
 
     upcoming = (
@@ -203,31 +230,69 @@ def run_nightly(
         scene_origin = SceneOrigin(source="table-fallback", why=why)
     else:
         scene_origin = SceneOrigin(source="model")
-    caption = draft_caption(context, household, scene, location=location.name)
     # The seed is the date: re-running a date would reproduce the same picture,
     # and a provenance file that names a seed names the day it belongs to. The
     # day's art style comes from the same number, so a re-render reproduces the
-    # style its sidecar names too.
+    # style its sidecar names too. It is one number for both surfaces, and the
+    # only thing the two drawings are promised to have in common: a diffusion
+    # model draws one seed at one aspect ratio and cannot redraw it wider.
     seed = day_seed(day)
-    rendered = renderer.render(
-        caption,
+    # Derived from the pets, not passed separately: the prompt numbers the
+    # reference images by position, so a list that could be reordered apart
+    # from the caption would point `<Picture 1>` at the wrong animal.
+    reference_photos = [pet.reference_photo for pet in household.pets]
+    # One scene brief, one caption per surface: the composition clause is the only
+    # line a rendition changes, and it is the line that names the shape to draw.
+    captions = {
+        rendition.name: draft_caption(
+            context, household, scene, location=location.name, rendition=rendition
+        )
+        for rendition in RENDITIONS
+    }
+    drawn = _draw_day(
+        renderer,
+        captions,
+        for_day=day,
         seed=seed,
-        # Derived from the pets, not passed separately: the prompt numbers the
-        # reference images by position, so a list that could be reordered apart
-        # from the caption would point `<Picture 1>` at the wrong animal.
-        reference_photos=[pet.reference_photo for pet in household.pets],
-        destination=output_dir / f"render-{day.isoformat()}.png",
+        reference_photos=reference_photos,
+        output_dir=output_dir,
     )
-    if isinstance(rendered, PipelineRefusal):
-        return rendered
+    if isinstance(drawn, PipelineRefusal):
+        # `_draw_day` took this run's bytes back on the way out, so there is nothing
+        # here to unwrite: the panel it did draw is the file that would have made the
+        # next attempt impossible, and it is already gone.
+        return retryable_day_refusal(day, drawn.reason)
+
+    panel = drawn[PANEL.name]
+    if panel.placeholder_reason is not None:
+        # The two renditions are not alike: the banner hangs beside the day, the panel
+        # is the day, and a flat one is refused here for the cost
+        # `publish_stage._panel_of` states. Every byte this run drew goes with the
+        # refusal: a flat colour in the published directory is a file a hand may hang.
+        _discard(drawn)
+        return placeholder_day_refusal(
+            day,
+            [
+                reason
+                for entry in drawn.values()
+                if (reason := entry.placeholder_reason) is not None
+            ],
+        )
 
     # The overlay is opt-in: pass a font and the numbers are drawn by us and
-    # cannot be wrong, pass nothing and the model paints the gauge itself, in
-    # the style of the drawing. Owner chose the model, having seen both.
+    # cannot be wrong. Pass nothing and the picture carries no numbers at all —
+    # the caption no longer asks the model to paint a weather box, and where the
+    # forecast surfaces instead is a decision the owner has not taken. It is drawn
+    # on the panel alone: the plate is the wall's, and a banner carrying a second
+    # copy of the same numbers would be two plates to keep legible.
+    #
+    # Nothing here asks whether the panel was drawn: the refusal above is what makes a
+    # panel that reaches this line a drawing, and a plate is a forecast stated as fact
+    # over a picture.
     if overlay_font is not None and context.weather is not None:
-        rendered.panel_path.write_bytes(
+        panel.image_path.write_bytes(
             overlay_forecast(
-                rendered.panel_path,
+                panel.image_path,
                 context.weather,
                 day,
                 context.occasions,
@@ -235,10 +300,10 @@ def run_nightly(
             )
         )
 
-    return publish_panel(
+    published = publish_panel(
         context,
-        caption,
-        rendered,
+        captions[PANEL.name],
+        drawn,
         payloads.bodies() if payloads else {},
         # The scene the caption was written from, passed on because the published
         # prompt artefact names the activity: the words a viewer reads beside the
@@ -250,6 +315,137 @@ def run_nightly(
         report_address=report_address,
         published_at=published_at,
     )
+    if isinstance(published, PipelineRefusal):
+        # The publish refused the day before it wrote a byte of it, and the bytes it
+        # refused are still under the scratch names this run drew them at: the same
+        # half-day a refusal may never leave behind, taken back the way the render
+        # refusals above take it back.
+        _discard(drawn)
+        return published
+    return published
+
+
+def _draw_day(
+    renderer: Renderer,
+    captions: Mapping[str, Caption],
+    *,
+    for_day: date,
+    seed: int,
+    reference_photos: Sequence[Path],
+    output_dir: Path,
+) -> dict[str, Rendered] | PipelineRefusal:
+    """Draw every rendition of the day, one render call each, and never stop at one.
+
+    A refusal that names a cause a second attempt could change ends the day here, and
+    takes back every byte this run drew: the nightly's retry is what the run's deadline
+    was raised to buy, and a published flat banner is the one outcome that retry cannot
+    undo. Only a `TerminalRenderRefusal` becomes a placeholder, and the caller decides
+    what a placeholder means for the day, because the two renditions do not have the
+    same answer: a flat banner is published beside the panel that arrived, a flat panel
+    refuses the day. Nothing else is decided here, and no rendition is skipped because
+    of what another one did.
+
+    The reason is printed and travels into the sidecar, because a flat band that
+    reads as a picture is the one failure this stage must not leave unmarked.
+
+    The scratch name is per rendition. Two renders of one date sharing one name
+    would write over each other before either was published, and the second would
+    be published as the first.
+    """
+    drawn: dict[str, Rendered] = {}
+    for rendition in RENDITIONS:
+        caption = captions[rendition.name]
+        destination = output_dir / f"render-{for_day.isoformat()}-{rendition.name}.png"
+        outcome = renderer.render(
+            caption,
+            rendition=rendition,
+            seed=seed,
+            reference_photos=reference_photos,
+            destination=destination,
+        )
+        if isinstance(outcome, PipelineRefusal):
+            if not isinstance(outcome, TerminalRenderRefusal):
+                _discard(drawn)
+                # A child that refused after this point may have left a partial file at
+                # the name it was told to write, and the retry is told to write it too.
+                destination.unlink(missing_ok=True)
+                return outcome
+            print(f"render: {rendition.name} is a placeholder ({outcome.reason})")
+            outcome = draw_placeholder(
+                rendition,
+                caption,
+                seed=seed,
+                destination=destination,
+                renderer=renderer.name,
+                reason=outcome.reason,
+            )
+        drawn[rendition.name] = outcome
+    return drawn
+
+
+@dataclass(frozen=True)
+class RetryableDayRefusal(PipelineRefusal):
+    """A refused day whose cause is one the claimer's next attempt may answer.
+
+    The kind is the decision `_draw_day` made by type, so whether the night's retry is
+    worth spending never turns on reading the sentence an operator is shown.
+    """
+
+
+@dataclass(frozen=True)
+class PlaceholderDayRefusal(PipelineRefusal):
+    """A refused day whose panel came back a placeholder.
+
+    Only a `TerminalRenderRefusal` draws a placeholder, so a second attempt answers
+    this cause word for word and the night keeps its retry; the day is refused because
+    the panel's name is the file every later run stops at.
+    """
+
+
+def retryable_day_refusal(day: date, cause: str) -> RetryableDayRefusal:
+    """The refusal of a day a second attempt may yet draw.
+
+    A nightly's whole output is the one line it leaves in a log, so the line names the
+    cause the render answered with and the file nothing was written to — the panel's
+    name, because that file is the one that would have ended the day.
+    """
+    return RetryableDayRefusal(
+        stage="render",
+        reason=(
+            f"{day} was not drawn — {cause} — and the cause is one a second attempt "
+            f"could answer differently; nothing is published as {panel_name(day)}, so "
+            "the date is left for that attempt to draw"
+        ),
+    )
+
+
+def placeholder_day_refusal(day: date, causes: Iterable[str]) -> PlaceholderDayRefusal:
+    """The refusal of a day whose only drawable output was a placeholder for the panel.
+
+    One copy of each cause: the two renders of one day usually fail for one cause — a
+    diffusion CLI no host holds, a driver that will not start — and a nightly leaves one
+    line in a log.
+    """
+    joined = "; ".join(dict.fromkeys(causes))
+    return PlaceholderDayRefusal(
+        stage="render",
+        reason=(
+            f"the {PANEL.name} for {day} was not drawn — {joined} — and a placeholder "
+            f"published as {panel_name(day)} is a day no later run would redraw; the "
+            "date is left unwritten, so a later run draws it"
+        ),
+    )
+
+
+def _discard(drawn: Mapping[str, Rendered]) -> None:
+    """Every picture this run wrote, taken back out of the output directory.
+
+    A refusal that leaves the date redrawable has to leave it unwritten too: the
+    scratch names are the render's own and nothing else reads them, so a file kept
+    here is a half-day that no artefact names.
+    """
+    for source in drawn.values():
+        source.image_path.unlink(missing_ok=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -435,12 +631,12 @@ def _researcher(output_dir: Path) -> OccasionResearcher | None:
         api_key=key,
         model=os.environ.get(RESEARCH_MODEL_ENV, "gemma-4-26b-a4b"),
         cache_path=output_dir / "research-cache.json",
-        # The 03:00 model is asleep: a wake is a card claim plus a cold MTP
-        # load, ~150 s measured. The stage default of 60 s expired mid-wake,
-        # and the brief that followed timed out against a model still
-        # loading — two silent fallbacks a night. The run deadline is 7200 s;
-        # two 300 s calls fit inside one attempt with the render to spare.
-        timeout=300.0,
+        # The wake budget is named on the constant in `gateway.py`, where the bound is
+        # enforced, and what it costs the night is added there too: `render_budget.py`
+        # sums the calls a gather may make — one brief plus `BRIEF_OCCASIONS` research
+        # calls at this timeout — into the render pod's deadline, publishes the sum for
+        # nix to render, and the chart refuses a deadline under it.
+        timeout=MODEL_CALL_TIMEOUT_SECONDS,
     )
 
 
@@ -464,7 +660,7 @@ def _generator(output_dir: Path) -> ActivityGenerator | None:
         cache_path=output_dir / "activity-cache.json",
         # Same wake path, same reasoning: the brief may be the call that
         # pays the cold start when the research cache answered without one.
-        timeout=300.0,
+        timeout=MODEL_CALL_TIMEOUT_SECONDS,
     )
 
 
@@ -550,7 +746,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         prog="forecats-pipeline",
         description="Gather today, draw it, publish it, or say why not.",
     )
-    parser.add_argument("--day", help="ISO date to render; defaults to today where --timezone says")
+    parser.add_argument(
+        "--day",
+        help=(
+            f"ISO date to render; when neither it nor {FOR_DAY_ENV} is set, today "
+            "where --timezone says"
+        ),
+    )
     parser.add_argument("--location", default="home")
     parser.add_argument("--timezone", required=True)
     parser.add_argument("--latitude", type=float, required=True)
@@ -565,9 +767,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--draw-forecast-plate",
         action="store_true",
         help=(
-            "draw the forecast box with Pillow instead of asking the model to "
-            "paint one; the numbers then cannot be wrong, but they are not part "
-            "of the drawing either"
+            "draw the forecast box with Pillow; nothing else puts numbers in "
+            "the picture, and they are not part of the drawing either"
         ),
     )
     parser.add_argument("--renderer", choices=("fake", "sd-cli"), default="fake")

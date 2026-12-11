@@ -37,7 +37,13 @@ BANDS = [
 def synthetic_source(width: int = 200, height: int = 150) -> Image.Image:
     """Deterministic RGB image: each colour band ramps to its neighbour and
     darkens toward the bottom, so dithering is exercised between and within
-    bands. 4:3, so the 800x480 panel pass has to crop."""
+    bands.  Every pixel is arithmetic, never a resample: a reference pinned to
+    this image must move only when the dither moves, not when a resampler does.
+
+    The default is 4:3, which is what gives the crop pass something to crop. The
+    golden reference passes the panel's own 800x480 instead, because the panel the
+    nightly dithers is drawn at the device's shape and needs no crop.
+    """
     band = width // len(BANDS)
     pixels = bytearray()
     for y in range(height):
@@ -175,15 +181,22 @@ def test_resize_crops_the_overshoot_instead_of_padding_it():
 
 
 def test_golden_panel_reference():
-    """Pins the dithering output: a Pillow bump that changes Floyd-Steinberg
-    shows up here as a diff instead of as a bad-looking screen."""
-    panel, _ = render_derivatives(synthetic_source())
+    """Pins the dither the nightly runs: a Pillow bump that changes
+    Floyd-Steinberg shows up here as a diff instead of as a bad-looking screen.
+
+    The source is the panel's own 800x480 and the pass is `recolor_image` alone,
+    which is what the publish stage runs and what the published device file is
+    reproducible from. The crop the port carried is not in this chain: the panel
+    arrives at the device's shape, and a reference that fitted one to the other
+    would pin a pass nothing runs.
+    """
+    device = recolor_image(synthetic_source(PANEL_SIZE.width, PANEL_SIZE.height), SPECTRA6)
 
     with Image.open(GOLDEN) as reference:
-        assert panel.size == reference.size
-        differing = differing_pixels(panel, reference)
+        assert device.size == reference.size
+        differing = differing_pixels(device, reference)
         assert differing == 0, (
-            f"{differing} of {panel.size[0] * panel.size[1]} pixels differ from {GOLDEN}. "
+            f"{differing} of {device.size[0] * device.size[1]} pixels differ from {GOLDEN}. "
             "If the change is understood and intended, regenerate with "
             "`python src/forecats-eink/regenerate_golden.py`."
         )

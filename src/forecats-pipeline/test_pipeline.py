@@ -5,17 +5,23 @@ the real ICS provider over the real fixture. No test in this file needs a GPU,
 a network route, or a credential.
 """
 
+import errno
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import day_context
 import forecats_pipeline
+import pytest
 from conftest import (
     DAY,
     DAY_ICS,
+    EINK_ROOT,
     FEED_URL,
     MORNING,
     REPORT_INBOX,
@@ -25,6 +31,8 @@ from conftest import (
     two_pets,
 )
 from day_context import (
+    CalendarDay,
+    CalendarEvent,
     FailureKind,
     Fetched,
     Location,
@@ -32,14 +40,24 @@ from day_context import (
     WeatherCondition,
     WeatherDay,
 )
+from forecats_pipeline import pipeline, render_stage
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
-from forecats_pipeline.contracts import PipelineRefusal
+from forecats_pipeline.contracts import (
+    BANNER,
+    PANEL,
+    RENDITIONS,
+    Household,
+    PipelineRefusal,
+)
 from forecats_pipeline.day_context_stage import PayloadLog, RecordingFetcher
 from forecats_pipeline.contracts import Published, Scene
 from forecats_pipeline.pipeline import (
     CALENDAR_FEEDS_ENV,
     FOR_DAY_ENV,
     PANEL_FONT_ENV,
+    RESEARCH_ENDPOINT_ENV,
+    PlaceholderDayRefusal,
+    RetryableDayRefusal,
     Skipped,
     main,
     run_nightly,
@@ -58,31 +76,47 @@ from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
     REPORT_ADDRESS_ENV,
     FakeRenderer,
+    SdCliRenderer,
     SdCliSettings,
+    TerminalRenderRefusal,
 )
+from PIL import Image
 
-# The two source trees, as the interpreter running the suite found them: the
-# subprocess tests below start the entry point the way the package's wrapper does.
+# The three source trees, as the interpreter running the suite found them: the
+# subprocess tests below start the entry point the way the package's wrapper does,
+# and the package imports the Spectra6 pass by name.
 SOURCE_ROOTS = os.pathsep.join(
-    str(Path(module.__file__).parent.parent) for module in (day_context, forecats_pipeline)
+    [str(Path(module.__file__).parent.parent) for module in (day_context, forecats_pipeline)]
+    + [EINK_ROOT]
 )
 
 # A stand-in for the diffusion CLI: it records what it was asked for and writes
 # the picture it was promised. `sys.executable` rather than `/bin/sh` because a
-# shebang has to name an interpreter that exists wherever the suite runs. The
-# picture it writes is a real PNG read off disk: the publish step cuts its banner
-# and thumbnail out of the bytes the render left behind, so a file that is only a
-# PNG header is a panel that cannot be cropped.
+# shebang has to name an interpreter that exists wherever the suite runs. It draws
+# at the `-W` and `-H` it was handed instead of copying one fixed file off disk: the
+# publish step reads the pixels of what a render left behind and refuses a rendition
+# whose bytes are another shape than the render was told to draw, so a fake that
+# ignored its own arguments is a CLI the nightly rightly refuses to publish.
+#
+# One line of JSON per invocation, appended: a nightly runs the CLI once per
+# rendition, and a log the second call overwrote would hide the first.
 FAKE_CLI = '''#!{interpreter}
 import json, os, pathlib, sys
+from io import BytesIO
+
+from PIL import Image
 
 argv = sys.argv[1:]
-pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(pathlib.Path({panel!r}).read_bytes())
-pathlib.Path(os.environ["FAKE_CLI_LOG"]).write_text(json.dumps({{
-    "argv": argv,
-    "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
-    "nvidia_visible_devices": os.environ.get("NVIDIA_VISIBLE_DEVICES"),
-}}), encoding="utf-8")
+shape = (int(argv[argv.index("-W") + 1]), int(argv[argv.index("-H") + 1]))
+buffer = BytesIO()
+Image.linear_gradient("L").resize(shape).convert("RGB").save(buffer, format="PNG")
+pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(buffer.getvalue())
+with open(os.environ["FAKE_CLI_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({{
+        "argv": argv,
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+        "nvidia_visible_devices": os.environ.get("NVIDIA_VISIBLE_DEVICES"),
+    }}) + "\\n")
 '''
 
 # Read by the pipeline from its environment, and absent from a render pod: no
@@ -133,6 +167,115 @@ def place() -> Location:
     return Location("New York", 40.7128, -74.006, "America/New_York")
 
 
+class SelectiveRenderer:
+    """A `Renderer` that refuses the renditions it was told to and draws the rest.
+
+    `refuses` come back as a plain refusal — a cause the night's second attempt could
+    answer differently — and `terminal_refuses` as one that says a redraw would change
+    nothing, which is the only kind a placeholder is drawn for.
+    """
+
+    name = "selective"
+
+    def __init__(
+        self,
+        refuses: Sequence[str] = (),
+        terminal_refuses: Sequence[str] = (),
+    ) -> None:
+        self._refuses = set(refuses)
+        self._terminal = set(terminal_refuses)
+        self._draws = FakeRenderer(weights=("/refs/model.gguf",))
+
+    def render(self, caption, *, rendition, seed, reference_photos, destination):
+        if rendition.name in self._refuses:
+            return PipelineRefusal(stage="render", reason=f"{rendition.name}: the card went away")
+        if rendition.name in self._terminal:
+            return TerminalRenderRefusal(
+                stage="render", reason=f"{rendition.name}: no diffusion CLI on this host"
+            )
+        return self._draws.render(
+            caption,
+            rendition=rendition,
+            seed=seed,
+            reference_photos=reference_photos,
+            destination=destination,
+        )
+
+
+class WrongShapePanelRenderer:
+    """A `Renderer` whose panel bytes are another shape than the `Rendered` claims.
+
+    `Rendered.width_px` echoes what the CLI was handed and never what it wrote, so a
+    child that exits 0 having drawn something else is met at the publish — the way the
+    entry point builds the renderer is what a test of that refusal has to reach.
+    """
+
+    name = "wrong-shape-panel"
+
+    def __init__(self) -> None:
+        self._draws = FakeRenderer(weights=("/refs/model.gguf",))
+
+    def render(self, caption, *, rendition, seed, reference_photos, destination):
+        drawn = self._draws.render(
+            caption,
+            rendition=rendition,
+            seed=seed,
+            reference_photos=reference_photos,
+            destination=destination,
+        )
+        if rendition.name == PANEL.name:
+            destination.write_bytes(gradient_png(64, 64))
+        return drawn
+
+
+class FourEventCalendar:
+    """A `CalendarProvider` for a date busier than a prompt can hold.
+
+    Two birthdays, a festival and a vet slot is what a family feed, a festival
+    feed and a holiday feed return for one ordinary date.
+    """
+
+    name = "four-events"
+
+    def __init__(self, summaries: Sequence[str]) -> None:
+        self._summaries = tuple(summaries)
+
+    def fetch_schedule(self, location: Location, day):
+        events = tuple(
+            CalendarEvent(
+                summary=summary,
+                starts_at=MORNING + timedelta(hours=offset),
+                ends_at=MORNING + timedelta(hours=offset + 1),
+            )
+            for offset, summary in enumerate(self._summaries)
+        )
+        return Fetched(
+            value=CalendarDay(day=day, timezone=location.timezone, events=events),
+            source=self.name,
+            fetched_at=MORNING,
+        )
+
+
+class RecordingResearcher:
+    """An `OccasionResearcher` double that answers, and remembers what it was shown."""
+
+    name = "occasion-research"
+
+    def __init__(self, described: str = "paper lanterns, marigold garlands") -> None:
+        self._described = described
+        self.asked: list[str] = []
+
+    def research(self, occasion, for_day):
+        self.asked.append(occasion.title)
+        return replace(occasion, described_as=self._described)
+
+
+def image_size(path: Path) -> tuple[int, int]:
+    """The shape a published file actually is, read off its own header."""
+    with Image.open(path) as image:
+        return image.size
+
+
 def nightly_argv(output_dir: Path, day: str = DAY.isoformat()) -> list[str]:
     """The entry point's arguments for a run meant to stop before it renders."""
     return [
@@ -158,6 +301,79 @@ FEED_TOKEN = "token-abc123"  # pragma: allowlist secret
 def run(output_dir: Path, **over):
     parts = {"report_address": REPORT_INBOX, **collaborators(), **over}
     return run_nightly(DAY, place(), published_at=MORNING, output_dir=output_dir, **parts)
+
+
+# A diffusion CLI that dies the way a render dies when the card is out of memory: it
+# logs the cause and exits non-zero without writing the picture.
+FAILING_CLI = """#!{interpreter}
+import sys
+
+print("ggml_cuda_init: CUDA out of memory on device 1", file=sys.stderr)
+sys.exit(139)
+"""
+
+# A diffusion CLI that exits 0 having drawn the banner at a shape nobody handed it: the
+# build that rounds to a latent grid, at the one rendition whose wrong bytes leave the
+# day's own name free. The panel keeps the shape it was asked for, so the refusal the
+# publish reaches is the banner's alone.
+WRONG_SHAPE_BANNER_CLI = """#!{interpreter}
+import pathlib
+import sys
+from io import BytesIO
+
+from PIL import Image
+
+argv = sys.argv[1:]
+shape = (int(argv[argv.index("-W") + 1]), int(argv[argv.index("-H") + 1]))
+if shape == (1536, 512):
+    shape = (64, 64)
+buffer = BytesIO()
+Image.linear_gradient("L").resize(shape).convert("RGB").save(buffer, format="PNG")
+pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(buffer.getvalue())
+"""
+
+# The same build met on the panel instead: the day's own bytes, drawn at a shape nobody
+# handed it, exiting 0. The publish is the only stage that sees it, and the refusal it
+# answers with is the day's.
+WRONG_SHAPE_PANEL_CLI = """#!{interpreter}
+import pathlib
+import sys
+from io import BytesIO
+
+from PIL import Image
+
+argv = sys.argv[1:]
+shape = (int(argv[argv.index("-W") + 1]), int(argv[argv.index("-H") + 1]))
+if shape == (800, 480):
+    shape = (64, 64)
+buffer = BytesIO()
+Image.linear_gradient("L").resize(shape).convert("RGB").save(buffer, format="PNG")
+pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(buffer.getvalue())
+"""
+
+
+def real_cli(tmp_path: Path, script: str | None) -> tuple[SdCliRenderer, Household]:
+    """The real renderer, the files it reads created on disk, and a CLI that may be absent.
+
+    The weight files and the reference photo exist because the renderer refuses an
+    absent input before it spawns anything, and what these tests are about is what the
+    child answers. `script=None` is the CLI the host does not hold.
+    """
+    host = tmp_path / "host"
+    binary = host / "bin" / "sd-cli"
+    binary.parent.mkdir(parents=True)
+    if script is not None:
+        binary.write_text(script.format(interpreter=sys.executable), encoding="utf-8")
+        binary.chmod(0o755)
+    settings = SdCliSettings(host / "weights", report_address=REPORT_INBOX, gpu_device="1")
+    (host / "weights").mkdir()
+    for name in settings.files:
+        Path(name).write_bytes(b"the bytes of a weight")
+    photo = host / "photos" / "milo.jpg"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"\xff\xd8\xff\xe0")
+    pet = replace(two_pets().pets[0], reference_photo=photo)
+    return SdCliRenderer(str(binary), settings), replace(two_pets(), pets=(pet,))
 
 
 def household_file(tmp_path: Path) -> Path:
@@ -216,7 +432,7 @@ def test_one_run_publishes_the_panel_the_sidecar_and_the_freshness_file(tmp_path
     assert (tmp_path / FRESHNESS_NAME).is_file()
 
 
-def test_one_run_cuts_the_banner_and_the_thumbnail_and_indexes_the_day(tmp_path: Path):
+def test_one_run_publishes_the_banner_and_the_thumbnail_and_indexes_the_day(tmp_path: Path):
     run(tmp_path)
 
     for name in (banner_name(DAY), thumb_name(DAY), prompt_name(DAY), GALLERY_NAME):
@@ -226,6 +442,323 @@ def test_one_run_cuts_the_banner_and_the_thumbnail_and_indexes_the_day(tmp_path:
     assert entry["day"] == DAY.isoformat()
     assert entry["variants"]["banner"] == banner_name(DAY)
     assert entry["prompt"] == prompt_name(DAY)
+
+
+def test_one_run_draws_the_panel_and_the_banner_and_no_square(tmp_path: Path):
+    """The night's whole output, at the shapes the two surfaces have.
+
+    The 1024x1024 square is not deprecated but gone, so the assertion that matters
+    is the negative one: nothing this run published is square, and the tile is the
+    panel's 5:3 rather than a second drawing.
+    """
+    run(tmp_path)
+
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
+    assert image_size(tmp_path / banner_name(DAY)) == (1536, 512)
+    assert image_size(tmp_path / thumb_name(DAY)) == (512, 307)
+    assert [path.name for path in tmp_path.glob("*.png") if image_size(path) == (1024, 1024)] == []
+
+
+def test_a_banner_that_refused_for_a_cause_a_retry_cannot_change_is_a_placeholder(
+    tmp_path: Path,
+):
+    """One drawing down is a day with one drawing, not a day with no files.
+
+    The banner hangs beside the day and the day is the panel, so the banner is the
+    rendition a refusal may leave flat: the wall hangs what arrived, the flat band
+    says which one did not, and the gallery tile and the device file are still cut
+    from the panel's real bytes. Only a cause a second attempt cannot change reaches
+    this state; a cause it could change refuses the night instead.
+    """
+    published = run(tmp_path, renderer=SelectiveRenderer(terminal_refuses=[BANNER.name]))
+
+    assert isinstance(published, Published)
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
+    assert image_size(tmp_path / banner_name(DAY)) == (1536, 512)
+    assert image_size(tmp_path / thumb_name(DAY)) == (512, 307)
+
+    records = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))["renditions"]
+    assert records[BANNER.name]["placeholder"] == f"{BANNER.name}: no diffusion CLI on this host"
+    assert records[PANEL.name]["placeholder"] is None
+    # The weights are the proof the panel is a drawing and not a second flat file: a
+    # placeholder names none, because no render opened them.
+    assert records[PANEL.name]["weights"] == ["/refs/model.gguf"]
+    assert sorted(read_gallery(tmp_path)["days"][0]["variants"]) == [
+        "banner",
+        "eink",
+        "full",
+        "thumb",
+    ]
+    # The night is a half day in the one artefact the staleness surface reads: the
+    # run exited 0, the CronJob succeeded and the timestamp is fresh, so nothing
+    # else published from this run says a rendition was never drawn.
+    freshness = json.loads((tmp_path / FRESHNESS_NAME).read_text(encoding="utf-8"))
+    assert freshness["renditions"][BANNER.name]["placeholder"] is True
+    assert freshness["renditions"][PANEL.name]["placeholder"] is False
+
+
+def test_a_banner_that_refused_for_a_cause_a_retry_could_change_refuses_the_night(
+    tmp_path: Path,
+):
+    """A flat band published for a timeout is a day the retry never gets to redraw.
+
+    The banner is the second of the night's two renders and pays the second cold weight
+    load, so it is the rendition the retry was bought for. Refusing the attempt is the
+    one outcome that reaches the claimer — the render Job fails and its next attempt
+    draws the whole day — where exiting 0 beside a placeholder would have published the
+    date and closed the night.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[BANNER.name]))
+
+    assert isinstance(outcome, RetryableDayRefusal)
+    assert outcome.stage == "render"
+    assert "the card went away" in outcome.reason
+    assert panel_name(DAY) in outcome.reason
+    # The panel this run did draw goes back with the refusal: an unwritten date is the
+    # only state a later run draws.
+    assert list(tmp_path.iterdir()) == []
+
+    assert isinstance(run(tmp_path), Published)
+    assert image_size(tmp_path / banner_name(DAY)) == (1536, 512)
+
+
+def test_a_cli_killed_mid_render_refuses_the_night_for_the_retry(tmp_path: Path):
+    """The renderer's own cause, classified — not a double's idea of one.
+
+    A CLI killed by the OOM killer is the failure the retry is priced for, and what is
+    under test here is that the refusal `SdCliRenderer` writes is one the pipeline reads
+    as worth the second attempt.
+    """
+    renderer, household = real_cli(tmp_path, FAILING_CLI)
+
+    outcome = run(tmp_path / "panels", renderer=renderer, household=household)
+
+    assert isinstance(outcome, RetryableDayRefusal)
+    assert outcome.stage == "render"
+    assert "exited 139" in outcome.reason
+    assert list((tmp_path / "panels").iterdir()) == []
+
+
+def test_a_cli_no_host_holds_refuses_the_day_without_spending_the_retry(tmp_path: Path):
+    """A diffusion CLI that cannot be run is a host change, and a redraw is not one.
+
+    Both renditions fail the same way, so the day still refuses — but it refuses as a
+    placeholder day, the state a banner alone is published in, and the night keeps its
+    retry for a cause that could answer differently.
+    """
+    renderer, household = real_cli(tmp_path, None)
+
+    outcome = run(tmp_path / "panels", renderer=renderer, household=household)
+
+    assert isinstance(outcome, PlaceholderDayRefusal)
+    assert outcome.stage == "render"
+    assert "could not run" in outcome.reason
+    assert list((tmp_path / "panels").iterdir()) == []
+
+
+def test_a_spawn_that_failed_on_pressure_refuses_the_night_for_the_retry(
+    tmp_path: Path, monkeypatch
+):
+    """A spawn that failed under fd or memory pressure is the retry's own case.
+
+    `posix_spawn` answers `EAGAIN` and `os.pipe` for the capture streams answers `EMFILE`,
+    both as a plain `OSError`, and a render pod short of either at the nightly's hour is
+    a condition of the attempt and not of the configuration: classified terminal, the day
+    would be published as a flat banner under the date and the night would close — the
+    one outcome the second attempt was bought to prevent. The CLI on disk is never
+    reached, because it is the spawn that fails.
+    """
+
+    def fail_to_spawn(argv, *args, **kwargs):
+        raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(render_stage.subprocess, "run", fail_to_spawn)
+    renderer, household = real_cli(tmp_path, FAILING_CLI)
+
+    outcome = run(tmp_path / "panels", renderer=renderer, household=household)
+
+    assert isinstance(outcome, RetryableDayRefusal)
+    assert outcome.stage == "render"
+    assert "could not run" in outcome.reason
+    assert list((tmp_path / "panels").iterdir()) == []
+
+
+def test_a_panel_that_refused_refuses_the_day_so_a_later_run_draws_it(tmp_path: Path):
+    """A flat panel is published under the day's own name, and that name is the skip.
+
+    The banner arrived and the day is still refused: the panel is the file every
+    later run — a nightly, and a backfill of this date too — looks for and stops at,
+    so publishing its placeholder would end the day for good while the freshness
+    artefact beside it named the renderer of a picture nobody drew. The run that
+    cannot draw the panel leaves the date unwritten, and the next one draws it.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(refuses=[PANEL.name]))
+
+    assert isinstance(outcome, RetryableDayRefusal)
+    assert outcome.stage == "render"
+    assert panel_name(DAY) in outcome.reason
+    assert list(tmp_path.iterdir()) == []
+
+    assert isinstance(run(tmp_path), Published)
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
+
+
+def test_a_panel_that_refused_for_a_terminal_cause_is_never_published_either(
+    tmp_path: Path,
+):
+    """The placeholder a terminal cause draws is still never a panel.
+
+    A cause a retry cannot change is the kind a placeholder is drawn for, and the panel
+    is the one rendition it is not drawn as: publishing it under the day's own name ends
+    the day, so the day refuses and the date stays redrawable.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(terminal_refuses=[PANEL.name]))
+
+    assert isinstance(outcome, PlaceholderDayRefusal)
+    assert outcome.stage == "render"
+    assert panel_name(DAY) in outcome.reason
+    assert list(tmp_path.iterdir()) == []
+
+    assert isinstance(run(tmp_path), Published)
+    assert image_size(tmp_path / panel_name(DAY)) == (800, 480)
+
+
+@pytest.mark.parametrize(
+    ("refuses", "plated"),
+    [([], True), ([PANEL.name], False)],
+    ids=["the panel was drawn", "the panel refused"],
+)
+def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
+    tmp_path: Path, monkeypatch, refuses: list[str], plated: bool
+):
+    """A weather box states a forecast over a picture, and so follows the drawing.
+
+    The plate is the one place the numbers were verified rather than interpreted, so
+    it goes on the panel when there is a panel. The day whose panel was not drawn is
+    refused before the plate is reached, so nothing published about that day claims a
+    render happened.
+    """
+    asked_for: list[Path] = []
+    plate_bytes = gradient_png(800, 480)
+
+    def plate(panel, weather, for_day, occasions, *, font_path=None):
+        asked_for.append(panel)
+        return plate_bytes
+
+    monkeypatch.setattr("forecats_pipeline.pipeline.overlay_forecast", plate)
+
+    outcome = run(
+        tmp_path,
+        renderer=SelectiveRenderer(refuses=refuses),
+        overlay_font=Path("/nix/store/x-dejavu-fonts/share/fonts/truetype/DejaVuSans-Bold.ttf"),
+    )
+
+    published = tmp_path / panel_name(DAY)
+    if plated:
+        assert isinstance(outcome, Published)
+        assert published.read_bytes() == plate_bytes
+    else:
+        assert isinstance(outcome, PipelineRefusal)
+        assert asked_for == []
+        assert list(tmp_path.iterdir()) == []
+
+
+def test_a_day_whose_every_rendition_refused_publishes_nothing(tmp_path: Path):
+    """Two placeholders is not a day: it is a day the next run cannot redraw.
+
+    The panel is the file a second run looks for and skips on, so a published flat
+    colour is permanent. Refusing instead leaves the date unwritten and the nightly
+    free to draw it on the next attempt.
+    """
+    outcome = run(tmp_path, renderer=SelectiveRenderer(terminal_refuses=[r.name for r in RENDITIONS]))
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "render"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_banner_of_a_shape_the_render_was_not_asked_for_refuses_the_night(tmp_path: Path):
+    """The publish's refusal is the night's refusal, and the refused bytes leave with it.
+
+    A CLI that exits 0 having drawn the banner at 64x64 is a fact about the build the
+    render ran under, and the publish is the only stage that can see it: `Rendered`
+    echoes the `-W` and `-H` the CLI was handed, and `gallery.json` is rebuilt from the
+    files on the volume, so a band of the wrong shape is listed exactly like a band of
+    the right one. What is pinned here is the seam between the two stages — that the
+    run hands the publish's refusal back as its own, which is what `main` turns into a
+    non-zero exit and the line naming the stage, and that the bytes the publish refused
+    are taken back on the way out.
+
+    The second half is the half only this level can assert. A refused banner left under
+    its scratch name is a half-day no artefact names, and the panel that did arrive,
+    left beside it, is the file a later run for the date finds and skips on. The date is
+    left unwritten, so a later run whose CLI drew the shape it was handed publishes it.
+    """
+    renderer, household = real_cli(tmp_path, WRONG_SHAPE_BANNER_CLI)
+    panels = tmp_path / "panels"
+
+    outcome = run(panels, renderer=renderer, household=household)
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "publish"
+    banner_scratch = panels / f"render-{DAY.isoformat()}-{BANNER.name}.png"
+    panel_scratch = panels / f"render-{DAY.isoformat()}-{PANEL.name}.png"
+    assert banner_scratch.name in outcome.reason
+    assert "decodes to 64x64" in outcome.reason
+    assert not banner_scratch.is_file()
+    assert not panel_scratch.is_file()
+    assert list(panels.iterdir()) == []
+
+    assert isinstance(run(panels), Published)
+    assert image_size(panels / panel_name(DAY)) == (800, 480)
+
+
+def test_a_panel_of_a_shape_it_was_not_asked_for_refuses_the_night_and_its_scratch(tmp_path):
+    """The panel's own bytes refuse the day as data, and the run's bytes leave with the refusal.
+
+    The banner's wrong shape was already a refusal; the panel's raised, walked past the
+    discard below the publish call, and left both renditions under their scratch names on
+    the served volume. Refused, the date is left as unwritten as a day whose child never
+    started, and a later run whose CLI drew the shape it was handed publishes it.
+    """
+    renderer, household = real_cli(tmp_path, WRONG_SHAPE_PANEL_CLI)
+    panels = tmp_path / "panels"
+
+    outcome = run(panels, renderer=renderer, household=household)
+
+    assert isinstance(outcome, PipelineRefusal)
+    assert outcome.stage == "publish"
+    assert "decodes to 64x64" in outcome.reason
+    assert list(panels.iterdir()) == []
+
+    assert isinstance(run(panels), Published)
+    assert image_size(panels / panel_name(DAY)) == (800, 480)
+
+
+def test_the_entry_point_reports_a_panel_byte_refusal_at_publish(tmp_path, monkeypatch, capsys):
+    """The one line a nightly leaves names the stage that refused, which is not this program.
+
+    A panel whose bytes are another picture than the render was told to draw is a host
+    and build condition the publish models and words for an operator; raised, it reached
+    the catch-all and was reported as an unhandled `ValueError` at `stage=pipeline`, the
+    label reserved for a bug here.
+    """
+    monkeypatch.setattr(pipeline, "FakeRenderer", WrongShapePanelRenderer)
+    monkeypatch.setenv(CALENDAR_FEEDS_ENV, f"home={DAY_ICS.as_uri()}")
+    monkeypatch.setenv(REPORT_ADDRESS_ENV, REPORT_INBOX)
+    for name in POD_REMOVED_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    exit_code = main(
+        nightly_argv(tmp_path / "panels")
+        + ["--household-file", str(household_file(tmp_path)), "--weather", "rain"]
+    )
+
+    printed = capsys.readouterr().out
+    assert exit_code == 1
+    assert "refused at publish:" in printed
+    assert "unhandled" not in printed
+    assert list((tmp_path / "panels").iterdir()) == []
 
 
 def test_the_published_prompt_names_no_path_and_no_address(tmp_path: Path):
@@ -266,9 +799,10 @@ def test_the_sidecar_records_the_style_the_day_was_drawn_in(tmp_path: Path):
 
     record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
     styles = two_pets().art_styles
+    seed = record["renditions"][PANEL.name]["seed"]
 
     assert record["style"] in styles
-    assert record["style"] == styles[record["seed"] % len(styles)]
+    assert record["style"] == styles[seed % len(styles)]
 
 
 # A scene a model invented, so the sidecar has a `model` to name as well as the
@@ -367,6 +901,70 @@ def test_two_feeds_sharing_a_label_are_published_as_two_payloads(tmp_path, monke
     published = json.dumps(payloads)
     assert "Vet check" in published
     assert "Grooming" in published
+
+
+def test_a_day_of_four_occasions_researches_the_two_a_prompt_can_name(tmp_path: Path):
+    """The gather's cost is capped, because one research call is a model call.
+
+    `render_budget.py` prices the gather at one scene brief plus two research
+    calls — the count `BRIEF_OCCASIONS` slices — and publishes that budget as the
+    render pod's deadline. A loop that asked about every event the feeds add
+    spends another call on each one and ends with the pod killed mid-rendition,
+    identically on the retry, because the occasion count is decided by the
+    calendar. What the cap drops is the description only: every occasion still
+    reaches the record, and the panel is still about the first of them.
+    """
+    summaries = ("Milo's birthday", "Mochi's birthday", "Diwali", "Vet check")
+    researcher = RecordingResearcher()
+
+    run(tmp_path, calendar_provider=FourEventCalendar(summaries), researcher=researcher)
+
+    assert researcher.asked == ["Milo's birthday", "Mochi's birthday"]
+
+    published = json.loads((tmp_path / prompt_name(DAY)).read_text(encoding="utf-8"))
+    assert published["occasion"] == "Milo's birthday"
+    assert "Milo's birthday" in published["prompt"]
+    assert "paper lanterns" in published["prompt"]
+    assert "Diwali" not in published["prompt"]
+
+    record = json.loads((tmp_path / provenance_name(DAY)).read_text(encoding="utf-8"))
+    assert [(o["title"], o["described_as"]) for o in record["occasions"]] == [
+        ("Milo's birthday", "paper lanterns, marigold garlands"),
+        ("Mochi's birthday", "paper lanterns, marigold garlands"),
+        ("Diwali", None),
+        ("Vet check", None),
+    ]
+
+
+def test_both_model_stages_are_built_at_the_budgets_own_timeout(tmp_path: Path, monkeypatch):
+    """The budget prices the calls the pipeline actually builds, not ones it recalls.
+
+    `render_budget.py` sums the gather at `MODEL_CALL_TIMEOUT_SECONDS` per call and
+    publishes the total as the render pod's deadline. Either call site going back to
+    a literal of its own leaves that sum green and the pod short of the night it was
+    sized for, so this moves the constant instead of reading it where it sits: a
+    literal stops matching the moved value, and the test goes red at the construction.
+
+    The value is asserted among the arguments and not under the name `timeout`,
+    because the parameter is those modules' to rename and the binding is not.
+    """
+    wake = 412.5
+    built: list[dict[str, object]] = []
+
+    def constructed(*args, **kwargs):
+        built.append(kwargs)
+
+    monkeypatch.setattr(pipeline, "MODEL_CALL_TIMEOUT_SECONDS", wake)
+    monkeypatch.setenv(RESEARCH_ENDPOINT_ENV, "http://gateway.test/v1/chat/completions")
+    monkeypatch.setattr(pipeline, "OccasionResearcher", constructed)
+    monkeypatch.setattr(pipeline, "ActivityGenerator", constructed)
+
+    pipeline._researcher(tmp_path)
+    pipeline._generator(tmp_path)
+
+    assert len(built) == 2
+    for call in built:
+        assert wake in call.values()
 
 
 def test_the_second_run_for_the_same_date_skips_and_says_why(tmp_path: Path):
@@ -696,11 +1294,7 @@ def test_the_entry_point_renders_with_no_host_and_no_ssh_credentials(tmp_path: P
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake_cli = bin_dir / "sd-cli"
-    drawn = tmp_path / "cli-drew.png"
-    drawn.write_bytes(gradient_png(16))
-    fake_cli.write_text(
-        FAKE_CLI.format(interpreter=sys.executable, panel=str(drawn)), encoding="utf-8"
-    )
+    fake_cli.write_text(FAKE_CLI.format(interpreter=sys.executable), encoding="utf-8")
     fake_cli.chmod(0o755)
     log = tmp_path / "cli.json"
 
@@ -776,16 +1370,29 @@ def test_the_entry_point_renders_with_no_host_and_no_ssh_credentials(tmp_path: P
     assert run.returncode == 0, run.stdout + run.stderr
     assert (tmp_path / "panels" / panel_name(DAY)).is_file()
 
-    asked = json.loads(log.read_text(encoding="utf-8"))
-    assert asked["nvidia_visible_devices"] == "1"
-    assert asked["cuda_visible_devices"] is None
-    assert asked["argv"].count("-r") == 2
+    # One line per rendition: the nightly runs the CLI once for the panel and once
+    # for the banner, and the only evidence of the first is the line it left.
+    asked = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    shapes = [
+        (command["argv"][command["argv"].index("-W") + 1], command["argv"][command["argv"].index("-H") + 1])
+        for command in asked
+    ]
+    assert shapes == [("800", "480"), ("1536", "512")]
+    assert [command["nvidia_visible_devices"] for command in asked] == ["1", "1"]
+    assert [command["cuda_visible_devices"] for command in asked] == [None, None]
+    assert all(command["argv"].count("-r") == 2 for command in asked)
 
     record = json.loads((tmp_path / "panels" / provenance_name(DAY)).read_text(encoding="utf-8"))
-    assert record["renderer"] == "sd-cli"
+    renditions = record["renditions"]
+    assert [entry["renderer"] for entry in renditions.values()] == ["sd-cli", "sd-cli"]
     assert record["report_address"] == "owner@example.invalid"
-    assert record["weights"] == [settings.diffusion_model, settings.vae, settings.text_encoder]
-    assert record["reference_photos"] == [
+    assert renditions[PANEL.name]["weights"] == [
+        settings.diffusion_model,
+        settings.vae,
+        settings.text_encoder,
+    ]
+    assert renditions[PANEL.name]["reference_photos"] == [
         str(pictures / "milo.jpg"),
         str(pictures / "mochi.jpg"),
     ]
+    assert renditions[BANNER.name]["seed"] == renditions[PANEL.name]["seed"]

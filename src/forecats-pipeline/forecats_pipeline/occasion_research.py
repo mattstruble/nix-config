@@ -22,13 +22,16 @@ when nobody asked.
 from __future__ import annotations
 
 import json
-import urllib.request
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 from forecats_pipeline.contracts import Occasion, printable_text
-from forecats_pipeline.gateway import completion_content
+from forecats_pipeline.gateway import (
+    MODEL_CALL_TIMEOUT_SECONDS,
+    completion_content,
+    post_completion,
+)
 
 __all__ = [
     "MAX_DESCRIBED_CHARS",
@@ -78,7 +81,7 @@ class OccasionResearcher:
         *,
         model: str = "gemma-4-26b-a4b",
         api_key: str | None = None,
-        timeout: float = 60.0,
+        timeout: float = MODEL_CALL_TIMEOUT_SECONDS,
         cache_path: Path | None = None,
     ) -> None:
         self._endpoint = endpoint
@@ -147,14 +150,12 @@ class OccasionResearcher:
             "max_tokens": 120,
             "temperature": 0.4,
         }
-        request = urllib.request.Request(
+        payload = post_completion(
             self._endpoint,
-            data=json.dumps(body).encode(),
+            body,
             headers=self._headers(),
-            method="POST",
+            timeout=self._timeout,
         )
-        with urllib.request.urlopen(request, timeout=self._timeout) as response:
-            payload = json.load(response)
         # A body with no text in it is not a refusal: an empty string here would
         # be cached as "this occasion has no look" and never asked again, so it
         # leaves as the error it is, which is one the cache never sees.

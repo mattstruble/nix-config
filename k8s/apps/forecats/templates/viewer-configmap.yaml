@@ -50,9 +50,12 @@ data:
     # that fetched the gallery rather than by a server that had to have known.
     day_path = re.compile(r"\A/[0-9]{4}-[0-9]{2}-[0-9]{2}/?\Z")
     # A name the pipeline never publishes, resolved inside the published directory
-    # by the readiness probe. The pipeline writes panels, its records, the gallery
-    # manifest and — under a dot-prefixed name this server cannot be made to answer
-    # — the staged file it renames from; none of those begins with this one.
+    # by the readiness probe. What the pipeline writes here is panels, its records,
+    # the gallery manifest, and the scratch each of those is staged under — the
+    # published name, some characters nobody predicted and a `.tmp` suffix, renamed
+    # onto the published name once the write is whole. None begins with a dot, and
+    # every served pattern below matches one whole published name between its
+    # anchors, so this server cannot be made to answer this name or a scratch one.
     probe_name = ".readiness-probe"
 
     class Handler(BaseHTTPRequestHandler):
@@ -199,9 +202,15 @@ data:
       .variants figcaption { font-size: .78rem; color: #888; }
       .variants .banner { width: min(480px, 100%); }
       .variants .thumb { width: 128px; }
-      .gallery { display: flex; flex-wrap: wrap; gap: .5rem; }
+      .variants .linked { font-size: .78rem; }
+      .gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem; }
       .gallery a { display: block; width: 96px; font-size: .7rem; color: #888; }
-      .gallery img { width: 96px; height: 96px; object-fit: cover; }
+      /* A width and never a height, here and above: the archive holds days drawn
+         at more than one shape — every panel square before the two-render nightly
+         and wider after, every banner a crop before and a drawing of its own
+         after — and a box with two fixed edges crops whichever era it was not
+         written for. */
+      .gallery img { width: 96px; height: auto; }
       dl.prompt { display: grid; grid-template-columns: max-content 1fr; gap: .1rem .9rem; font-size: .9rem; max-width: 60rem; }
       dl.prompt dt { color: #888; }
       dl.prompt dd { margin: 0; overflow-wrap: anywhere; }
@@ -235,11 +244,27 @@ data:
     const manifestName = '{{ $published.manifest }}';
     const freshnessName = '{{ $published.freshness }}';
     const staleAfterHours = {{ int .Values.notice.staleAfterHours }};
-    // The variants a viewer expects to see beside the picture, in the order they
-    // are worth seeing. A name the manifest adds that is not in this list is still
-    // shown, after these; a name in this list the manifest does not carry is said
-    // to be absent.
-    const shownVariants = ['full', 'banner', 'thumb'];
+    // The two lists the chart renders in, and all this page needs to know about a
+    // variant before deciding what to do with it: `deviceVariants` is the publish
+    // step's own classification, carried from published-artefacts.json, and
+    // `pictureVariants` is the chart's ordering of what a reader is shown
+    // (viewer.pictureVariants). An `<img>` is made for a name in `pictureVariants`
+    // and for no other name, so a device file — the dither the hardware is fed,
+    // whose clean render is the picture a browser is shown — arrives as a link or
+    // not at all, and templates/_helpers.tpl refuses a render in which a name is
+    // in both lists or in which a published variant is in neither. Seen by hand,
+    // on a day whose gallery entry names a device file: that file's name is in an
+    // `href` and in no `src`.
+    const pictureVariants = {{ $published.pictureVariants | toJson }};
+    const deviceVariants = {{ $published.deviceVariants | toJson }};
+    // The two renditions the publish step names rather than orders: the day's own
+    // picture, drawn above the day's name, and the tile it cut from that picture
+    // for the gallery. The gallery lists the days whose panel file is on the
+    // volume, so the first is one every day this page is asked to tile holds, and
+    // templates/_helpers.tpl refuses a render whose drawn order runs from either
+    // name to anything else.
+    const panelVariant = '{{ $published.panelVariant }}';
+    const tileVariant = '{{ $published.tileVariant }}';
     const day = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
     const isDayPage = /^\d{4}-\d{2}-\d{2}$/.test(day);
 
@@ -290,8 +315,17 @@ data:
       return Number.isNaN(hours) ? null : hours;
     }
 
-    function showAge(instant, isToday) {
+    // An instant printed here is about the picture on screen and no other: a caller
+    // holding a record that names some other day passes `disagreement` — the sentence
+    // naming the two days — instead of that record's instant, the same refusal
+    // `renditionsOf` makes of a record for another day.
+    function showAge(instant, isToday, disagreement) {
       const age = document.getElementById('age');
+      if (disagreement) {
+        age.textContent = disagreement;
+        age.className = 'stale';
+        return;
+      }
       if (!instant) {
         age.textContent = 'nothing published here says when this was drawn';
         return;
@@ -326,31 +360,121 @@ data:
       return node;
     }
 
-    function figure(name, label, className) {
+    function figure(name, label, className, annotation) {
       const node = document.createElement('figure');
       node.append(image(name, label, className));
-      node.append(element('figcaption', null, label));
+      const caption = element('figcaption', null, label);
+      // A span of its own, in the colour the page reserves for a picture that is
+      // wrong rather than for one that is missing.
+      if (annotation) caption.append(element('span', 'stale', annotation));
+      node.append(caption);
       return node;
     }
 
-    function renderPanel(entry) {
+    function fileLink(name, label) {
+      const node = element('a', 'linked', label);
+      node.href = '/' + name;
+      return node;
+    }
+
+    // Which of a day's renditions stand in for a drawing rather than being one, and
+    // which were refused before their bytes reached the volume. A placeholder is
+    // published on purpose and the day is never redrawn to finish it, so the only
+    // place it can be seen is beside the picture; a flat band with no sentence under it
+    // is a flat colour in the header for good. A dropped one is the other half of the
+    // same refusal, and `_publishable_renditions` returns it rather than only printing
+    // it precisely so that "the banner was refused" is not the published state of a
+    // household that never had a banner — which is what a plain absence would say.
+    //
+    // The records that say so — the freshness artefact for the newest panel, a day's
+    // own prompt artefact for any other — are read for the day on screen and for no
+    // other: a record names the files of the day it is about, and a gallery left behind
+    // by a nightly whose index rename died puts another day's record in front of this
+    // page. Both are read and their answers unioned, because the prompt artefact says
+    // the placeholder half and not the dropped one.
+    //
+    // Each answer is indexed by the file the rendition is published under, which is the
+    // name the gallery carries, and by the key the record gives it — a dropped
+    // rendition's file is exactly the file the volume does not hold, so the key is all
+    // that is left to join it on.
+    function renditionsOf(day, ...records) {
+      const states = new Map();
+      for (const record of records) {
+        if (!record || !record.renditions || record.for_day !== day) continue;
+        for (const [name, rendition] of Object.entries(record.renditions)) {
+          if (!rendition) continue;
+          const known = states.get(name) || {};
+          const state = {
+            placeholder: known.placeholder === true || rendition.placeholder === true,
+            dropped: known.dropped === true || rendition.dropped === true,
+          };
+          states.set(name, state);
+          if (rendition.file) states.set(rendition.file, state);
+        }
+      }
+      return states;
+    }
+
+    function renderPanel(entry, renditions = new Map()) {
       const panel = document.getElementById('panel');
       const variants = entry.variants || {};
       const others = document.getElementById('variants');
-      // The names this page has a place for, then any the manifest carries that it
-      // does not know — a variant the publish step adds is served and shown, and
-      // the page is not where a new crop has to be announced.
-      const names = shownVariants.concat(Object.keys(variants).filter((key) => !shownVariants.includes(key)));
-      for (const name of names) {
+      // A name the manifest carries that neither list classifies is unreachable from a
+      // chart that rendered: templates/_helpers.tpl refuses a render in which a
+      // published variant is in neither list. What it can come from is a gallery.json
+      // written by a different pipeline build than the chart that rendered this page —
+      // the volume outliving a rename of the variant vocabulary — and such a name is
+      // linked, the way a device file is, and never drawn.
+      const unclassified = Object.keys(variants)
+        .filter((key) => !pictureVariants.includes(key) && !deviceVariants.includes(key));
+      for (const name of pictureVariants.concat(deviceVariants, unclassified)) {
         const file = variants[name];
-        if (name === 'full') {
-          if (file) panel.append(figure(file, entry.day + ' — the panel', 'panel'));
-          else note(panel, 'the gallery names this day and it holds no full panel');
+        const state = renditions.get(file) || renditions.get(name) || {};
+        // Nothing in `deviceVariants` can be standing in for a drawing: a device file
+        // is dithered from the panel, and a placeholder panel is never published.
+        const annotation = file && state.placeholder
+          ? ' — a flat band stands in for this rendition: the day is half a picture, and no later run redraws it'
+          : null;
+        if (name === panelVariant) {
+          if (file) panel.append(figure(file, entry.day + ' — the panel', 'panel', annotation));
+          else note(panel, 'the gallery names this day and it holds no ' + name + ' panel');
           continue;
         }
-        if (file) others.append(figure(file, entry.day + ' — ' + name, name));
-        else others.append(element('p', 'absent', 'no ' + name + ' published for this day'));
+        if (!file) {
+          // A rendition the publish guard refused and a rendition this day never had
+          // are two different nights, and only one of them is a working nightly.
+          if (state.dropped) {
+            others.append(element('p', 'stale',
+              entry.day + ' — the ' + name + ' render was refused and the day was published without it; no later run draws it'));
+          } else if (!deviceVariants.includes(name)) {
+            // A device file is what the hardware fetches and what no reader is shown,
+            // so its absence is not a gap a reader can act on — and every day
+            // published before the file existed would otherwise say that it is.
+            others.append(element('p', 'absent', 'no ' + name + ' published for this day'));
+          }
+        } else if (deviceVariants.includes(name)) {
+          others.append(fileLink(file, entry.day + ' — ' + name + ' (the device file, dithered from the panel)'));
+        } else if (!pictureVariants.includes(name)) {
+          others.append(fileLink(file, entry.day + ' — ' + name + ' (a variant the published list does not classify)'));
+        } else {
+          others.append(figure(file, entry.day + ' — ' + name, name, annotation));
+        }
       }
+    }
+
+    // The tile the publish step cut, when the day holds one; failing that, the
+    // renditions drawn bigger than it, smallest first, back to the day's own panel
+    // — a day published before the tile existed still gets a tile. A device file is
+    // in no list this is chosen from, so a gallery tile is never a dither, and every
+    // name it can return is one the publish step wrote.
+    function tileOf(variants) {
+      const walk = [tileVariant].concat(
+        pictureVariants.filter((name) => name !== tileVariant).reverse(),
+      );
+      for (const name of walk) {
+        if (variants[name]) return variants[name];
+      }
+      return null;
     }
 
     function renderGallery(days) {
@@ -359,10 +483,7 @@ data:
       for (const entry of days) {
         const link = element('a', null);
         link.href = '/' + entry.day;
-        const variants = entry.variants || {};
-        // The thumbnail the manifest names, or the panel it names instead: both are
-        // names the publish step wrote, and neither is a guess at a file.
-        const name = variants.thumb || variants.full;
+        const name = tileOf(entry.variants || {});
         if (name) link.append(image(name, entry.day, 'day'));
         link.append(element('span', null, entry.day));
         list.append(link);
@@ -406,7 +527,6 @@ data:
 
     async function show(entry, days, freshness) {
       document.getElementById('day').textContent = isDayPage ? day : entry.day;
-      renderPanel(entry);
       if (isDayPage) {
         // The day's own instant is in its prompt artefact; the freshness artefact
         // is only ever about the newest panel, and using it here would date an old
@@ -422,24 +542,47 @@ data:
             : !prompt.record
               ? 'the gallery names ' + entry.prompt + ' and it is not something this page can read'
               : null;
+        // The figures are drawn after that artefact is read, because it is the record
+        // that can say whether one of them is a flat band standing in for a drawing.
+        renderPanel(entry, renditionsOf(entry.day, prompt.record));
         renderPrompt(prompt.record, missing);
         showAge(prompt.record ? prompt.record.rendered_at : null, false);
       } else {
+        // The archive is painted before the prompt artefact is asked for: its tiles are
+        // names the manifest already handed this page, and a fetch a server accepts and
+        // never answers would otherwise take the archive down with the one sentence the
+        // prompt record carries.
         renderGallery(days);
         // The prompt belongs on the homepage too: the picture the wall shows is
         // the one the viewer is looking at, and the day page for it is one click
         // away but should not be the only place its making is visible.
-        if (entry.prompt) {
-          const prompt = await read(entry.prompt);
-          renderPrompt(prompt.record, !prompt.answered
+        const prompt = entry.prompt ? await read(entry.prompt) : { answered: false, record: null };
+        const missing = !entry.prompt
+          ? 'the newest panel was published without a prompt artefact, so nothing here says what made it'
+          : !prompt.answered
             ? 'the gallery names ' + entry.prompt + ' and it did not answer'
             : !prompt.record
               ? 'the gallery names ' + entry.prompt + ' and it is not something this page can read'
-              : null);
-        } else {
-          renderPrompt(null, 'the newest panel was published without a prompt artefact, so nothing here says what made it');
-        }
-        showAge(freshness ? freshness.rendered_at : null, true);
+              : null;
+        // The freshness artefact is the newest panel's own record and so the one that
+        // names today's renditions; the prompt artefact says the placeholder half of
+        // the same fact about the same day and stands in when the freshness artefact is
+        // missing or unreadable.
+        renderPanel(entry, renditionsOf(entry.day, freshness, prompt.record));
+        renderPrompt(prompt.record, missing);
+        // The freshness artefact is about the day its `for_day` names, and `start`
+        // falls back to the newest gallery day when that day is not in the gallery —
+        // a nightly whose index rename died leaves exactly that pair. The artefact is
+        // then not a statement about when this picture was drawn, and its instant
+        // would print "published 0 minutes ago" beside another day's panel; the
+        // disagreement is the report, the same way `renditionsOf` drops the record.
+        const dayNamed = freshness
+          ? (typeof freshness.for_day === 'string' ? freshness.for_day : 'no day')
+          : null;
+        const disagreement = dayNamed === null || dayNamed === entry.day ? null
+          : 'the freshness artefact is about ' + dayNamed + ' and this page shows ' + entry.day
+            + ' — nothing published here says when this was drawn';
+        showAge(freshness ? freshness.rendered_at : null, true, disagreement);
       }
     }
 

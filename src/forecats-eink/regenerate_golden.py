@@ -7,12 +7,14 @@ it, so read the diff before running this.
 
 from pathlib import Path
 
-from image_processing import render_derivatives
+from image_processing import PANEL_SIZE, SPECTRA6, recolor_image
 from test_image_processing import synthetic_source
 
 GOLDEN = Path(__file__).parent / "reference" / "golden-panel.png"
 
-panel, _ = render_derivatives(synthetic_source())
+# The same source and the same single pass the test runs: a panel-shaped source and
+# the dither, with no crop in front of either.
+device = recolor_image(synthetic_source(PANEL_SIZE.width, PANEL_SIZE.height), SPECTRA6)
 GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-panel.save(GOLDEN)
+device.save(GOLDEN)
 print(GOLDEN)
