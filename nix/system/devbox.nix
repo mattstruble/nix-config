@@ -97,7 +97,7 @@
           };
         })
 
-        (lib.mkIf (tailscaleWanted && cfg.tailscale.enable) {
+        (lib.mkIf cfg.tailscale.enable {
           # tailscaled picks its own firewall backend; these hosts carry
           # nftables only, so I pin it.
           systemd.services.tailscaled.serviceConfig.Environment = [
