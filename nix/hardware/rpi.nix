@@ -83,10 +83,14 @@ in
             ''
               echo 'WARNING: RPI_CLUSTER_AGE_KEY_FILE not set — this image cannot decrypt its user passwords on first boot and cannot be sshed into; build it with just build-rpi' >&2
             '')
-          + lib.optionalString (dotfilesSrc != "") ''
+          # Only the dev box needs the clones; baking a private wiki into a
+          # world-readable store path on every Pi would leak it to the build
+          # host. The store-path coercion (/. +) is what makes the tree
+          # visible inside the image-build VM.
+          + lib.optionalString (dotfilesSrc != "" && (config.struble.devbox.humanSetup.enable or false)) ''
               mkdir -p ./files/home/mestruble
-              cp -a ${dotfilesSrc} ./files/home/mestruble/dotfiles
-              cp -a ${llmWikiSrc} ./files/home/mestruble/llm-wiki
+              cp -a ${/. + dotfilesSrc} ./files/home/mestruble/dotfiles
+              cp -a ${/. + llmWikiSrc} ./files/home/mestruble/llm-wiki
               # uid/gid of mestruble on the card; the populate runs as root.
               chown -R 1000:users ./files/home/mestruble
             ''
