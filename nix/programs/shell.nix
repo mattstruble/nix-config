@@ -22,6 +22,11 @@
         ];
       };
 
+      programs.direnv = {
+        enable = true;
+        enableZshIntegration = true;
+      };
+
       programs.zoxide = {
         enable = true;
         enableZshIntegration = true;
@@ -81,7 +86,9 @@
               ${pkgs.gnupg}/bin/gpgconf --launch gpg-agent
           fi
 
-          export PATH=/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH
+          # sw/bin/sudo is the unwrapped store binary; if it shadows the
+          # setuid wrapper, sudo refuses with "must be owned by uid 0".
+          export PATH=/run/wrappers/bin:/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH
           if [ -e '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh' ]; then
               . '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh'
           fi
@@ -146,7 +153,6 @@
             "ohmyzsh/ohmyzsh path:plugins/aws"
             "ohmyzsh/ohmyzsh path:plugins/brew"
             "ohmyzsh/ohmyzsh path:plugins/command-not-found"
-            "ohmyzsh/ohmyzsh path:plugins/direnv"
             "ohmyzsh/ohmyzsh path:plugins/git"
             "ohmyzsh/ohmyzsh path:plugins/fzf"
             "ohmyzsh/ohmyzsh path:plugins/helm"

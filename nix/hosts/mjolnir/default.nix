@@ -18,6 +18,7 @@
           tier-server
           nvidia-hardware
           k3s
+          devbox
         ])
         ++ [
           (inputs.self.lib.modulesPath + "/installer/scan/not-detected.nix")
@@ -34,6 +35,10 @@
 
       networking.hostName = "mjolnir";
       system.stateVersion = "26.11";
+
+      # The tailscale config further down is mjolnir's own; the devbox slices
+      # write the same firewall and tailscaled options.
+      struble.devbox.tailscale.enable = false;
 
       # ponytail: 64 cores exhausts 96GB RAM during CUDA/Cython C++ compilation
       nix.settings.cores = 8;

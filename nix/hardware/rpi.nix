@@ -1,13 +1,15 @@
 { inputs, ... }:
 let
-  # The sdImage needs the cluster bootstrap age identity
-  # (nix/hosts/rpi-cluster-secrets.yaml) at image-build time; `just build-rpi`
-  # decrypts it outside the nix sandbox and hands over its path via this
-  # variable, which the impure build eval reads. Under pure eval (deploy) it
-  # is empty and the sdImage is never built. Without it a burned card cannot
-  # decrypt its own user passwords on first boot and no ssh user is ever
-  # created — the image is unreachable by any means.
+  # `just build-rpi` decrypts the cluster bootstrap age identity outside the
+  # nix sandbox and hands over its path; without it a burned card cannot
+  # decrypt its own user passwords on first boot and is unreachable.
   bootstrapAgeKey = builtins.getEnv "RPI_CLUSTER_AGE_KEY_FILE";
+
+  # The dev-box home links into ~/dotfiles and reads ~/llm-wiki; without them
+  # the first home-manager activation hard-fails on the dangling links. Set by
+  # scripts/build-rpi-image.sh; empty for a bare nix build.
+  dotfilesSrc = builtins.getEnv "RPI_DOTFILES_SRC";
+  llmWikiSrc = builtins.getEnv "RPI_LLM_WIKI_SRC";
 
 in
 {
@@ -58,8 +60,21 @@ in
 
       sdImage = {
         compressImage = false;
+
+        # The root fs is baked at 15 GB: expand-root-partition failed
+        # silently at first boot (pre-NTP window, nothing in journald), so I
+        # don't depend on it. It still grows the fs to fill the card when it
+        # works.
+        preBuildCommands = ''
+          if [ ! -w "$root_fs" ]; then
+            cp --no-preserve=mode "$root_fs" ./root-fs.img
+            root_fs=./root-fs.img
+          fi
+          resize2fs $root_fs 15G
+        '';
+
         populateRootCommands = lib.mkBefore (
-          if bootstrapAgeKey != "" then
+          (if bootstrapAgeKey != "" then
             ''
               mkdir -p ./files/var/lib/sops-nix
               install -m 600 ${/. + bootstrapAgeKey} ./files/var/lib/sops-nix/key.txt
@@ -67,6 +82,21 @@ in
           else
             ''
               echo 'WARNING: RPI_CLUSTER_AGE_KEY_FILE not set — this image cannot decrypt its user passwords on first boot and cannot be sshed into; build it with just build-rpi' >&2
+            '')
+          # Only the dev box needs the clones; baking a private wiki into a
+          # world-readable store path on every Pi would leak it to the build
+          # host. The store-path coercion (/. +) is what makes the tree
+          # visible inside the image-build VM.
+          + lib.optionalString (dotfilesSrc != "" && llmWikiSrc != "" && (config.struble.devbox.humanSetup.enable or false)) ''
+              mkdir -p ./files/home/mestruble
+              cp -a ${/. + dotfilesSrc} ./files/home/mestruble/dotfiles
+              cp -a ${/. + llmWikiSrc} ./files/home/mestruble/llm-wiki
+              # Store paths are 0444/0555; a working clone needs u+w, and the
+              # home dir itself must not land 0755. uid/gid of mestruble on
+              # the card; the populate runs as root.
+              chmod -R u+wX ./files/home/mestruble
+              chmod 700 ./files/home/mestruble
+              chown -R 1000:users ./files/home/mestruble
             ''
         );
       };

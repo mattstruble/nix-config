@@ -46,6 +46,10 @@ to reconcile whatever you applied by hand.
 renders it at build time and the ai-chart-apply oneshot applies it after k3s is
 up, so one deploy covers host config + cluster.
 
+A node realises its own closure: deploy-rs runs with `remoteBuild = true`, so
+the first deploy to a Pi compiles that Pi's whole system on the Pi itself and
+takes on the order of hours.
+
 ## Runbook: add a new NixOS host
 
 1. Create `nix/hosts/<name>/default.nix`. It registers the configuration and
@@ -80,9 +84,14 @@ up, so one deploy covers host config + cluster.
 
 3. `just deploy <name>`.
 
-For an rpi host, instead add its name to the `rpiHosts` list in
-`nix/hosts/rpi-cluster.nix` (which auto-generates the module + configuration)
-and it will also be covered by `just build-rpi-images`.
+For an rpi host, instead add its name to the `hostRoles` attrset in
+`nix/hosts/rpi-cluster.nix` — every pi currently takes
+`<name> = [ "devbox" ];` (the rex login server, the human pi setup and the
+beads dolt server) — which auto-generates the module + configuration, and it
+will also be covered by `just build-rpi-images`. Mind that the SD image bakes
+a 15 GB root fs (build scratch for the on-card closures) and the dev-box
+clones, and that a first deploy compiles the closure on the card — hours.
+A 64 GB card is the floor; a "16 GB" card no longer fits the image.
 
 ## Runbook: add a new k8s app / model
 

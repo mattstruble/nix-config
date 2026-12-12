@@ -19,8 +19,13 @@ in
   flake.deploy = {
     magicRollback = true;
     remoteBuild = true;
-    confirmTimeout = 300;
-    tempPath = "/var/tmp";
+    # A first activation on a fresh card installs the pi npm packages
+    # on-card, far past the 300s this used to default to.
+    activationTimeout = 10800;
+    confirmTimeout = 7200;
+    # Root-owned, 0700, created by activate-rs itself: the canary rules in
+    # security.nix must never match a path a non-root user could plant.
+    tempPath = "/var/lib/deploy-rs";
     nodes = {
       roque = mkDeploy "roque" "x86_64-linux";
       mjolnir = mkDeploy "mjolnir" "x86_64-linux" // {
