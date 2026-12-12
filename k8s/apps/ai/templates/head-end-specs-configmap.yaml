@@ -33,7 +33,7 @@ data:
   {{- range $name, $m := .Values.models }}
   {{- if and $m.enable (eq ($m.lifecycle | default "static") "on-demand") }}
   {{ $name }}.json: |
-    {{- if eq ($m.engine | default "llama") "strata" }}
+    {{- if or (eq ($m.engine | default "llama") "strata") (eq $m.engine "strata-q4lite") }}
     {{- include "ai.strataDeployment" (dict "name" $name "m" $m "root" $) | fromYaml | toJson | nindent 4 }}
     {{- else }}
     {{- include "ai.modelDeployment" (dict "name" $name "m" $m "root" $) | fromYaml | toJson | nindent 4 }}

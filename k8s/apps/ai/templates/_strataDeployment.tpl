@@ -21,7 +21,12 @@ nix-injected bundle path).
      the same tag from FAMILY/MODEL. */}}
 {{- $prefix := (eq ($.m.family | default "qwen") "qwen") | ternary "" (printf "%s-" $.m.family) }}
 {{- $tag := printf "%s%s" $prefix (lower $.m.model) }}
-{{- $bundle := include "ai.strataBundle" (dict "root" $.root "m" $.m "name" $.name) }}
+{{- /* the q4lite engine type shares this body: same pod shape, different
+     bundle (engine + v0.2.29 serve stack), a direct-exec entrypoint (no
+     setup.py staging, so no FAMILY/MODEL tag derivation and no
+     STRATA_EXECV dance), and the config's own cwd instead of the bundle. */}}
+{{- $q4 := eq $.m.engine "strata-q4lite" }}
+{{- $bundle := include (eq $.m.engine "strata-q4lite" | ternary "ai.strataQ4Bundle" "ai.strataBundle") (dict "root" $.root "m" $.m "name" $.name) }}
 # Strata engine (Niko1221/Strata): a Python server (serve/server.py) that drives
 # a compiled C++ engine. Unlike llama-server it is configured by a config JSON
 # on the models PVC (for family=qwen: $STRATA_DATA/config/strata-<model>.json,
@@ -97,8 +102,22 @@ spec:
           command:
             - sh
             - -c
-            - 'exec "$STRATA_BUNDLE/bin/strata-pod-entrypoint" >> /var/log/llama.log 2>&1'
+            - 'exec "$STRATA_BUNDLE/bin/{{ if $q4 }}strata-q4-entrypoint{{ else }}strata-pod-entrypoint{{ end }}" >> /var/log/llama.log 2>&1'
           env:
+            {{- if $q4 }}
+            # the q4lite entrypoint reads the mounted config directly: no
+            # setup.py staging, so no FAMILY/MODEL tag derivation, and the
+            # server is already PID 1 (its exec is the first thing that runs).
+            # Engine settings (context, KV dtype, spec, gpu) live in the config
+            # JSON mounted from the {{ $.name }}-strata-config ConfigMap. The
+            # mount is container-local, NOT a subPath over the models PVC: a
+            # configmap subPath cannot create its target file inside the
+            # read-only PVC (openat: read-only file system - flash-next only
+            # worked because its setup pass had left the file there). The env
+            # value must match the mountPath below.
+            - name: STRATA_Q4_CONFIG
+              value: /strata-config/strata-{{ $tag }}.json
+            {{- else }}
             # Upstream's entrypoint execs setup.py, which then stays PID 1 with no
             # SIGTERM handler: every rollout SIGKILLs the engine mid-generation
             # after burning the whole terminationGracePeriodSeconds. STRATA_EXECV=1
@@ -142,6 +161,7 @@ spec:
             {{- end }}
             - name: STRATA_DATA
               value: /data
+            {{- end }}
             - name: PORT
               value: {{ $.m.port | quote }}
             # the same shared pod key the llama models use (litellm-keys/pod-api-key);
@@ -187,19 +207,31 @@ spec:
             # because /data itself is the read-only models PVC; note kubelet
             # does NOT refresh a subPath mount on ConfigMap change, so editing
             # the config needs a pod restart, not just an apply.
+            # q4lite: the config lives at a container-local path (see
+            # STRATA_Q4_CONFIG above). The flash-next engine keeps the /data
+            # subPath mount because its setup.py reads that fixed path.
+            {{- if $q4 }}
+            - name: strata-config
+              mountPath: /strata-config
+              readOnly: true
+            {{- else }}
             - name: strata-config
               mountPath: /data/config/strata-{{ $tag }}.json
               subPath: strata-{{ $tag }}.json
               readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
-            # upstream's entrypoint needs a writable /opt/strata (it cds there and
-            # setup.py writes the config it starts from); the bundle itself is
-            # read-only, so the wrapper symlinks the bundle in here. Writable by
-            # uid 1000 without fsGroup - same emptyDir behaviour the log and tmp
-            # mounts already rely on.
+            {{- /* upstream's entrypoint needs a writable /opt/strata (it cds
+                 there and setup.py writes the config it starts from); the
+                 bundle itself is read-only, so the wrapper symlinks the bundle
+                 in here. Writable by uid 1000 without fsGroup - same emptyDir
+                 behaviour the log and tmp mounts already rely on. The q4lite
+                 entrypoint stages into /dev/shm instead and omits this. */}}
+            {{- if not $q4 }}
             - name: strata-work
               mountPath: /opt/strata
+            {{- end }}
             - name: log
               mountPath: /var/log
             - name: exporter-script
@@ -224,9 +256,14 @@ spec:
         - name: strata-config
           configMap:
             name: {{ $.name }}-strata-config
+        {{- /* strata-work is only the flash-next entrypoint's staging area; the
+             q4lite entrypoint copies the config into /dev/shm, which the shm
+             emptyDir already provides. */}}
+        {{- if not $q4 }}
         - name: strata-work
           emptyDir:
             sizeLimit: 64Mi
+        {{- end }}
         - name: shm
           emptyDir:
             medium: Memory

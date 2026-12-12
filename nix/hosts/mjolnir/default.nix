@@ -126,6 +126,10 @@
       # (the nixBinary pattern - now the only pod that uses it). The model/pack/MTP live on
       # the models PVC, not here. callPackage auto-provides cudaPackages/python3/deps.
       system.build.strata = pkgs.callPackage ./_strata.nix { };
+      # Qwen4-35B-A3B on the q4_lite engine (v0.2.29 serve stack): same shape as
+      # the flash-next bundle above - the build attr both feeds the chart render
+      # and keeps the bundle in the generation's closure.
+      system.build.strataQ4 = pkgs.callPackage ./_strata-q4.nix { };
       # The bundle reaches the pod through the build, not through a value typed
       # into a values file: services.k3s.aiChart.strataBundle feeds the chart
       # render (nix/services/k3s.nix) so the pod mounts the path the build
@@ -157,6 +161,7 @@
       services.k3s.roborockIngressCidrs = [ "10.0.0.0/24" "10.0.60.0/24" ];
 
       services.k3s.aiChart.strataBundle = toString config.system.build.strata;
+      services.k3s.aiChart.strataQ4Bundle = toString config.system.build.strataQ4;
 
       # Swap head-end bundle: llama-swap at a pinned commit plus this repo's
       # swapk8s shim. Pure Go, so unlike strata it needs no CUDA toolchain - but
@@ -183,6 +188,7 @@
       # shipped them.
       system.extraDependencies = [
         config.system.build.strata
+        config.system.build.strataQ4
         config.system.build.swapHeadEnd
         # The zone database the forecats claimer mounts at the path its C library
         # searches for a zone name (`tools.tzdata` in the forecats values above, same

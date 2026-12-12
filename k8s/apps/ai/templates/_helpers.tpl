@@ -46,6 +46,21 @@ Usage: {{ include "ai.strataBundle" (dict "root" $ "m" $m "name" $name) }}
 {{- end -}}
 
 {{/*
+The strata-q4lite bundle's /nix/store path (engine + v0.2.29 serve stack).
+Same contract as ai.strataBundle, fed by
+services.k3s.aiChart.strataQ4Bundle in nix/hosts/mjolnir/default.nix.
+
+Usage: {{ include "ai.strataQ4Bundle" (dict "root" $ "m" $m "name" $name) }}
+*/}}
+{{- define "ai.strataQ4Bundle" -}}
+{{- $b := .root.Values.strataQ4Bundle | default .m.binary | default "" -}}
+{{- if not $b -}}
+{{- fail (printf "strata-q4lite model %q has no bundle: .Values.strataQ4Bundle is empty and the model sets no binary. The nix render injects it from services.k3s.aiChart.strataQ4Bundle; for a standalone helm render pass --set strataQ4Bundle=/nix/store/...-strata-q4-<version>." .name) -}}
+{{- end -}}
+{{- $b -}}
+{{- end -}}
+
+{{/*
 Shared building blocks for the model pods.
 
 model-deployment.yaml (llama.cpp) and strata-deployment.yaml (Strata) render the

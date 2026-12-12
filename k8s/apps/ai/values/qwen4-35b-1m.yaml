@@ -1,0 +1,71 @@
+models:
+  # Qwen4-35B-A3B (Q4_K_XL) at the FULL native 1M window — the deep-context
+  # slot. Measured on one Titan RTX (the fleet's own card): a 1,028,310-token
+  # prompt prefilled at 894 t/s average, decoded 49 t/s, needle 6/6; marginal
+  # rates at 1M depth: 280 t/s prefill of fresh input, ~50-60 t/s decode.
+  # Sessions start at the fast end (~2,400 t/s prefill shallow, ~123 t/s
+  # decode at 262k) and degrade smoothly — no cliff anywhere.
+  #
+  # Same weights as the 512k entry (the shared Q4_K_XL files), same engine —
+  # the ONLY difference is --max-context: with --kv-grow the KV takes VRAM
+  # only for the cells a session actually reaches, so the bigger ceiling is
+  # free until a session grows into it. Distinct endpoints (not one 1M
+  # endpoint) so the deep session's checkpoint parking never shares a
+  # conversation cache with the planner's, and each slot carries its own
+  # wake/TTL budget.
+  qwen4-35b-1m:
+    enable: true
+    engine: strata-q4lite
+    nixBinary: true
+    lifecycle: on-demand
+    # The fun slot: long-context exploration sessions run for hours, and the
+    # re-prefill they would pay on a reclaim is the worst on the fleet (a
+    # 1M-token session reads ~280 t/s fresh). 8 hours of idle before sleep.
+    ttlSeconds: 28800
+    coldStartSeconds: 240
+    # reclaimCostSeconds: measured warm-cache wake wall (43s, same caveat
+    # as the 512k entry). Declared so a deep-context claim ranks the 512k
+    # and 1m slots against each other instead of waiting both out.
+    reclaimCostSeconds: 43
+    memoryRequest: 24Gi
+    # KV grows to ~10.7 GiB int8 at 1M, part of it streaming to pinned RAM as
+    # the expert arena gives slots back — hence the larger limit than 512k.
+    memoryLimit: 56Gi
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    gpu: "0,1"
+    gpuIndex: "0"
+    family: qwen
+    model: qwen4-35b-1m
+    port: 8563
+    modelName: "qwen4-35b-1m"
+    nixBinary: true
+    chatTemplate: false
+    strataConfig:
+      args:
+        - "--pack"
+        - "/data/qwen4-35b/UD-Q4_K_XL/pack-q4kxl"
+        - "--native"
+        - "/data/qwen4-35b/UD-Q4_K_XL/q4kxl-trunk40.gguf"
+        - "--native-dense-gguf"
+        - "/data/qwen4-35b/UD-Q4_K_XL/q4kxl-trunk40.gguf"
+        - "--ple-gguf"
+        - "/data/qwen4-35b/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+        - "--expert-profile"
+        - "/data/qwen4-35b/UD-Q4_K_XL/expert-profile.bin"
+        - "--mtp"
+        - "/data/qwen4-35b/mtp/rt"
+        - "--spec"
+        - "3"
+        - "--prefill"
+        - "2048"
+        - "--kv"
+        - "int8"
+        - "--kv-grow"
+        - "--max-context"
+        - "1048576"
+      cwd: /data/qwen4-35b/UD-Q4_K_XL
+      tokenizer: /data/qwen4-35b/UD-Q4_K_XL/pack-q4kxl/tokenizer
+      model_name: qwen4-35b-1m
+      log: /var/log/llama.log
+      idle_unload_s: 0
+      lazy_load: false

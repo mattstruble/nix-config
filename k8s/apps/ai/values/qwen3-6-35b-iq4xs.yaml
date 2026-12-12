@@ -12,6 +12,10 @@ models:
     # memoryRequest/Limit follow the measured load profile (fta): a 17G model
     # stages weights through ~32Gi of anonymous host memory at load and
     # serves at ~7.5Gi, so request tracks serving and limit tracks the peak.
+    # Callable alongside qwen4-35b (values/qwen4-35b.yaml), which took the
+    # reviewer/dispatch slot after clearing every gate: an on-demand entry
+    # that sleeps costs nothing, so the old 35B stays a callable fallback
+    # (the GGUF is on the PVC) rather than a route that has to be re-added.
     enable: true
     lifecycle: on-demand
     # Fast reviewer tier (wiki: decisions/2026-11-13-tiered-review-loop): this
