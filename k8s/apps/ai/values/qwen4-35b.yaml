@@ -53,7 +53,6 @@ models:
     model: qwen4-35b
     port: 8561
     modelName: "qwen4-35b"
-    nixBinary: true
     chatTemplate: false
     strataConfig:
       # engine args. --gpu is NOT here: the strata-config ConfigMap injects

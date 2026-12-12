@@ -88,6 +88,13 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
     runHook preInstall
     mkdir -p $out/bin
     install -m755 strata $out/bin/strata
+    # pythonEnv's interpreter is a nix-wrapped binary whose package
+    # resolution (numpy/jinja2/regex/pyyaml/requests/psutil/zstandard) is
+    # baked into the binary itself, so the bundle symlink is all the
+    # PYTHONPATH the serve stack needs - verified against the live fleet's
+    # imports and pods, not by env-var luck. If nixpkgs ever swaps the
+    # wrapped binary for a script with ambient sys.path, the symlink alone
+    # stops being enough and this line is where that shows up.
     ln -s ${pythonEnv}/bin/python3 $out/bin/python3
     # the serve stack: server.py, its dialect/kind/telemetry modules and the
     # strata_control package it imports, plus the tokenizer module the server
