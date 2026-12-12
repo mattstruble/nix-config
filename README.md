@@ -85,10 +85,13 @@ takes on the order of hours.
 3. `just deploy <name>`.
 
 For an rpi host, instead add its name to the `hostRoles` attrset in
-`nix/hosts/rpi-cluster.nix` — `<name> = [ ];` for a plain server-tier Pi, or
-`<name> = [ "devbox" ];` to also import a role's toggles (as `sevro` does) —
-which auto-generates the module + configuration, and it will also be covered by
-`just build-rpi-images`.
+`nix/hosts/rpi-cluster.nix` — every pi currently takes
+`<name> = [ "devbox" ];` (the rex login server, the human pi setup and the
+beads dolt server) — which auto-generates the module + configuration, and it
+will also be covered by `just build-rpi-images`. Mind that the SD image bakes
+a 15 GB root fs (build scratch for the on-card closures) and the dev-box
+clones, and that a first deploy compiles the closure on the card — hours.
+A 64 GB card is the floor; a "16 GB" card no longer fits the image.
 
 ## Runbook: add a new k8s app / model
 

@@ -77,13 +77,11 @@
       };
 
       config = lib.mkMerge [
-        # The nightly is broken (nix-settings pulls /etc/nixos and reboots); a
-        # dev box is updated by deploy-rs. mkOverride 90 so a host opts back
-        # in with mkForce true, which still wins. The rex slice alone keeps
-        # the nightly.
+        # The nightly is broken (nix-settings pulls /etc/nixos and reboots);
+        # every host, dev box or not, is updated by deploy-rs. mkOverride 90
+        # so a host opts back in with mkForce true, which still wins.
         (lib.mkIf cfg.enable {
           system.autoUpgrade.enable = lib.mkOverride 90 false;
-          struble.passwordlessSudo.users = [ ];
         })
 
         (lib.mkIf cfg.rex.enable {

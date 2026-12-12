@@ -33,9 +33,19 @@
               ++ [
                 # deploy-rs runs, as the ssh user: `sudo -u root
                 # <store>/activate-rs activate|wait`, then confirms by
-                # root-removing its canary. The canary's 32 single-character
-                # wildcards match the nix base32 hash exactly and nothing
-                # longer, so no other rm rides them.
+                # root-removing its canary from the tempPath set in
+                # nix/tools/deploy.nix I know two things about this grant:
+                # any store path named activate-rs matches the first rule, so
+                # it is root for a session that can plant one (nix-store
+                # --add needs only daemon access) — I accept that residual on
+                # the dev box because the same session can already reach the
+                # targets it deploys to. And the rm rule is safe only because
+                # tempPath is /var/lib/deploy-rs, root-owned 0700: sudo
+                # matches arguments without FNM_PATHNAME, so a ? here matches
+                # /, and in a world-writable dir a symlink would ride it.
+                # The cancel marker has no automated consumer (activate-rs
+                # removes its own), so there is no rule for it; leftovers are
+                # a sudo rm with the password.
                 {
                   users = [ "mestruble" ];
                   commands = [
@@ -43,15 +53,8 @@
                       command = "/nix/store/*/activate-rs";
                       options = [ "NOPASSWD" ];
                     }
-                    # A dropped connection leaves deploy-rs's cancel marker
-                    # behind, and a stale marker cancels the next deploy of
-                    # the same closure before it starts.
                     {
-                      command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-cancel-????????????????????????????????";
-                      options = [ "NOPASSWD" ];
-                    }
-                    {
-                      command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-canary-????????????????????????????????";
+                      command = "/run/current-system/sw/bin/rm /var/lib/deploy-rs/deploy-rs-canary-????????????????????????????????";
                       options = [ "NOPASSWD" ];
                     }
                   ];

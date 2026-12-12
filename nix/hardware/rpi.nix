@@ -87,11 +87,15 @@ in
           # world-readable store path on every Pi would leak it to the build
           # host. The store-path coercion (/. +) is what makes the tree
           # visible inside the image-build VM.
-          + lib.optionalString (dotfilesSrc != "" && (config.struble.devbox.humanSetup.enable or false)) ''
+          + lib.optionalString (dotfilesSrc != "" && llmWikiSrc != "" && (config.struble.devbox.humanSetup.enable or false)) ''
               mkdir -p ./files/home/mestruble
               cp -a ${/. + dotfilesSrc} ./files/home/mestruble/dotfiles
               cp -a ${/. + llmWikiSrc} ./files/home/mestruble/llm-wiki
-              # uid/gid of mestruble on the card; the populate runs as root.
+              # Store paths are 0444/0555; a working clone needs u+w, and the
+              # home dir itself must not land 0755. uid/gid of mestruble on
+              # the card; the populate runs as root.
+              chmod -R u+wX ./files/home/mestruble
+              chmod 700 ./files/home/mestruble
               chown -R 1000:users ./files/home/mestruble
             ''
         );

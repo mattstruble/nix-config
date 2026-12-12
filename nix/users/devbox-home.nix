@@ -12,9 +12,6 @@
     in
     {
       config = lib.mkIf cfg.humanSetup.enable {
-        # dotfiles/docs/home-modules.md lists this as a consumer requirement.
-        nixpkgs.config.allowUnfree = true;
-
         # pi reads the key as the account the login server starts sessions as.
         sops.secrets.${litellmKey} = {
           owner = user;
@@ -40,9 +37,8 @@
             # The credential helper below is the push credential.
             programs.pi-extensions.knowledge-base.autoPush = true;
 
-            # This HM removed programs.git.{userName,userEmail,config} in
-            # favor of settings; the helper answers github.com's prompt from
-            # the sops-rendered token, so nothing is stored outside sops.
+            # The helper answers github.com's prompt from the sops-rendered
+            # token, so nothing is stored outside sops.
             programs.git = {
               enable = true;
               settings = {

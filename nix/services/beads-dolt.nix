@@ -52,7 +52,9 @@
           serviceConfig = {
             # DynamicUser cannot own files in a real account's home.
             User = user;
-            ExecStart = "${pkgs.dolt}/bin/dolt " + lib.concatStringsSep " " serverArgs;
+            # escapeShellArgs: systemd re-splits ExecStart on whitespace, so
+            # an unquoted element with a space silently becomes two args.
+            ExecStart = "${lib.getExe pkgs.dolt} ${lib.escapeShellArgs serverArgs}";
             # No WatchdogSec: dolt 2.6.0 never calls sd_notify, so a watchdog
             # kills a healthy server. No stop timeout: an idle server exits a
             # second after SIGTERM, far inside the 90s default.

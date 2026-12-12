@@ -10,9 +10,7 @@ update:
   nix flake update
 
 deploy $host:
-	# 30min: a first activation installs the pi npm packages on-card, well
-	# past the 300s default; the canary confirm waits out the whole switch.
-	nix run .#deploy-rs -- --confirm-timeout 1800 .#{{host}}
+	nix run .#deploy-rs -- .#{{host}}
 
 check-clean:
 	if [ -n "$(git status --porcelain)" ]; then echo -e "\e[31merror\e[0m: git tree is dirty. Refusing to copy configuration." >&2; exit 1; fi
