@@ -313,6 +313,7 @@ jobs:
             helm template ai k8s/apps/ai --namespace ai \
               --set global.hostDataRoot=/tmp \
               --set strataBundle=/nix/store/placeholder-strata \
+              --set strataQ4Bundle=/nix/store/placeholder-strata-q4 \
               --set headEnd.bundle=/nix/store/placeholder-swap-head-end \
               --set headEnd.cardClaimer.namespace=ai \
               --set headEnd.cardClaimer.serviceAccount=probe-claimer \
