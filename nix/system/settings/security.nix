@@ -64,12 +64,7 @@
                       command = "/run/current-system/sw/bin/rm /var/lib/deploy-rs/deploy-rs-canary-????????????????????????????????";
                       options = [ "NOPASSWD" ];
                     }
-                    # Bridge rule: the old tempPath, until the generation with
-                    # the /var/lib path above is live. Dropped next commit.
-                    {
-                      command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-canary-????????????????????????????????";
-                      options = [ "NOPASSWD" ];
-                    }
+
                   ];
                 }
               ];
