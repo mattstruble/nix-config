@@ -17,6 +17,14 @@ spec:
       app: litellm
   template:
     metadata:
+      # LiteLLM reads its model_list once at boot: a gateway-configmap edit
+      # that lands in place changes nothing until a restart, which is how a
+      # retired model kept a live route to a pruned Service (2026-12-12). The
+      # checksum makes the same edit a rollout, the same trade the head-end
+      # made for the same reason: the router leaves the Service endpoints
+      # first and the readiness gate applies to the config taking over.
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/gateway-configmap.yaml") . | sha256sum }}
       labels:
         app: litellm
         app.kubernetes.io/part-of: ai
