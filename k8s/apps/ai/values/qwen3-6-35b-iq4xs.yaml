@@ -12,7 +12,10 @@ models:
     # memoryRequest/Limit follow the measured load profile (fta): a 17G model
     # stages weights through ~32Gi of anonymous host memory at load and
     # serves at ~7.5Gi, so request tracks serving and limit tracks the peak.
-    enable: true
+    # Retired to fallback 2026-12-12: qwen4-35b (values/qwen4-35b.yaml) took
+    # the reviewer/dispatch slot after clearing every gate. Re-enable this
+    # entry to call the old 35B; the GGUF stays on the PVC.
+    enable: false
     lifecycle: on-demand
     # Fast reviewer tier (wiki: decisions/2026-11-13-tiered-review-loop): this
     # model reviews every orchestrator wave. ttlSeconds keeps it warm across a
