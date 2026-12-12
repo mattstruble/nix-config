@@ -208,19 +208,17 @@ nightly:
         memory: 2Gi
       limits:
         memory: 24Gi
-  # Off by owner decision since 2026-11-27, and the caption no longer asks the
-  # model for a box either: its text rule is "no text anywhere in the picture".
-  # So the forecast numbers surface on no surface at all — neither the plate nor
-  # the render — until the owner decides where they go, and the pipeline's
-  # Pillow overlay stage stays in the tree, dormant, as the candidate mechanism
-  # for that deferred decision.
+  # On: the nightly composites the weather card onto the base render as drawn
+  # and publishes the composite as the day's weather variant
+  # (panel-{date}-weather.png), and the e-ink derivative is dithered from that
+  # composite. The base render is never written over.
   #
-  # When the plate is switched back on the numbers come from the forecast the
-  # source reported, never from the model: a number the model invented is a
-  # wrong number on the wall of the house. Whether the plate is drawn is a
-  # decision about the picture, not a knob for a host, so it is a value and not
-  # a flag the pipeline defaults.
-  drawForecastPlate: false
+  # The numbers on the card come from the forecast the source reported, never
+  # from the model, and the caption keeps its "no text anywhere in the picture"
+  # rule: a number the model invented is a wrong number on the wall of the house.
+  # Whether the card is drawn is a decision about the picture, not a knob for a
+  # host, so it is a value and not a flag the pipeline defaults.
+  drawForecastPlate: true
   # The gateway model the scene brief and the occasion research are asked of.
   # The fleet runs this model and a thinking variant of it; the comparison the
   # owner asked for is a value change plus a re-render, not a code change.

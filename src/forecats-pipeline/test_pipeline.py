@@ -13,6 +13,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 
 import day_context
@@ -66,11 +67,13 @@ from forecats_pipeline.publish_stage import (
     FRESHNESS_NAME,
     GALLERY_NAME,
     banner_name,
+    device_file_name,
     panel_name,
     prompt_name,
     provenance_name,
     read_gallery,
     thumb_name,
+    weather_name,
 )
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
@@ -81,6 +84,8 @@ from forecats_pipeline.render_stage import (
     TerminalRenderRefusal,
 )
 from PIL import Image
+
+from image_processing import SPECTRA6, recolor_image
 
 # The three source trees, as the interpreter running the suite found them: the
 # subprocess tests below start the entry point the way the package's wrapper does,
@@ -628,24 +633,24 @@ def test_a_panel_that_refused_for_a_terminal_cause_is_never_published_either(
     [([], True), ([PANEL.name], False)],
     ids=["the panel was drawn", "the panel refused"],
 )
-def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
+def test_the_weather_card_is_published_beside_the_panel_and_follows_the_drawing(
     tmp_path: Path, monkeypatch, refuses: list[str], plated: bool
 ):
-    """A weather box states a forecast over a picture, and so follows the drawing.
+    """The card is composited onto the base render and published beside it.
 
-    The plate is the one place the numbers were verified rather than interpreted, so
-    it goes on the panel when there is a panel. The day whose panel was not drawn is
-    refused before the plate is reached, so nothing published about that day claims a
-    render happened.
+    The composite is a separate file: the panel keeps the render's own bytes, the
+    card rides beside it as the weather variant, and the device file is the dither
+    of the composite. The day whose panel was not drawn is refused before the card
+    is reached, so nothing published about that day claims a render happened.
     """
     asked_for: list[Path] = []
-    plate_bytes = gradient_png(800, 480)
+    card_bytes = gradient_png(800, 480)
 
-    def plate(panel, weather, *, font_path=None, now=None):
+    def card(panel, weather, *, font_path=None, now=None):
         asked_for.append(panel)
-        return plate_bytes
+        return card_bytes
 
-    monkeypatch.setattr("forecats_pipeline.pipeline.overlay_forecast", plate)
+    monkeypatch.setattr("forecats_pipeline.pipeline.overlay_forecast", card)
 
     outcome = run(
         tmp_path,
@@ -656,7 +661,15 @@ def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
     published = tmp_path / panel_name(DAY)
     if plated:
         assert isinstance(outcome, Published)
-        assert published.read_bytes() == plate_bytes
+        assert (tmp_path / weather_name(DAY)).read_bytes() == card_bytes
+        # The composite is derived from the base render, never written over it: the
+        # panel keeps the render's bytes and the device file is the composite dithered.
+        assert published.read_bytes() != card_bytes
+        with Image.open(BytesIO(card_bytes)) as composite:
+            expected = recolor_image(composite, SPECTRA6).tobytes()
+        with Image.open(tmp_path / device_file_name(DAY)) as device:
+            assert device.convert("RGB").tobytes() == expected
+        assert "weather" in read_gallery(tmp_path)["days"][0]["variants"]
     else:
         assert isinstance(outcome, PipelineRefusal)
         assert asked_for == []

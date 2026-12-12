@@ -50,6 +50,7 @@ from forecats_pipeline.publish_stage import (
     read_gallery,
     rendition_file,
     thumb_name,
+    weather_name,
 )
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, draw_placeholder
 from image_processing import SPECTRA6, recolor_image
@@ -1042,6 +1043,31 @@ def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
     # A copy of the panel would satisfy the line above only if the pass were a
     # no-op, and a six-colour dither of a gradient is not one.
     assert raw_rgb(device) != raw_rgb(tmp_path / panel_name(DAY))
+
+
+def test_a_weather_card_publishes_beside_the_panel_and_becomes_what_is_dithered(
+    tmp_path: Path,
+):
+    """The card is the day's weather variant, and the device file is its dither.
+
+    The base render keeps the render's own bytes: the composite is published under
+    the weather variant's name, the device file is one pass over those bytes and
+    never over the panel's, and the gallery lists the variant because the file is
+    on the volume.
+    """
+    card = gradient_png(PANEL_PX[0], PANEL_PX[1])
+
+    publish(tmp_path, weather_card=card)
+
+    assert (tmp_path / weather_name(DAY)).read_bytes() == card
+    with Image.open(BytesIO(card)) as composite:
+        assert raw_rgb(tmp_path / device_file_name(DAY)) == recolor_image(
+            composite, SPECTRA6
+        ).tobytes()
+    # A copy of the panel would satisfy the line above only if the pass were a
+    # no-op, and a six-colour dither of a gradient is not one.
+    assert raw_rgb(tmp_path / device_file_name(DAY)) != raw_rgb(tmp_path / panel_name(DAY))
+    assert read_gallery(tmp_path)["days"][0]["variants"]["weather"] == weather_name(DAY)
 
 
 def test_a_second_device_variant_is_refused_rather_than_dithered_twice(

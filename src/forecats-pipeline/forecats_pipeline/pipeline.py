@@ -279,23 +279,26 @@ def run_nightly(
             ],
         )
 
-    # The overlay is opt-in: pass a font and the numbers are drawn by us and
-    # cannot be wrong. Pass nothing and the picture carries no numbers at all —
-    # the caption no longer asks the model to paint a weather box, and where the
-    # forecast surfaces instead is a decision the owner has not taken. It is drawn
-    # on the panel alone: the plate is the wall's, and a banner carrying a second
-    # copy of the same numbers would be two plates to keep legible.
+    # The weather card is composited onto the base render as drawn, never onto
+    # it: the composite is published beside the panel as the weather variant, and
+    # the e-ink derivative is dithered from the composite, so the picture the
+    # hardware inks is the one carrying the numbers. The composite is a pure
+    # function of the base render and the forecast, so the hourly refresh path
+    # reuses this same step.
+    #
+    # The card is drawn on the panel alone: the plate is the wall's, and a banner
+    # carrying a second copy of the same numbers would be two plates to keep
+    # legible.
     #
     # Nothing here asks whether the panel was drawn: the refusal above is what makes a
     # panel that reaches this line a drawing, and a plate is a forecast stated as fact
     # over a picture.
+    weather_card: bytes | None = None
     if overlay_font is not None and context.weather is not None:
-        panel.image_path.write_bytes(
-            overlay_forecast(
-                panel.image_path,
-                context.weather,
-                font_path=overlay_font,
-            )
+        weather_card = overlay_forecast(
+            panel.image_path,
+            context.weather,
+            font_path=overlay_font,
         )
 
     published = publish_panel(
@@ -309,6 +312,7 @@ def run_nightly(
         scene=scene,
         # And who invented it, which is the sidecar's half of the same line.
         scene_origin=scene_origin,
+        weather_card=weather_card,
         output_dir=output_dir,
         report_address=report_address,
         published_at=published_at,
@@ -505,8 +509,9 @@ def _nightly(args: argparse.Namespace, output_dir: Path) -> int:
     feeds = _calendar_feeds()
     report_address = _report_address()
     # The font env says where a font is; only the flag says to use it. The
-    # devShell exports the font unconditionally, so keying the plate off the
-    # environment would re-hang the pasted-on box the owner rejected.
+    # devShell exports the font unconditionally, so keying the card off the
+    # environment would draw it on every manual run; the flag is what says this
+    # run draws it.
     font = _overlay_font(args)
     try:
         household = load_household(Path(args.household_file))

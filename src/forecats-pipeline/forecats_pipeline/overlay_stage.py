@@ -11,9 +11,11 @@ reason: a model that can render `16°` can render `86°`, and a wrong temperatur
 on a wall nobody is watching is a wrong temperature forever, with no log that
 says so. The render supplies the art; the numbers come from the forecast.
 
-The stage stays dormant unless it is handed a font: the pipeline's
-`drawForecastPlate` is false and it passes no font, and with no font nothing
-is drawn and the panel's own bytes come back unchanged.
+The composite is a pure function of the base render and the forecast, and the
+base render's bytes are never written over: the pipeline composites the card
+onto the render as drawn, publishes the result as the day's weather variant,
+and dithers the e-ink derivative from that composite. With no font nothing is
+drawn and the base render's own bytes come back unchanged.
 '''
 
 from datetime import datetime
@@ -96,11 +98,12 @@ def overlay_forecast(
 ) -> bytes:
     """Return the panel with the weather card composited into its lower-left.
 
-    With no `font_path` nothing is drawn and the panel's bytes come back
-    unchanged: the dormant state. `font_path` must be a file in the nix store:
-    a font resolved from a system path is a pipeline that works until the host
-    changes. `now` is the moment the card's stamp shows; it defaults to the
-    wall clock.
+    The panel is read and never written: the bytes come back and the caller
+decides where the composite is published. With no `font_path` nothing is drawn
+    and the panel's bytes come back unchanged. `font_path` must be a file in the
+    nix store: a font resolved from a system path is a pipeline that works until
+    the host changes. `now` is the moment the card's stamp shows; it defaults to
+    the wall clock.
     """
     source = Path(panel).read_bytes()
     if font_path is None:

@@ -11,12 +11,15 @@ The thumbnail is the one rendition still derived, and it is derived from the
 panel's own bytes: the gallery tile is the panel smaller and never a second
 drawing of the scene, and never the dithered device file either.
 
-The device file is the other rendition written from the panel's bytes, and it is
-the panel one Spectra6 dither pass away. The panel is drawn at the device's own
-shape, so nothing but the dither lies between the picture the wall shows and the
-picture the panel drives its inks with. It takes its own name and the panel keeps
-the name the day is fetched by, so the surface a browser reads is the clean
-render and the dither is only ever what the hardware is fed.
+The device file is the other rendition written from the day's bytes, and it is
+one Spectra6 dither pass away from the picture the wall shows: the weather
+composite when the day carries one — the card composited onto the base render
+and published as the weather variant — and the panel's own bytes otherwise. The
+panel is drawn at the device's own shape, so nothing but the dither lies between
+the picture the wall shows and the picture the panel drives its inks with. It
+takes its own name and the panel keeps the name the day is fetched by, so the
+surface a browser reads is the clean render and the dither is only ever what the
+hardware is fed.
 
 The provenance sidecar is what makes a wrong picture explainable afterwards —
 which template, which seed, which weights, which reference photos, who invented
@@ -50,6 +53,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
+from io import BytesIO
 from os import close, fchmod, replace
 from pathlib import Path
 from shutil import move
@@ -82,6 +86,7 @@ __all__ = [
     "RETAINED_PANEL_DAYS",
     "THUMB_MAX_PX",
     "THUMB_VARIANT",
+    "WEATHER_VARIANT",
     "banner_name",
     "device_file_name",
     "existing_panel",
@@ -95,6 +100,7 @@ __all__ = [
     "retained_days",
     "thumb_name",
     "variant_names",
+    "weather_name",
 ]
 
 # The one part of a published name that moves from day to day.
@@ -236,6 +242,12 @@ THUMB_MAX_PX = 512
 PANEL_VARIANT = _PUBLISHED.panel_variant
 THUMB_VARIANT = _PUBLISHED.tile_variant
 
+# The variant the weather composite is published under. A key of the artefacts
+# file's `variants` map rather than a name of this module's own: `_variant_file`
+# refuses a key the file no longer carries, so renaming the variant there is
+# refused here on the write instead of publishing under a stale name.
+WEATHER_VARIANT = "weather"
+
 # The variants written for a piece of hardware rather than for a reader, and so
 # the names a page must never draw: what a browser is shown is the clean render a
 # device file was dithered from. The artefacts file classifies once and carries
@@ -308,8 +320,12 @@ def thumb_name(day: date) -> str:
     return _variant_file(day, THUMB_VARIANT)
 
 
+def weather_name(day: date) -> str:
+    return _variant_file(day, WEATHER_VARIANT)
+
+
 def device_file_name(day: date) -> str:
-    """The device file's name: the panel's bytes one dither pass away.
+    """The device file's name: the day's picture one dither pass away.
 
     Named by its variant and not off the panel, because the file is what the
     hardware is fed and never the surface a browser reads. Which variant that is
@@ -377,6 +393,7 @@ def publish_panel(
     scene_origin: SceneOrigin,
     output_dir: Path,
     report_address: str,
+    weather_card: bytes | None = None,
     published_at: datetime | None = None,
 ) -> Published | PipelineRefusal:
     """Write the day's renditions, their two records, and the gallery.
@@ -388,6 +405,11 @@ def publish_panel(
     the two disagree is refused here: every name below — the file written, the sidecar
     entry, the freshness record a page joins to the gallery on — is read off the
     `Rendered`, so the key is the call's order and never a second name for a picture.
+
+    `weather_card` is the weather composite — the base render with the card
+    composited onto it — or None when the day carries no card. With one, it is
+    published as the day's weather variant and the device file is dithered from
+    it; without one, the device file is dithered from the panel's own bytes.
 
     The panel is never one of those placeholders: see `_panel_of`. A rendition whose
     own bytes cannot be published is answered by `_publishable_renditions`, which
@@ -459,8 +481,9 @@ def publish_panel(
             },
             # No entry for the device file. This file is written before any of the
             # day's pictures exist, and the dither carries no fact of its own to
-            # record — the panel's bytes and one profile are the whole recipe — so an
-            # entry here would be a claim about a file this run had not yet written.
+            # record — the weather composite or the panel's bytes and one profile
+            # are the whole recipe — so an entry here would be a claim about a file
+            # this run had not yet written.
             # `gallery.json`, rebuilt from the files that are on the volume, is what
             # says a day holds one.
             "rendered_at": rendered_at.isoformat(),
@@ -470,8 +493,13 @@ def publish_panel(
         output_dir / prompt_name(context.for_day),
         _prompt_record(context, caption, renditions, scene),
     )
+    if weather_card is not None:
+        _write_staged(
+            output_dir / weather_name(context.for_day),
+            lambda scratch: scratch.write_bytes(weather_card),
+        )
     _write_thumb(panel, context.for_day, output_dir)
-    _write_device_file(panel, context.for_day, output_dir)
+    _write_device_file(panel, context.for_day, output_dir, weather_card=weather_card)
     _write_json(
         output_dir / FRESHNESS_NAME,
         {
@@ -916,20 +944,30 @@ def _thumbnail(panel: Image.Image) -> Image.Image:
     return thumb
 
 
-def _write_device_file(source: Rendered, day: date, output_dir: Path) -> None:
-    """The day's Spectra6 device file, dithered from the panel's own bytes.
+def _write_device_file(
+    source: Rendered, day: date, output_dir: Path, *, weather_card: bytes | None
+) -> None:
+    """The day's Spectra6 device file, dithered from the picture the wall shows.
 
-    The dither and nothing else: the panel is drawn at the device's own shape, so a
-    crop or a resize here would answer a question the render stage had already
-    answered and would compound error Floyd-Steinberg has already committed.
+    The weather composite when the day carries one — the card composited onto the
+    base render is the picture the wall shows, and the dither of it is what the
+    hardware inks — and the panel's own bytes otherwise. The dither and nothing
+    else: the picture is drawn at the device's own shape, so a crop or a resize
+    here would answer a question the render stage had already answered and would
+    compound error Floyd-Steinberg has already committed.
 
-    Written from the panel's scratch bytes before the panel takes its published
-    name, so a dither that cannot be run leaves no half-published day behind.
+    Written before the panel takes its published name, so a dither that cannot be
+    run leaves no half-published day behind.
     """
 
     def dither(scratch: Path) -> None:
-        with Image.open(source.image_path) as panel:
-            recolor_image(panel, SPECTRA6).save(scratch, format="PNG")
+        picture = (
+            Image.open(BytesIO(weather_card))
+            if weather_card is not None
+            else Image.open(source.image_path)
+        )
+        with picture:
+            recolor_image(picture, SPECTRA6).save(scratch, format="PNG")
 
     _write_staged(output_dir / device_file_name(day), dither)
 

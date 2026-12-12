@@ -146,7 +146,7 @@ def test_nothing_is_drawn_outside_the_card_even_for_a_two_digit_temperature_and_
 
 
 def test_with_no_font_nothing_is_drawn(tmp_path):
-    """The dormant state: no font in, the panel's own bytes back out."""
+    """No font in, the base render's own bytes back out: nothing is drawn."""
     source = flat_panel(tmp_path)
     before = source.read_bytes()
 
