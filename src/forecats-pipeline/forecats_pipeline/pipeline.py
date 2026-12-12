@@ -294,8 +294,6 @@ def run_nightly(
             overlay_forecast(
                 panel.image_path,
                 context.weather,
-                day,
-                context.occasions,
                 font_path=overlay_font,
             )
         )

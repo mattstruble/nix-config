@@ -1,56 +1,50 @@
-'''Stage 3b: draw the forecast into the panel's lower-left corner.
+'''Stage 3b: draw the weather card into the panel's lower-left corner.
 
-The caption no longer asks the image model for a weather box at all — its text
-rule is "no text anywhere in the picture" — so this stage is dormant:
-`drawForecastPlate` is false and the pipeline passes no font. It is the
-candidate mechanism for compositing verified forecast numbers onto a render
-once the deferred decision about where those numbers surface is made.
+The card is the layout the owner approved, vendored at
+`reference/card_proto_v2.py` and laid out against the sample panel at
+`reference/panel-2026-12-12.png`: a glass panel — the art under the card
+blurred, tinted and rounded — carrying the day's temperature, a Hi/Lo stack,
+the live condition and a date-and-time stamp.
 
 The numbers come from the `DayContext` and never from the model, for one
 reason: a model that can render `16°` can render `86°`, and a wrong temperature
 on a wall nobody is watching is a wrong temperature forever, with no log that
 says so. The render supplies the art; the numbers come from the forecast.
 
-The plate behind the text is not decoration. Text over an arbitrary cartoon is
-text over an arbitrary background, and contrast cannot be negotiated after the
-fact — the render is already finished by the time this stage runs.
+The stage stays dormant unless it is handed a font: the pipeline's
+`drawForecastPlate` is false and it passes no font, and with no font nothing
+is drawn and the panel's own bytes come back unchanged.
 '''
 
-from dataclasses import dataclass
-from datetime import date
+from datetime import datetime
+from io import BytesIO
+from math import cos, pi, sin
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from day_context import WeatherCondition
 from forecats_pipeline.contracts import Occasion, WeatherToday
 
-__all__ = ["ForecastBox", "overlay_forecast", "panel_occasion"]
+__all__ = ["card_rect", "fit_to_width", "glyph_tile", "overlay_forecast", "panel_occasion"]
 
-# Sized against the panel, not in points, so the box is the same fraction of
-# the picture whatever the render resolution turns out to be.
-_BOX_WIDTH_FRACTION = 0.42
-_MARGIN_FRACTION = 0.035
-_LINE_FRACTION = 0.032
-_PLATE_ALPHA = 178
+# The card is sized in fractions of the panel, not in points, so it is the same
+# fraction of the picture whatever the render resolution turns out to be.
+_CARD_WIDTH_FRACTION = 0.38
+_CARD_HEIGHT_FRACTION = 0.36
+_MARGIN_FRACTION = 0.045
+_RADIUS_FRACTION = 0.14
 
+# The tint the owner approved at alpha 92 — more of the picture through than
+# the flat plate's 178 let — over the blurred art of the card region itself.
+_TINT_ALPHA = 92
+_TINT_COLOUR = (14, 16, 24, _TINT_ALPHA)
 
-@dataclass(frozen=True)
-class ForecastBox:
-    """The words that go in the corner, decided before any pixel is drawn.
-
-    Split out so a test can assert on the text without rasterising anything.
-    """
-
-    weather_words: str
-    high: str
-    low: str
-    date_line: str
-    occasion: str | None
-
-    def lines(self) -> tuple[str, ...]:
-        head = f"{self.high}  /  {self.low}"
-        rest = (self.weather_words, head, self.date_line)
-        return rest + ((self.occasion,) if self.occasion else ())
+_GLYPH_TILE = 256
+_WARM = (250, 244, 214, 255)
+_COOL = (222, 226, 234, 255)
+_RAIN = (168, 200, 232, 255)
+_BOLT = (244, 224, 130, 255)
 
 
 def panel_occasion(occasions: tuple[Occasion, ...]) -> str | None:
@@ -62,75 +56,256 @@ def panel_occasion(occasions: tuple[Occasion, ...]) -> str | None:
     return occasions[0].title if occasions else None
 
 
-def forecast_box(
-    weather: WeatherToday, for_day: date, occasions: tuple[Occasion, ...] = ()
-) -> ForecastBox:
-    """Compose the corner text from the forecast, never from the render."""
-    return ForecastBox(
-        weather_words=weather.forecast_words,
-        high=f"Hi {weather.temperature_high_c:g}°",
-        low=f"Lo {weather.temperature_low_c:g}°",
-        date_line=for_day.strftime("%a %-d %b"),
-        occasion=panel_occasion(occasions),
-    )
+def card_rect(width: int, height: int) -> tuple[int, int, int, int, int]:
+    """The card's placement as (x, y, width, height, corner radius).
+
+    Lower-left at the margin, sized in fractions of the panel, so the card is
+    the same fraction of the picture at any render resolution.
+    """
+    card_w = int(width * _CARD_WIDTH_FRACTION)
+    card_h = int(height * _CARD_HEIGHT_FRACTION)
+    margin = int(height * _MARGIN_FRACTION)
+    return margin, height - margin - card_h, card_w, card_h, int(card_h * _RADIUS_FRACTION)
+
+
+def fit_to_width(text: str, font_path: Path, size: int, max_width: float) -> ImageFont.FreeTypeFont:
+    """The font at `size`, shrunk a point at a time until `text` fits `max_width`.
+
+    Every line of the card goes through this, so no temperature or word length
+    can overflow the card's right edge. The floor of 8 points is where a
+    shrinking font stops being legible; a line that long is a card too small
+    for its content, not a line allowed to spill.
+    """
+    font = ImageFont.truetype(str(font_path), size)
+    while font.getlength(text) > max_width and font.size > 8:
+        font = ImageFont.truetype(str(font_path), font.size - 1)
+    return font
+
+
+def _condition_words(condition: WeatherCondition) -> str:
+    """The condition as the words a viewer reads: title-cased, hyphens opened."""
+    return condition.value.replace("-", " ").title()
 
 
 def overlay_forecast(
     panel: Path,
     weather: WeatherToday,
-    for_day: date,
-    occasions: tuple[Occasion, ...] = (),
+    *,
     font_path: Path | None = None,
+    now: datetime | None = None,
 ) -> bytes:
-    """Return the panel with the forecast plate composited into its lower-left.
+    """Return the panel with the weather card composited into its lower-left.
 
-    `font_path` must be a file in the nix store: a font resolved from a system
-    path is a pipeline that works until the host changes.
+    With no `font_path` nothing is drawn and the panel's bytes come back
+    unchanged: the dormant state. `font_path` must be a file in the nix store:
+    a font resolved from a system path is a pipeline that works until the host
+    changes. `now` is the moment the card's stamp shows; it defaults to the
+    wall clock.
     """
-    with Image.open(panel) as source:
-        canvas = source.convert("RGBA")
-    box = forecast_box(weather, for_day, occasions)
-    _draw_plate(canvas, box, _font(font_path, canvas.height))
+    source = Path(panel).read_bytes()
+    if font_path is None:
+        return source
+    with Image.open(panel) as opened:
+        canvas = opened.convert("RGBA")
+    _draw_card(canvas, weather, font_path, now or datetime.now())
     return _as_png(canvas)
 
 
-def _font(font_path: Path | None, panel_height: int):
-    size = max(16, int(panel_height * _LINE_FRACTION))
-    if font_path is None:
-        return ImageFont.load_default(size=size)
-    return ImageFont.truetype(str(font_path), size=size)
-
-
-def _draw_plate(canvas: Image.Image, box: ForecastBox, font) -> None:
+def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path, now: datetime) -> None:
     width, height = canvas.size
-    margin = int(height * _MARGIN_FRACTION)
-    line_height = int(height * _LINE_FRACTION * 1.35)
-    lines = box.lines()
+    x0, y0, card_w, card_h, radius = card_rect(width, height)
 
-    plate = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(plate)
-    text_w = max(draw.textlength(line, font=font) for line in lines)
-    box_w = int(max(text_w + 2 * margin, width * _BOX_WIDTH_FRACTION))
-    box_h = len(lines) * line_height + 2 * margin
-    corner = (margin, height - margin - box_h)
-    draw.rounded_rectangle(
-        (*corner, corner[0] + box_w, corner[1] + box_h),
-        radius=int(margin * 0.6),
-        fill=(12, 12, 16, _PLATE_ALPHA),
+    glass = canvas.crop((x0, y0, x0 + card_w, y0 + card_h)).filter(
+        ImageFilter.GaussianBlur(radius=max(6, card_w // 40))
     )
-    for offset, line in enumerate(lines):
+    glass = Image.alpha_composite(glass, Image.new("RGBA", (card_w, card_h), _TINT_COLOUR))
+    canvas.paste(glass, (x0, y0), _rounded_mask((card_w, card_h), radius))
+
+    glyph = glyph_tile(weather.condition, weather.is_daylight_at_panel_time)
+    glyph_h = int(card_h * 0.52)
+    glyph = glyph.resize((glyph_h, glyph_h), Image.LANCZOS)
+    canvas.paste(glyph, (x0 + int(card_w * 0.045), y0 + (card_h - glyph_h) // 2), glyph)
+
+    draw = ImageDraw.Draw(canvas)
+    white = (252, 250, 245, 255)
+    dim = (214, 212, 204, 240)
+    text_x = x0 + int(card_w * 0.42)
+    text_y = y0 + int(card_h * 0.12)
+    text_right = x0 + card_w - int(card_w * 0.05)
+    available = text_right - text_x
+
+    # The day's high is the card's current temperature: `WeatherToday` carries
+    # no reading of "now", and inventing one here would be a number no source
+    # reported.
+    current = f"{round(weather.temperature_high_c)}°"
+    font_current = fit_to_width(current, font_path, int(card_h * 0.30), available)
+    draw.text((text_x, text_y), current, font=font_current, fill=white)
+
+    hi_lo_x = text_x + int(font_current.getlength(current)) + int(card_w * 0.05)
+    for index, (label, value) in enumerate(
+        (("Hi", weather.temperature_high_c), ("Lo", weather.temperature_low_c))
+    ):
+        line = f"{label} {round(value)}°"
+        font_mid = fit_to_width(line, font_path, int(card_h * 0.125), text_right - hi_lo_x)
         draw.text(
-            (corner[0] + margin, corner[1] + margin + offset * line_height),
-            line,
-            font=font,
-            fill=(252, 250, 245, 255),
+            (hi_lo_x, text_y + int(card_h * (0.02 + 0.145 * index))), line, font=font_mid, fill=dim
         )
-    canvas.alpha_composite(plate)
+
+    words = _condition_words(weather.condition)
+    draw.text(
+        (text_x, text_y + int(card_h * 0.52)),
+        words,
+        font=fit_to_width(words, font_path, int(card_h * 0.125), available),
+        fill=white,
+    )
+
+    stamp = now.strftime("%a %-d %b  %-I:%M %p")
+    draw.text(
+        (text_x, text_y + int(card_h * 0.76)),
+        stamp,
+        font=fit_to_width(stamp, font_path, int(card_h * 0.10), available),
+        fill=dim,
+    )
+
+    draw.rounded_rectangle(
+        (x0, y0, x0 + card_w - 1, y0 + card_h - 1),
+        radius=radius,
+        outline=(255, 255, 255, 56),
+        width=2,
+    )
+
+
+def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255
+    )
+    return mask
+
+
+# ---------------------------------------------------------------- glyphs
+# Each glyph draws into a 256x256 RGBA tile; the card scales the tile down.
+# Ink colours: warm white for celestial bodies, cool grey for cloud.
+
+
+def _new_tile() -> Image.Image:
+    return Image.new("RGBA", (_GLYPH_TILE, _GLYPH_TILE), (0, 0, 0, 0))
+
+
+def _sun(tile: Image.Image, cx: int, cy: int, r: int, colour=_WARM) -> None:
+    d = ImageDraw.Draw(tile)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=colour)
+    for i in range(8):
+        angle = i * pi / 4
+        x0, y0 = cx + cos(angle) * r * 1.35, cy + sin(angle) * r * 1.35
+        x1, y1 = cx + cos(angle) * r * 1.8, cy + sin(angle) * r * 1.8
+        d.line((x0, y0, x1, y1), fill=colour, width=14)
+
+
+def _moon(tile: Image.Image, cx: int, cy: int, r: int, colour=_WARM) -> None:
+    disc = _new_tile()
+    ImageDraw.Draw(disc).ellipse((cx - r, cy - r, cx + r, cy + r), fill=colour)
+    bite = Image.new("L", tile.size, 0)
+    ImageDraw.Draw(bite).ellipse(
+        (cx - r // 3, cy - int(r * 1.4), cx + int(r * 1.9), cy + int(r * 1.0)), fill=255
+    )
+    # Where the bite mask is set the disc's alpha goes to zero: a crescent is
+    # a disc with a bite composited out of it, not a drawn shape.
+    disc.putalpha(Image.composite(Image.new("L", tile.size, 0), disc.getchannel("A"), bite))
+    tile.alpha_composite(disc)
+
+
+def _cloud(tile: Image.Image, cx: int, cy: int, s: int, colour=_COOL) -> None:
+    d = ImageDraw.Draw(tile)
+    d.ellipse((cx - s, cy - s * 0.55, cx + s * 0.1, cy + s * 0.55), fill=colour)
+    d.ellipse((cx - s * 0.45, cy - s, cx + s * 0.55, cy), fill=colour)
+    d.ellipse((cx, cy - s * 0.45, cx + s, cy + s * 0.55), fill=colour)
+    d.rectangle((cx - s * 0.6, cy, cx + s * 0.7, cy + s * 0.55), fill=colour)
+
+
+def _drops(tile: Image.Image, cy: int, colour=_RAIN) -> None:
+    d = ImageDraw.Draw(tile)
+    for x in (96, 128, 160):
+        d.line((x + 6, cy, x - 4, cy + 40), fill=colour, width=12)
+
+
+def _flakes(tile: Image.Image, cy: int) -> None:
+    d = ImageDraw.Draw(tile)
+    for x in (96, 128, 160):
+        d.line((x - 10, cy + 10, x + 10, cy + 30), fill=_COOL, width=8)
+        d.line((x - 10, cy + 30, x + 10, cy + 10), fill=_COOL, width=8)
+        d.line((x, cy, x, cy + 40), fill=_COOL, width=8)
+
+
+def _bolt(tile: Image.Image, cy: int) -> None:
+    ImageDraw.Draw(tile).polygon(
+        (
+            (140, cy),
+            (110, cy + 44),
+            (132, cy + 44),
+            (112, cy + 84),
+            (162, cy + 34),
+            (138, cy + 34),
+            (160, cy),
+        ),
+        fill=_BOLT,
+    )
+
+
+def _fog(tile: Image.Image, cy: int) -> None:
+    d = ImageDraw.Draw(tile)
+    for i, y in enumerate((cy, cy + 26, cy + 52)):
+        d.rounded_rectangle((70 + i * 12, y, 186 - i * 12, y + 14), radius=7, fill=_COOL)
+
+
+def glyph_tile(condition: WeatherCondition | str, daylight: bool) -> Image.Image:
+    """One glyph per condition; sun and moon swap with day and night.
+
+    A bare condition string is accepted as well as the enum, so the glyph set
+    can be drawn out for judging without a weather change. Unknown values draw
+    the plain cloud: a sky the source did not describe gets no invented one.
+    """
+    value = condition.value if isinstance(condition, WeatherCondition) else str(condition)
+    tile = _new_tile()
+    match value:
+        case "clear":
+            if daylight:
+                _sun(tile, 128, 128, 62)
+            else:
+                _moon(tile, 128, 128, 70)
+        case "mainly-clear":
+            if daylight:
+                _sun(tile, 150, 100, 44)
+            else:
+                _moon(tile, 150, 100, 50)
+            _cloud(tile, 110, 160, 58)
+        case "partly-cloudy":
+            if daylight:
+                _sun(tile, 156, 96, 42)
+            else:
+                _moon(tile, 156, 96, 48)
+            _cloud(tile, 108, 158, 62)
+        case "overcast":
+            _cloud(tile, 100, 130, 56)
+            _cloud(tile, 156, 118, 44)
+        case "fog":
+            _cloud(tile, 128, 96, 52)
+            _fog(tile, 150)
+        case "drizzle" | "rain":
+            _cloud(tile, 128, 100, 60)
+            _drops(tile, 168)
+        case "snow" | "freezing-precipitation":
+            _cloud(tile, 128, 100, 60)
+            _flakes(tile, 168)
+        case "thunderstorm":
+            _cloud(tile, 128, 92, 62)
+            _bolt(tile, 148)
+        case _:
+            _cloud(tile, 128, 128, 60)
+    return tile
 
 
 def _as_png(canvas: Image.Image) -> bytes:
-    from io import BytesIO
-
     buffer = BytesIO()
     canvas.convert("RGB").save(buffer, format="PNG")
     return buffer.getvalue()

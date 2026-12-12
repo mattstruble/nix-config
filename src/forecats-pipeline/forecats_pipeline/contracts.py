@@ -29,6 +29,7 @@ from datetime import date, datetime
 from math import gcd
 from pathlib import Path
 
+from day_context import WeatherCondition
 from image_processing import PANEL_SIZE
 
 __all__ = [
@@ -88,6 +89,10 @@ class WeatherToday:
     """
 
     summary: str
+    # The condition the card's glyph branches on, copied from the provider's
+    # answer. Never re-derived from `summary`: a second parse of the same words
+    # is a second thing that can be wrong.
+    condition: WeatherCondition
     temperature_high_c: float
     temperature_low_c: float
     precipitation_mm: float

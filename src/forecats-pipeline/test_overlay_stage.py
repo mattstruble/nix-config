@@ -1,17 +1,29 @@
-"""The corner box states the weather, so it must state the forecast's numbers."""
+"""The card states the forecast, so it must state the forecast's numbers."""
 
+import os
 import struct
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
+from io import BytesIO
+from pathlib import Path
 
-from forecats_pipeline.contracts import Occasion, WeatherToday
-from forecats_pipeline.overlay_stage import forecast_box, overlay_forecast
+import pytest
+from day_context import WeatherCondition
+from PIL import Image
+
+from forecats_pipeline.contracts import WeatherToday
+from forecats_pipeline.overlay_stage import card_rect, fit_to_width, glyph_tile, overlay_forecast
 
 MORNING = datetime(2026, 11, 18, 7, 30, tzinfo=UTC)
+HERE = Path(__file__).parent
+# The panel the layout was approved against, vendored beside the pipeline.
+VENDORED_PANEL = HERE / "reference" / "panel-2026-12-12.png"
+FONT = Path(os.environ["FORECATS_PANEL_FONT"])
 
 
 def weather(**over) -> WeatherToday:
     base = dict(
         summary="rain",
+        condition=WeatherCondition.RAIN,
         temperature_high_c=7.5,
         temperature_low_c=1.5,
         precipitation_mm=12.0,
@@ -23,57 +35,133 @@ def weather(**over) -> WeatherToday:
     return WeatherToday(**{**base, **over})
 
 
-def panel(tmp_path, width=640, height=480):
-    from PIL import Image
-
+def flat_panel(tmp_path, width=640, height=480) -> Path:
     path = tmp_path / "render.png"
     Image.new("RGB", (width, height), (210, 180, 120)).save(path)
     return path
 
 
-def test_the_box_carries_the_forecast_words_and_both_temperatures():
-    box = forecast_box(weather(), date(2026, 11, 18), ())
-
-    assert box.weather_words == "Rain, wet ground"
-    assert box.high == "Hi 7.5°"
-    assert box.low == "Lo 1.5°"
-    assert box.date_line == "Wed 18 Nov"
-    assert box.occasion is None
-
-
-def test_an_occasion_makes_the_third_line_and_no_occasion_adds_nothing():
-    with_one = forecast_box(weather(), date(2026, 11, 8), (Occasion("Diwali/Deepavali", all_day=True),))
-    without = forecast_box(weather(), date(2026, 11, 8), ())
-
-    assert with_one.lines()[-1] == "Diwali/Deepavali"
-    assert len(without.lines()) == len(with_one.lines()) - 1
+def outside_the_card(image: Image.Image) -> list[Image.Image]:
+    """The strips of the panel the card must never touch."""
+    width, height = image.size
+    x0, y0, card_w, card_h, _ = card_rect(width, height)
+    return [
+        image.crop((0, 0, width, y0)),
+        image.crop((0, y0 + card_h, width, height)),
+        image.crop((0, y0, x0, y0 + card_h)),
+        image.crop((x0 + card_w, y0, width, y0 + card_h)),
+    ]
 
 
-def test_the_words_and_the_numbers_cannot_disagree_because_they_share_a_source():
-    """The three-word line is derived from the same summary the plate prints."""
-    box = forecast_box(weather(summary="snow", precipitation_mm=0.0, precipitation_probability_pct=0),
-                       date(2026, 11, 18), ())
-
-    assert box.weather_words == "Snow falling"
+# ---------------------------------------------------------------- glyphs
 
 
-def test_the_overlay_returns_a_png_that_was_actually_drawn_on(tmp_path):
-    source = panel(tmp_path)
+@pytest.mark.parametrize("condition", list(WeatherCondition))
+def test_every_condition_selects_a_glyph_with_ink(condition):
+    for daylight in (True, False):
+        tile = glyph_tile(condition, daylight)
+        assert tile.size == (256, 256)
+        assert tile.getchannel("A").getbbox() is not None
+
+
+def test_the_glyphs_shared_by_design_are_exactly_those_pairs():
+    """Drizzle with rain and snow with freezing rain each draw one glyph; no others do."""
+    for daylight in (True, False):
+        conditions = list(WeatherCondition)
+        tiles = {c: glyph_tile(c, daylight).tobytes() for c in conditions}
+        shared = [
+            (a, b)
+            for i, a in enumerate(conditions)
+            for b in conditions[i + 1 :]
+            if tiles[a] == tiles[b]
+        ]
+        assert shared == [
+            (WeatherCondition.DRIZZLE, WeatherCondition.RAIN),
+            (WeatherCondition.FREEZING_PRECIPITATION, WeatherCondition.SNOW),
+        ]
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [WeatherCondition.CLEAR, WeatherCondition.MAINLY_CLEAR, WeatherCondition.PARTLY_CLOUDY],
+)
+def test_the_celestial_glyph_swaps_between_day_and_night(condition):
+    assert glyph_tile(condition, True).tobytes() != glyph_tile(condition, False).tobytes()
+
+
+def test_an_unknown_condition_draws_the_plain_cloud():
+    assert glyph_tile("a sky no enum has", True).tobytes() == glyph_tile(
+        WeatherCondition.UNKNOWN, True
+    ).tobytes()
+
+
+# ---------------------------------------------------------------- fit-to-width
+
+
+def test_a_line_wider_than_its_limit_shrinks_instead_of_overflowing():
+    wide = "Freezing Precipitation"
+    tight = fit_to_width(wide, FONT, 60, 120)
+
+    assert tight.size < 60
+    assert tight.getlength(wide) <= 120
+
+
+def test_a_line_that_already_fits_keeps_its_size():
+    assert fit_to_width("Hi 9°", FONT, 40, 400).size == 40
+
+
+# ---------------------------------------------------------------- the card
+
+
+def test_the_card_sits_fully_inside_the_panel():
+    for width, height in ((800, 480), (640, 480), (1440, 864)):
+        x0, y0, card_w, card_h, _ = card_rect(width, height)
+        assert 0 <= x0 and x0 + card_w <= width
+        assert 0 <= y0 and y0 + card_h <= height
+
+
+def test_nothing_is_drawn_outside_the_card_even_for_a_two_digit_temperature_and_a_long_word():
+    """The worst case the card can be handed, rendered over the approved panel."""
+    with Image.open(VENDORED_PANEL) as source:
+        before = source.convert("RGBA")
+
+    out = overlay_forecast(
+        VENDORED_PANEL,
+        weather(
+            condition=WeatherCondition.FREEZING_PRECIPITATION,
+            temperature_high_c=96.0,
+            temperature_low_c=24.0,
+        ),
+        font_path=FONT,
+        now=MORNING,
+    )
+
+    with Image.open(BytesIO(out)) as rendered:
+        assert rendered.size == before.size
+        assert rendered.convert("RGBA").tobytes() != before.tobytes(), "the card was drawn"
+        for strip_before, strip_after in zip(
+            outside_the_card(before), outside_the_card(rendered.convert("RGBA"))
+        ):
+            assert strip_after.tobytes() == strip_before.tobytes()
+
+
+def test_with_no_font_nothing_is_drawn(tmp_path):
+    """The dormant state: no font in, the panel's own bytes back out."""
+    source = flat_panel(tmp_path)
     before = source.read_bytes()
 
-    out = overlay_forecast(source, weather(), date(2026, 11, 18), ())
+    out = overlay_forecast(source, weather())
+
+    assert out == before
+
+
+def test_with_a_font_the_overlay_draws_and_keeps_the_panel_size(tmp_path):
+    source = flat_panel(tmp_path)
+    before = source.read_bytes()
+
+    out = overlay_forecast(source, weather(), font_path=FONT, now=MORNING)
 
     assert out[:8] == b"\x89PNG\r\n\x1a\n"
-    assert out != before, "a plate over a flat field still changes pixels"
+    assert out != before, "a card over a flat field still changes pixels"
     assert struct.unpack(">II", out[16:24]) == (640, 480), "the panel keeps its size"
-
-
-def test_the_overlay_leaves_its_input_alone(tmp_path):
-    source = panel(tmp_path)
-    before = source.read_bytes()
-
-    overlay_forecast(source, weather(), date(2026, 11, 18), ())
-
-    # The stage returns bytes and writes nothing; whether the raw render
-    # survives is the pipeline's decision, not this function's.
-    assert source.read_bytes() == before
+    assert source.read_bytes() == before, "the stage returns bytes and writes nothing"

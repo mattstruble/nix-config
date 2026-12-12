@@ -216,6 +216,7 @@ def _weather_today(
 ) -> WeatherToday:
     return WeatherToday(
         summary=source_day.condition.value,
+        condition=source_day.condition,
         # Both bounds, not the high alone: the panel's corner box shows a range,
         # and a viewer checks it against the same source the way forecats' does.
         temperature_high_c=source_day.temperature_max_c,

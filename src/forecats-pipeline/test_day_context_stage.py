@@ -73,6 +73,7 @@ def test_a_day_is_the_sky_plus_whatever_the_feed_shows(new_york: Location):
 
     assert context.weather is not None
     assert context.weather.summary == "rain"
+    assert context.weather.condition == WeatherCondition.RAIN
     assert context.weather.temperature_high_c == 7.5
     marked = {occasion.title: occasion.all_day for occasion in context.occasions}
     assert marked["Overlap A"] is False

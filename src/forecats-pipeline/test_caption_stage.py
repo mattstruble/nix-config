@@ -42,6 +42,7 @@ def draft_caption(context, household, scene=None, **over):
 def weather(**over) -> WeatherToday:
     base = dict(
         summary="rain",
+        condition=WeatherCondition.RAIN,
         temperature_high_c=7.5,
         temperature_low_c=1.5,
         precipitation_mm=12.0,

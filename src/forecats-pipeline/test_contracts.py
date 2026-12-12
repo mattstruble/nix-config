@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from day_context import WeatherCondition
 from forecats_pipeline.contracts import PipelineRefusal, Staleness
 
 
@@ -27,6 +28,7 @@ def _weather(**over):
 
     base = dict(
         summary="overcast",
+        condition=WeatherCondition.OVERCAST,
         temperature_high_c=4.0,
         temperature_low_c=-2.0,
         precipitation_mm=0.0,

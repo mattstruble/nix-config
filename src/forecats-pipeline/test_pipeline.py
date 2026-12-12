@@ -641,7 +641,7 @@ def test_the_forecast_plate_follows_the_drawing_and_not_the_surface(
     asked_for: list[Path] = []
     plate_bytes = gradient_png(800, 480)
 
-    def plate(panel, weather, for_day, occasions, *, font_path=None):
+    def plate(panel, weather, *, font_path=None, now=None):
         asked_for.append(panel)
         return plate_bytes
 
