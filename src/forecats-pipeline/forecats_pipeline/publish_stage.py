@@ -158,6 +158,7 @@ class _PublishedArtefacts:
     tile_variant: str
     device_variants: tuple[str, ...]
     prompt: str
+    weather_record: str
     private: tuple[str, ...]
 
     @classmethod
@@ -171,6 +172,7 @@ class _PublishedArtefacts:
             tile_variant=_required(raw, "tile_variant"),
             device_variants=tuple(_required(raw, "device_variants")),
             prompt=_required(raw, "prompt"),
+            weather_record=_required(raw, "weather_record"),
             private=tuple(_required(raw, "private")),
         )
 
