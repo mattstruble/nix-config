@@ -23,6 +23,10 @@ models:
     # 1M-token session reads ~280 t/s fresh). 8 hours of idle before sleep.
     ttlSeconds: 28800
     coldStartSeconds: 240
+    # reclaimCostSeconds: measured warm-cache wake wall (43s, same caveat
+    # as the 512k entry). Declared so a deep-context claim ranks the 512k
+    # and 1m slots against each other instead of waiting both out.
+    reclaimCostSeconds: 43
     memoryRequest: 24Gi
     # KV grows to ~10.7 GiB int8 at 1M, part of it streaming to pinned RAM as
     # the expert arena gives slots back — hence the larger limit than 512k.

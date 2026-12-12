@@ -34,8 +34,13 @@ models:
     # first real wake - a placeholder that matches the same-loader precedent,
     # not a measurement.
     coldStartSeconds: 240
-    # No reclaimCostSeconds: not measured yet, and an invented figure would
-    # be indistinguishable from a measured one (see the qwen3-6-35b entry).
+    # reclaimCostSeconds: the measured warm-cache wake wall through the
+    # gateway (2026-12-12: 81s incl. the 20.8G IQ3_S pack through a warm page
+    # cache), not the full figure - a woken reviewer also re-prefills the
+    # session the eviction destroyed, and that component is unmeasured. It
+    # ranks above the other unpriced qwen4 slots, which is what the claim
+    # needs today.
+    reclaimCostSeconds: 81
     memoryRequest: 24Gi
     # The PLE table rides the page cache (evictable) and the arena is anon;
     # the limit tracks the measured working set plus headroom for a 256k

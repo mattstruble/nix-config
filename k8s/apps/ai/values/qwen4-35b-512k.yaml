@@ -21,6 +21,10 @@ models:
     # meetings, and the card is still back overnight.
     ttlSeconds: 3600
     coldStartSeconds: 240
+    # reclaimCostSeconds: the measured warm-cache wake wall through the
+    # gateway (2026-12-12: 43s; the same warm-cache caveat as qwen4-35b - the
+    # session re-prefill component is unmeasured).
+    reclaimCostSeconds: 43
     memoryRequest: 24Gi
     # 11.5 GiB PLE + expert streaming (the arena shares VRAM with the KV) +
     # KV growing to ~5.4 GiB at 512k + checkpoint parking headroom.
