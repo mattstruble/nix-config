@@ -7,18 +7,10 @@
       time.timeZone = "America/New_York";
       systemd.services.nix-daemon.environment.TMPDIR = "/var/tmp";
 
-      systemd.services.nixos-upgrade.preStart = ''
-        cd /etc/nixos
-        chown -R root:root .
-        git pull
-      '';
-      system.autoUpgrade = {
-        enable = true;
-        flake = "/etc/nixos#${config.networking.hostName}";
-        flags = [ "-L" ];
-        dates = "Sat *-*-* 02:30:00";
-        allowReboot = true;
-      };
+      # Broken (git pull + allowReboot drifts from deploy-rs, reboots hosts
+      # with live sessions); deploy-rs is the only update path. Re-enabling
+      # means rewriting the git-pull preStart too.
+      system.autoUpgrade.enable = false;
 
       nix.gc = {
         automatic = true;
