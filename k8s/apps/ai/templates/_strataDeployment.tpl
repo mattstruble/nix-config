@@ -109,9 +109,14 @@ spec:
             # setup.py staging, so no FAMILY/MODEL tag derivation, and the
             # server is already PID 1 (its exec is the first thing that runs).
             # Engine settings (context, KV dtype, spec, gpu) live in the config
-            # JSON mounted from the {{ $.name }}-strata-config ConfigMap.
+            # JSON mounted from the {{ $.name }}-strata-config ConfigMap. The
+            # mount is container-local, NOT a subPath over the models PVC: a
+            # configmap subPath cannot create its target file inside the
+            # read-only PVC (openat: read-only file system - flash-next only
+            # worked because its setup pass had left the file there). The env
+            # value must match the mountPath below.
             - name: STRATA_Q4_CONFIG
-              value: /data/config/strata-{{ $tag }}.json
+              value: /strata-config/strata-{{ $tag }}.json
             {{- else }}
             # Upstream's entrypoint execs setup.py, which then stays PID 1 with no
             # SIGTERM handler: every rollout SIGKILLs the engine mid-generation
@@ -202,10 +207,19 @@ spec:
             # because /data itself is the read-only models PVC; note kubelet
             # does NOT refresh a subPath mount on ConfigMap change, so editing
             # the config needs a pod restart, not just an apply.
+            # q4lite: the config lives at a container-local path (see
+            # STRATA_Q4_CONFIG above). The flash-next engine keeps the /data
+            # subPath mount because its setup.py reads that fixed path.
+            {{- if $q4 }}
+            - name: strata-config
+              mountPath: /strata-config
+              readOnly: true
+            {{- else }}
             - name: strata-config
               mountPath: /data/config/strata-{{ $tag }}.json
               subPath: strata-{{ $tag }}.json
               readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             {{- /* upstream's entrypoint needs a writable /opt/strata (it cds
