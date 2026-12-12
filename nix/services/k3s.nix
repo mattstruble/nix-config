@@ -1379,6 +1379,17 @@ in
           # creates no directory (the store, which Nix owns) is left out of this
           # list rather than chmod'd by the system manager.
           "d /var/lib/forecats 0755 root root -"
+          # Placeholder files for the qwen4 strata-config subPath mounts: a
+          # configmap subPath mount cannot CREATE its target file inside the
+          # read-only models PVC, it can only bind over one that exists
+          # (flash-next's setup pass had left its own; the qwen4 entries ship
+          # none). The ConfigMap the pod mounts shadows the placeholder, so
+          # the file content is never read - only its existence is
+          # load-bearing. Owner matches the PVC tree's user so a later manual
+          # edit stays possible.
+          "f /var/lib/llama-models/config/strata-qwen4-35b.json 0644 mestruble users -"
+          "f /var/lib/llama-models/config/strata-qwen4-35b-512k.json 0644 mestruble users -"
+          "f /var/lib/llama-models/config/strata-qwen4-35b-1m.json 0644 mestruble users -"
         ]
         ++ map (name: let
           v = forecatsVolume name;
