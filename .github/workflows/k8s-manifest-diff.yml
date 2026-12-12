@@ -80,7 +80,7 @@ jobs:
 
       - uses: azure/setup-helm@v4
         with:
-          version: v4.3.0
+          version: v4.3.3
 
       # the bundles below are nix build outputs; the eval needs a nix
       - uses: cachix/install-nix-action@v30
@@ -212,7 +212,7 @@ jobs:
 
       - uses: azure/setup-helm@v4
         with:
-          version: v4.3.0
+          version: v4.3.3
 
       - name: An unmeasured model emits no cost; an impossible one fails the render
         run: |
@@ -297,7 +297,7 @@ jobs:
 
       - uses: azure/setup-helm@v4
         with:
-          version: v4.3.0
+          version: v4.3.3
 
       - name: The slowest roster wake fits inside the router's deadline
         run: |
