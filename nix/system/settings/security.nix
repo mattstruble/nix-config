@@ -16,6 +16,13 @@
       };
 
       config = {
+        # deploy-rs's tempPath (nix/tools/deploy.nix) must pre-exist for the
+        # activation waiter's inotify watch, and it must be root-owned 0700
+        # for the canary rm rule to be safe.
+        systemd.tmpfiles.rules = [
+          "d /var/lib/deploy-rs 0700 root root -"
+        ];
+
         security = {
           doas.enable = lib.mkDefault false;
           sudo = {
@@ -55,6 +62,12 @@
                     }
                     {
                       command = "/run/current-system/sw/bin/rm /var/lib/deploy-rs/deploy-rs-canary-????????????????????????????????";
+                      options = [ "NOPASSWD" ];
+                    }
+                    # Bridge rule: the old tempPath, until the generation with
+                    # the /var/lib path above is live. Dropped next commit.
+                    {
+                      command = "/run/current-system/sw/bin/rm /var/tmp/deploy-rs-canary-????????????????????????????????";
                       options = [ "NOPASSWD" ];
                     }
                   ];
