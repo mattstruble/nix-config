@@ -391,7 +391,11 @@ in
         session_secret = "''${ROBOROCK_SESSION_SECRET}"
         session_ttl_seconds = 86400
         protocol_auth_enabled = true
-        new_connections_enabled = true
+        # false once the vacuum is onboarded (RUNBOOK step 7): a true value
+        # lets any client the NetworkPolicy admits pair an additional device
+        # to this server. Flip to true only for a deliberate re-onboard, and
+        # back after.
+        new_connections_enabled = false
         protocol_login_email = "''${ROBOROCK_PROTOCOL_LOGIN_EMAIL}"
         protocol_login_pin_hash = "''${ROBOROCK_PROTOCOL_PIN_HASH}"
 
