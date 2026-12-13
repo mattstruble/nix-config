@@ -776,12 +776,17 @@ def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[W
     this host has no credentials for it, so both paths ask Open-Meteo alone
     rather than pretending to have a second opinion. `--weather` replaces the
     question entirely, which is the only way to draw a season outside the
-    92-days-back / 16-days-ahead window.
+    92-days-back / 16-days-ahead window. The flag's label is mapped to the enum
+    here, the one boundary between the command line's strings and the typed
+    values; the argparse choices and the enum's members are one list, so the
+    mapping cannot drift from what the flag accepts.
     """
     if args.weather:
         return [
             FixedWeatherProvider(
-                args.weather, temperature_high_c=args.high, temperature_low_c=args.low
+                WeatherCondition(args.weather),
+                temperature_high_c=args.high,
+                temperature_low_c=args.low,
             )
         ]
     return [OpenMeteoWeatherProvider(fetcher)]

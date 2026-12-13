@@ -63,6 +63,27 @@ def sky(source: str = "open-meteo", **over) -> StubWeatherProvider:
     return StubWeatherProvider(source, fetched_weather(source, **over))
 
 
+def unhumane_sky(source: str = "open-meteo") -> StubWeatherProvider:
+    """A provider whose answer carries an impossible current temperature."""
+    return StubWeatherProvider(
+        source,
+        Fetched(
+            value=WeatherDay(
+                day=DAY,
+                condition=WeatherCondition.RAIN,
+                temperature_min_c=1.0,
+                temperature_max_c=7.5,
+                current_temperature_c=400.0,
+                current_condition=WeatherCondition.RAIN,
+                precipitation_mm=12.0,
+                precipitation_probability_pct=90,
+            ),
+            source=source,
+            fetched_at=MORNING,
+        ),
+    )
+
+
 def down(source: str, kind: FailureKind, reason: str) -> StubWeatherProvider:
     return StubWeatherProvider(source, ProviderFailure(source, kind, reason))
 
@@ -79,6 +100,7 @@ def test_a_day_is_the_sky_plus_whatever_the_feed_shows(new_york: Location):
     assert context.weather is not None
     assert context.weather.summary == "rain"
     assert context.weather.condition == WeatherCondition.RAIN
+    assert context.weather.forecast_words == "Rain, wet ground"
     assert context.weather.current_temperature_c == 5.0
     assert context.weather.current_condition is WeatherCondition.RAIN
     assert context.weather.temperature_high_c == 7.5
@@ -156,6 +178,34 @@ def test_a_sky_without_the_reading_of_now_is_refused_not_drawn_blank(new_york: L
     assert isinstance(refusal, PipelineRefusal)
     assert "open-meteo: no_data:" in refusal.reason
     assert "current" in refusal.reason
+
+
+def test_a_sky_with_an_impossible_temperature_fails_the_fetch(new_york: Location):
+    """A reading outside the humane physical range is a malformed answer, not
+    weather: the stage refuses it and the provider chain moves on, instead of
+    the overlay discovering an overflowing number at its shrink floor."""
+    # With the good source behind it, the day answers; with only the bad one,
+    # the day refuses and names the cause.
+    with_fallback = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[unhumane_sky(), sky()],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert with_fallback.weather is not None
+    assert with_fallback.weather.source == "open-meteo"
+
+    alone = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[unhumane_sky()],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert isinstance(alone, PipelineRefusal)
+    assert "open-meteo: malformed:" in alone.reason
+    assert "humane physical range" in alone.reason
 
 
 def test_a_dead_feed_leaves_the_day_renderable_and_names_the_feed_that_died(new_york: Location):

@@ -210,10 +210,16 @@ def _ask_weather(
             refusals.append(f"{answer.source}: no_data: {unusable}")
             continue
 
-        return (
-            _weather_today(answer.value, answer.source, answer.fetched_at, panel_time),
-            tuple(refusals),
-        )
+        try:
+            today = _weather_today(answer.value, answer.source, answer.fetched_at, panel_time)
+        except ValueError as malformed:
+            # `WeatherToday` refuses a reading outside the humane physical range
+            # as malformed data; the provider's no-raise contract carries that
+            # refusal to the chain, which gives the next source its turn.
+            refusals.append(f"{answer.source}: malformed: {malformed}")
+            continue
+
+        return today, tuple(refusals)
     return None, tuple(refusals)
 
 
@@ -246,7 +252,6 @@ def _weather_today(
     panel_time: datetime,
 ) -> WeatherToday:
     return WeatherToday(
-        summary=source_day.condition.value,
         condition=source_day.condition,
         current_temperature_c=source_day.current_temperature_c,
         current_condition=source_day.current_condition,

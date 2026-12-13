@@ -62,7 +62,6 @@ def day(summary="snow", on=date(2026, 1, 14), occasions=()) -> DayContext:
         for_day=on,
         timezone="America/New_York",
         weather=WeatherToday(
-            summary=summary,
             condition=WeatherCondition(summary),
             current_temperature_c=-4.0,
             current_condition=WeatherCondition(summary),

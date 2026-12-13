@@ -100,7 +100,6 @@ BANNER_PROMPT = "a rainy street, composed 3:1"
 
 def weather() -> WeatherToday:
     return WeatherToday(
-        summary="rain",
         condition=WeatherCondition.RAIN,
         current_temperature_c=5.0,
         current_condition=WeatherCondition.RAIN,

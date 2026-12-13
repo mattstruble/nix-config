@@ -32,6 +32,13 @@ from pathlib import Path
 from day_context import WeatherCondition
 from image_processing import PANEL_SIZE
 
+# The bounds every temperature on the card must sit within. A value outside
+# them is not weather any sky produces — it is a malformed answer, refused at
+# the fetch boundary so the provider chain moves to its next source. The bound
+# also keeps the drawn temperature short enough that the card's shrink floor
+# is never reached for valid data.
+_HUMANE_TEMPERATURE_C = (-100.0, 100.0)
+
 __all__ = [
     "BANNER",
     "PANEL",
@@ -50,6 +57,7 @@ __all__ = [
     "Household",
     "day_seed",
     "printable_text",
+    "weather_words",
 ]
 
 
@@ -88,10 +96,10 @@ class WeatherToday:
     other. The provider's richer forecast stays where it is.
     """
 
-    summary: str
-    # The condition the card's weather words branch on, copied from the
-    # provider's answer for the day. Never re-derived from `summary`: a second
-    # parse of the same words is a second thing that can be wrong.
+    # The day's own condition: one representation for one fact, and every
+    # reading of it — the caption's sky tables, the day's published words —
+    # derives from this field. Never stored twice: two fields initialized from
+    # one source are two things that can disagree.
     condition: WeatherCondition
     # The reading of now: the card's big number and glyph, and the day's
     # high/low beside them. Required, not optional: a day without a current
@@ -109,22 +117,25 @@ class WeatherToday:
     def __post_init__(self) -> None:
         if self.fetched_at.tzinfo is None:
             raise ValueError("fetched_at must be timezone-aware; it is the freshness proof")
+        for name, value in (
+            ("temperature_high_c", self.temperature_high_c),
+            ("temperature_low_c", self.temperature_low_c),
+            ("current_temperature_c", self.current_temperature_c),
+        ):
+            # The finite check first so an infinite bound is reported as what it
+            # is, not as out of range.
+            if not isfinite(value):
+                raise ValueError(f"the temperatures must be finite numbers; {name} is {value}")
+            if not _HUMANE_TEMPERATURE_C[0] <= value <= _HUMANE_TEMPERATURE_C[1]:
+                raise ValueError(
+                    f"{name} ({value}) is outside the humane physical range "
+                    f"{_HUMANE_TEMPERATURE_C[0]:g}..{_HUMANE_TEMPERATURE_C[1]:g}°C; "
+                    "a reading outside it is a malformed answer, not weather"
+                )
         if not 0 <= self.precipitation_probability_pct <= 100:
             raise ValueError(
                 f"precipitation_probability_pct must be within [0, 100], "
                 f"got {self.precipitation_probability_pct}"
-            )
-        # NaN fails the low/high comparison below rather than breaking it, and
-        # an infinite bound survives it while the overlay's round() refuses to
-        # draw it; both are refused here, at the boundary that owns the numbers.
-        if (
-            not isfinite(self.temperature_high_c)
-            or not isfinite(self.temperature_low_c)
-            or not isfinite(self.current_temperature_c)
-        ):
-            raise ValueError(
-                f"the temperatures must be finite numbers, got high {self.temperature_high_c} "
-                f"and low {self.temperature_low_c} and current {self.current_temperature_c}"
             )
         if self.temperature_low_c > self.temperature_high_c:
             raise ValueError(
@@ -140,16 +151,34 @@ class WeatherToday:
 
     @property
     def forecast_words(self) -> str:
-        """The weather line for this day, in the words a viewer reads.
+        """The day's own condition, in the words a viewer reads.
 
-        The overlay composites the card through this property, so the card and
-        the day page render one string per condition. Keyed on `condition` and
-        not `summary`: `summary` is the provider's own text, and a second reading
-        of it is how two surfaces came to phrase one sky two ways.
+        The published artefact carries this for the day's daily condition. The
+        card draws the same words for the live condition through the same
+        function, so the two surfaces cannot phrase one sky two ways — and a
+        day whose live sky has moved on says so on the card too.
         """
-        return _WEATHER_WORDS.get(
-            self.condition.value, self.condition.value.replace("-", " ").title()
-        )
+        return weather_words(self.condition)
+
+    @property
+    def summary(self) -> str:
+        """The day's condition, spelled as the normalized enum value.
+
+        Derived, never stored: the caption and activity stages read the daily
+        condition through this, and a second field initialized from the same
+        source is a second thing that can disagree.
+        """
+        return self.condition.value
+
+
+def weather_words(condition: WeatherCondition) -> str:
+    """One condition in the words a viewer reads.
+
+    One mapping, called with whichever condition the surface is about: the
+    published page passes the day's, the card passes the live reading, so a
+    card whose glyph shows the current sky shows the current sky's words.
+    """
+    return _WEATHER_WORDS.get(condition.value, condition.value.replace("-", " ").title())
 
 
 # One line of words per condition, keyed by `WeatherCondition`'s value — the

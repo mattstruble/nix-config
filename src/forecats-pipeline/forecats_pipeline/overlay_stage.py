@@ -27,7 +27,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from day_context import WeatherCondition
-from forecats_pipeline.contracts import Occasion, WeatherToday
+from forecats_pipeline.contracts import Occasion, WeatherToday, weather_words
 
 __all__ = ["card_rect", "fit_to_width", "glyph_tile", "overlay_forecast", "panel_occasion"]
 
@@ -85,10 +85,14 @@ def card_rect(width: int, height: int) -> tuple[int, int, int, int, int]:
 def fit_to_width(text: str, font_path: Path, size: int, max_width: float) -> ImageFont.FreeTypeFont:
     """The font at `size`, shrunk a point at a time until `text` fits `max_width`.
 
-    Every line of the card goes through this, so no temperature or word length
-    can overflow the card's right edge. The floor of 8 points is where a
-    shrinking font stops being legible; a line that long is a card too small
-    for its content, not a line allowed to spill.
+    Every line of the card goes through this. The shrinking is best-effort and
+    stops at the 8-point floor: a line still too long there is returned at the
+    floor rather than refused, because a card the renderer must draw is worth
+    more than a small overflow. No valid card content reaches that floor —
+    `WeatherToday` refuses temperatures outside the humane physical range at
+    its boundary, which bounds the digits of every drawn line — so the floor
+    is a backstop for content that should never arrive, not a state the card
+    is designed to be read in.
     """
     font = ImageFont.truetype(str(font_path), size)
     while font.getlength(text) > max_width and font.size > 8:
@@ -157,10 +161,11 @@ def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
             (text_x, text_y + int(card_h * (0.46 + 0.14 * index))), line, font=font_mid, fill=dim
         )
 
-    # The page's weather_words: the card draws `WeatherToday.forecast_words`
-    # itself, the one mapping of condition to words, so the two surfaces cannot
-    # phrase one sky two ways.
-    words = weather.forecast_words
+    # The words follow the live condition, the same one the glyph above draws:
+    # one mapping of condition to words for both surfaces, one condition for
+    # both readings on the card, so a thunderstorm glyph never sits beside
+    # "Snow falling". The Hi/Lo bounds stay the day's own.
+    words = weather_words(weather.current_condition)
     draw.text(
         (text_x, text_y + int(card_h * 0.78)),
         words,
@@ -259,16 +264,16 @@ def _fog(tile: Image.Image, cy: int) -> None:
         d.rounded_rectangle((70 + i * 12, y, 186 - i * 12, y + 14), radius=7, fill=_COOL)
 
 
-def glyph_tile(condition: WeatherCondition | str, daylight: bool) -> Image.Image:
+def glyph_tile(condition: WeatherCondition, daylight: bool) -> Image.Image:
     """One glyph per condition; sun and moon swap with day and night.
 
-    A bare condition string is accepted as well as the enum, so the glyph set
-    can be drawn out for judging without a weather change. Unknown values draw
-    the plain cloud: a sky the source did not describe gets no invented one.
+    Only the enum: a caller holding a bare condition string maps it here, so a
+    misspelt label fails at that boundary instead of silently drawing the
+    plain cloud. The enum's own `unknown` member draws that plain cloud — a
+    sky the source did not describe gets no invented one.
     """
-    value = condition.value if isinstance(condition, WeatherCondition) else str(condition)
     tile = _new_tile()
-    match value:
+    match condition.value:
         case "clear":
             if daylight:
                 _sun(tile, 128, 128, 62)
