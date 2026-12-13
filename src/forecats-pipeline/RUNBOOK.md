@@ -135,7 +135,7 @@ can tell.
 Nothing in this repository deletes a published file: a day is named by its panel and
 every later run stops when it finds one, so the way back to a day is this sequence — a
 hand, on mjolnir, as root. The redraw below opens with it and the takedown at the end of
-this file consists of it; four steps, each with its own check, and both call sites route
+this file consists of it; five steps, each with its own check, and both call sites route
 here.
 
 It runs as root because the panels directory belongs to uid 982 at mode 0770 — the uid
@@ -174,6 +174,18 @@ sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.sus
 answers `true`. The last step below re-enables it once the `ls` check has proved the
 day's bytes gone; step 3 of the redraw repeats that patch after the redraw.
 
+Then let the controller's in-flight reconciliations land before listing anything: a
+reconciliation that read `suspend:false` just before the patch can create its Job
+seconds after the patch, and the CronJob controller's reconcile latency is seconds, so
+60 seconds is far past the bound on any decision taken before the suspend landed.
+
+```sh
+echo "settle: waiting 60s for pre-suspend reconciliations to land"; sleep 60
+```
+
+Check: the line prints and the command exits 0 after the minute — the elapsed wait is
+the step, and no drain or gate listing may run before it.
+
 Then drain every hourly job the suspend left behind — running, pending, or created
 but not yet active. A suspended CronJob names its jobs `forecats-hourly-<seconds>`
 and nothing else in the namespace creates that name, so the delete is scoped by that
@@ -190,23 +202,25 @@ Check: one `deleted` line per hourly job the listing named, or kubectl's own err
 and a non-zero exit — nothing stands between a failed listing or a failed delete and
 the operator, and the command exits 0 with no output when the listing named none.
 
-Then prove the drain before the `rm` may follow. A deleted job's pod is deleted with
-it and takes time to go — a pod still terminating is a refresh that can still rename
-its files — and a job created but not yet active has no pod at all, so a check on
-pods alone answers "no resources" for a refresh that can still start. Both listings
-are the gate, and either one non-empty fails it:
+Then prove the drain immediately before the `rm` may follow. A deleted job's pod is
+deleted with it and takes time to go — a pod still terminating is a refresh that can
+still rename its files — and a job created but not yet active has no pod at all, so a
+check on pods alone answers "no resources" for a refresh that can still start. Both
+listings are the gate, and either one non-empty fails it. The gate runs twice, 30
+seconds apart: one empty pass proves only the instant it looked, and two empty passes
+with a named gap between them prove that nothing appeared in between.
 
 ```sh
-sudo sh -c 'set -e; jobs=$(k3s kubectl -n forecats get jobs -o name); pods=$(k3s kubectl -n forecats get pods -l app.kubernetes.io/component=hourly --no-headers); case $jobs in *forecats-hourly-*) printf "drain: an hourly job still exists; the rm must not run:\n" >&2; printf "%s\n" "$jobs" | grep forecats-hourly- >&2; exit 1 ;; esac; if [ -n "$pods" ]; then printf "drain: an hourly pod still exists; the rm must not run:\n" >&2; printf "%s\n" "$pods" >&2; exit 1; fi; printf "drain: no hourly jobs and no hourly pods remain\n"'
+sudo sh -c 'set -e; check() { jobs=$(k3s kubectl -n forecats get jobs -o name); pods=$(k3s kubectl -n forecats get pods -l app.kubernetes.io/component=hourly --no-headers); case $jobs in *forecats-hourly-*) printf "drain: an hourly job still exists; the rm must not run:\n" >&2; printf "%s\n" "$jobs" | grep forecats-hourly- >&2; exit 1 ;; esac; if [ -n "$pods" ]; then printf "drain: an hourly pod still exists; the rm must not run:\n" >&2; printf "%s\n" "$pods" >&2; exit 1; fi; printf "drain: no hourly jobs and no hourly pods remain\n"; }; check; sleep 30; check; printf "drain: empty on both passes 30s apart; the rm may follow\n"'
 ```
 
-Check: it answers `drain: no hourly jobs and no hourly pods remain` and exits 0.
+Check: it answers `drain: no hourly jobs and no hourly pods remain` twice, 30 seconds
+apart, then `drain: empty on both passes 30s apart; the rm may follow`, and exits 0.
 Any other answer is a failed gate: a line naming an hourly job or an hourly pod is a
-refresh that can still start, or still rename, after the erasure. A job that appears
-here was created by a scheduling decision in flight around the suspend; with the
-suspend answering `true` above, no further one can be created, so wait a minute, run
-the delete again, and run this again until it answers the line. Only that line may
-the `rm` follow.
+refresh that can still start, or still rename, after the erasure — and with the settle
+above and the suspend answering `true`, one appearing here is unexpected, so run the
+delete again and start the two-pass gate over from its first pass. Only the final line
+may the `rm` follow.
 
 ```sh
 sudo sh -c 'd=$1; case $d in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) printf "erase: %s is not a YYYY-MM-DD date; refusing to touch the volume\n" "$d" >&2; exit 1 ;; esac; rm -v /var/lib/forecats/panels/panel-$d* /var/lib/forecats/panels/render-$d-*' _ <date>
