@@ -88,6 +88,26 @@ def test_a_forecast_that_does_not_reach_the_day_says_so(stub_fetcher, fixture_js
     assert "does not reach 2026-03-08" in outcome.reason
 
 
+def test_a_forecast_stamp_no_clock_here_can_represent_is_malformed(
+    stub_fetcher, new_york, fixture_json
+):
+    """0001-01-01 at +14:00 converts to a date before year 1 in America/New_York,
+    which raises OverflowError from astimezone. Like every unreadable row, it
+    must answer MALFORMED rather than raise and abort the refresh."""
+    state = fixture_json("home-assistant-weather-state.json")
+    state["attributes"]["forecast"][1]["datetime"] = "0001-01-01T00:00:00+14:00"
+    provider = HomeAssistantWeatherProvider(
+        stub_fetcher(payload=state),
+        base_url="http://ha.local:8123",
+        token="a-token",
+    )
+
+    outcome = provider.fetch_weather(new_york, DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.MALFORMED
+
+
 def test_a_revoked_token_is_reported_as_a_credential_problem(stub_fetcher, new_york):
     provider = HomeAssistantWeatherProvider(
         stub_fetcher(error=TransportError("http://x/api/states/weather.h", "Unauthorized", 401)),
@@ -129,6 +149,10 @@ def test_an_entity_state_with_no_attributes_is_malformed_not_empty(stub_fetcher,
         pytest.param({"templow": float("nan"), "temp_high": 11.4}, id="nan-minimum"),
         pytest.param({"templow": 2.6, "temp_high": float("inf")}, id="infinite-maximum"),
         pytest.param({"precipitation": -1.0}, id="negative-precipitation"),
+        # JSON allows integer literals of any magnitude; Python parses them as
+        # ints, and float(10**400) raises OverflowError, not ValueError.
+        pytest.param({"templow": 10**400}, id="minimum-beyond-float-range"),
+        pytest.param({"temp_high": 10**400}, id="maximum-beyond-float-range"),
     ],
 )
 def test_a_forecast_entry_that_cannot_be_read_is_a_failed_fetch(

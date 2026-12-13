@@ -38,6 +38,7 @@ class _ForecastPresence(StrEnum):
     ABSENT = "absent"
     EMPTY = "empty"
     NOT_COVERED = "not-covered"
+    UNREADABLE_STAMP = "unreadable-stamp"
 
 
 class HomeAssistantWeatherProvider:
@@ -100,6 +101,12 @@ class HomeAssistantWeatherProvider:
                 FailureKind.NO_DATA,
                 f"{self._weather_entity}'s forecast does not reach {day.isoformat()}",
             )
+        if entry is _ForecastPresence.UNREADABLE_STAMP:
+            return as_malformed_failure(
+                self.name,
+                f"{self._weather_entity} publishes a forecast stamp that no date on this "
+                "host can represent",
+            )
 
         # A key that is absent means the integration did not answer it; a key
         # that is present and 0.0 means it answered "none". Home Assistant
@@ -109,21 +116,23 @@ class HomeAssistantWeatherProvider:
             value = entry.get(key)
             return float(value) if isinstance(value, (int, float)) else None
 
-        minimum = _first_number(entry, ("templow", "temperature_min", "temperature"))
-        maximum = _first_number(entry, ("temp_high", "temperature_max", "temperature"))
         condition = entry.get("condition") or attributes.get("condition")
-        if minimum is None or maximum is None:
-            return ProviderFailure(
-                self.name,
-                FailureKind.NO_DATA,
-                f"{self._weather_entity} has no temperature range for {day.isoformat()}",
-            )
 
         # A row that answers but cannot be read — a reversed temperature range,
-        # a temperature that is not a number — is a failed fetch, not an
-        # exception: a malformed answer that raised would abort the hourly
-        # refresh and the nightly rather than skip the sky.
+        # a temperature that is not a number, a magnitude beyond float's range —
+        # is a failed fetch, not an exception: a malformed answer that raised
+        # would abort the hourly refresh and the nightly rather than skip the
+        # sky. The conversions live inside the guard because a numeric literal
+        # beyond float's range raises OverflowError, not ValueError.
         try:
+            minimum = _first_number(entry, ("templow", "temperature_min", "temperature"))
+            maximum = _first_number(entry, ("temp_high", "temperature_max", "temperature"))
+            if minimum is None or maximum is None:
+                return ProviderFailure(
+                    self.name,
+                    FailureKind.NO_DATA,
+                    f"{self._weather_entity} has no temperature range for {day.isoformat()}",
+                )
             report = WeatherDay(
                 day=day,
                 condition=_HA_CONDITIONS.get(condition, WeatherCondition.UNKNOWN)
@@ -152,7 +161,16 @@ class HomeAssistantWeatherProvider:
             if not isinstance(entry, dict):
                 continue
             stamp = entry.get("datetime")
-            if isinstance(stamp, str) and _local_date(stamp, zone) == day:
+            if not isinstance(stamp, str):
+                continue
+            try:
+                local = _local_date(stamp, zone)
+            except OverflowError:
+                # A stamp that cannot be converted to the caller's zone names a
+                # day no clock here can represent; that is a value to report as
+                # unreadable, not a stamp to skip past.
+                return _ForecastPresence.UNREADABLE_STAMP
+            if local == day:
                 return entry
         return _ForecastPresence.NOT_COVERED
 
