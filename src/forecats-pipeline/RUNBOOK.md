@@ -135,7 +135,7 @@ can tell.
 Nothing in this repository deletes a published file: a day is named by its panel and
 every later run stops when it finds one, so the way back to a day is this sequence — a
 hand, on mjolnir, as root. The redraw below opens with it and the takedown at the end of
-this file consists of it; three steps, each with its own check, and both call sites route
+this file consists of it; four steps, each with its own check, and both call sites route
 here.
 
 It runs as root because the panels directory belongs to uid 982 at mode 0770 — the uid
@@ -171,8 +171,8 @@ Check:
 sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.suspend}'
 ```
 
-answers `true`. Step 3 of the redraw re-enables the CronJob; the takedown at the end
-of this file leaves it suspended.
+answers `true`. The last step below re-enables it once the `ls` check has proved the
+day's bytes gone; step 3 of the redraw repeats that patch after the redraw.
 
 Then drain every hourly job the suspend left behind. A suspended CronJob names its
 jobs `forecats-hourly-<seconds>` and nothing else in the namespace creates that name,
@@ -231,6 +231,22 @@ refresh, and lists only the days whose panel is still on the volume. Deleting th
 render (`panel-<date>.png`) stops the next refresh and not the one already on the
 glass: e-ink holds a picture with no power, so the owner takes the display off the
 wall or pushes a blank over it.
+
+Re-enable the hourly refresh CronJob that the suspend above stopped.
+
+```sh
+sudo k3s kubectl -n forecats patch cronjob forecats-hourly -p '{"spec":{"suspend":false}}'
+```
+
+Check:
+
+```sh
+sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.suspend}'
+```
+
+answers `false`, or nothing at all — a CronJob with no `suspend` key is unsuspended.
+Re-enabling is safe: the drain above settled any job the suspend left behind, and the
+erased day's base render is gone, so any refresh of it skips.
 
 ## Redrawing a day
 
