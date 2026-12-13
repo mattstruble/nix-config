@@ -25,11 +25,10 @@ the plate (it would replace the weather variant with a copy of the base
 render), and with the plate off the nightly publishes no weather variant for
 the refresh to replace.
 
-`concurrencyPolicy: Forbid`, and nothing else bounds the run: runs are
-sub-second, and a run that outlives its hour is skipped rather than queued,
-costing one hour of staleness the next line redraws — the bound exists for the
-unexpected. The next line is also the retry, so there is no backoff and no
-starting deadline.
+`concurrencyPolicy: Forbid` beside a deadline that kills a stuck run before
+the next hour comes round: runs are sub-second, and a stuck one costs the
+stale card the next line redraws rather than suppressing every later hour. The
+next line is also the retry, so there is no backoff and no starting deadline.
 */ -}}
 {{- if .Values.nightly.drawForecastPlate }}
 {{- $panels := (fromYaml (include "forecats.volumeFor" (dict "ctx" $ "name" "panels"))) -}}
@@ -91,9 +90,9 @@ spec:
   # nix/services/k3s.nix, and a bare `helm template` fails here rather than
   # rendering a CronJob the control plane would read in its own zone.
   timeZone: {{ required "hourly.timeZone: the zone the schedule is evaluated in; nix supplies it from config.time.timeZone in nix/services/k3s.nix, because a CronJob with no timeZone is scheduled in the control plane's own zone and that is not the household's" .Values.hourly.timeZone | quote }}
-  # A run that outlives its hour is skipped, not queued: the runs are
-  # sub-second and a skipped hour is one hour of a stale card the next line
-  # redraws. The policy is there for the unexpected, not for the schedule.
+  # A stuck run dies at the deadline below, inside the hour, so Forbid never
+  # has to skip a queued hour: the policy is there for the unexpected, not for
+  # the schedule.
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
@@ -101,6 +100,11 @@ spec:
       # inside the same hour would fetch the same sky minutes after the first,
       # and the card it replaced is the card the next line replaces anyway.
       backoffLimit: 0
+      # The fetch is bounded at 15s in day_context/http_transport.py; this is
+      # the backstop for a pod that is not in the fetch — an uninterruptible
+      # write, a filesystem stall — which under concurrencyPolicy: Forbid would
+      # otherwise hold every later hour.
+      activeDeadlineSeconds: 3300
       template:
         metadata:
           labels:
