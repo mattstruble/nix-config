@@ -49,10 +49,12 @@ whitelist exists to refuse.
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
+from fcntl import LOCK_EX, LOCK_UN, flock
 from io import BytesIO
 from os import close, fchmod, replace
 from pathlib import Path
@@ -1071,15 +1073,36 @@ def _dither_to(picture: Image.Image, destination: Path | IO[bytes]) -> None:
     recolor_image(picture, SPECTRA6).save(destination, format="PNG")
 
 
+# The lockfile both gallery writers take, on the volume the gallery describes.
+_GALLERY_LOCK_NAME = ".gallery.lock"
+
+
+@contextmanager
+def _gallery_lock(output_dir: Path) -> Iterator[None]:
+    """Hold the volume's gallery lock exclusively, for one gallery rebuild.
+
+    An `flock` on this lockfile makes the nightly's and the hourly refresh's
+    scan-and-replace mutually exclusive, so a snapshot computed before the other
+    writer's renames can never replace that writer's rebuild.
+    """
+    with (output_dir / _GALLERY_LOCK_NAME).open("a") as lockfile:
+        flock(lockfile, LOCK_EX)
+        try:
+            yield
+        finally:
+            flock(lockfile, LOCK_UN)
+
+
 def _write_gallery(output_dir: Path, *, generated_at: datetime) -> None:
-    _write_json(
-        output_dir / GALLERY_NAME,
-        {
-            "generated_at": generated_at.isoformat(),
-            "retained_days": RETAINED_PANEL_DAYS,
-            "days": [_day_record(day, output_dir) for day in retained_days(output_dir)],
-        },
-    )
+    with _gallery_lock(output_dir):
+        _write_json(
+            output_dir / GALLERY_NAME,
+            {
+                "generated_at": generated_at.isoformat(),
+                "retained_days": RETAINED_PANEL_DAYS,
+                "days": [_day_record(day, output_dir) for day in retained_days(output_dir)],
+            },
+        )
 
 
 def _day_record(day: date, output_dir: Path) -> dict[str, object]:

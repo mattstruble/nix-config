@@ -14,6 +14,7 @@ and every record names both.
 import json
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
+from fcntl import LOCK_EX, LOCK_NB, flock
 from io import BytesIO
 from pathlib import Path
 
@@ -52,6 +53,7 @@ from forecats_pipeline.publish_stage import (
     thumb_name,
     weather_name,
     weather_record_name,
+    write_weather_renditions,
 )
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, draw_placeholder
 from image_processing import SPECTRA6, recolor_image
@@ -1352,6 +1354,69 @@ def test_a_gallery_that_cannot_be_renamed_keeps_the_previous_index(tmp_path, mon
     assert (tmp_path / panel_name(date(2026, 3, 8))).is_file()
     assert read_gallery(tmp_path) == before
     assert [entry["day"] for entry in before["days"]] == ["2026-03-07"]
+
+
+@pytest.mark.parametrize("writer", ["nightly", "refresh"])
+def test_each_gallery_writer_holds_the_lock_through_its_scan_and_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+):
+    """The two gallery writers may overlap, so the lock is what keeps them from losing each other's writes.
+
+    Each CronJob forbids only its own overlap, and a nightly that scanned the
+    volume before the refresh's weather rename and replaced the gallery after the
+    refresh's rebuild drops the weather variant from the day's entry until the
+    next rebuild. The probe descriptor below stands in for the other writer: its
+    non-blocking attempt must fail at both ends of the critical section — at the
+    scan, where a stale snapshot is taken, and at the replace, where a stale
+    snapshot would land — for both writers, on the same lockfile.
+    """
+    publish(tmp_path, day=date(2026, 3, 7))
+
+    probed: list[bool] = []
+
+    def probe_the_lock() -> None:
+        with (tmp_path / publish_stage._GALLERY_LOCK_NAME).open("a") as probe:
+            try:
+                flock(probe, LOCK_EX | LOCK_NB)
+            except BlockingIOError:
+                probed.append(True)
+            else:
+                probed.append(False)
+
+    real_retained_days = publish_stage.retained_days
+    real_write_json = publish_stage._write_json
+
+    def probe_at_the_scan(directory: Path):
+        probe_the_lock()
+        return real_retained_days(directory)
+
+    def probe_at_the_replace(path: Path, record: dict[str, object]) -> None:
+        if path.name == GALLERY_NAME:
+            probe_the_lock()
+        real_write_json(path, record)
+
+    monkeypatch.setattr(publish_stage, "retained_days", probe_at_the_scan)
+    monkeypatch.setattr(publish_stage, "_write_json", probe_at_the_replace)
+
+    if writer == "nightly":
+        publish(tmp_path, day=date(2026, 3, 8))
+    else:
+        write_weather_renditions(
+            date(2026, 3, 7),
+            tmp_path,
+            composite=gradient_png(64, 64),
+            record={"for_day": "2026-03-07", "source": "open-meteo"},
+        )
+
+    assert probed == [True, True]
+
+
+def test_the_gallery_lock_is_released_when_the_rebuild_ends(tmp_path: Path):
+    """The lock is held for one rebuild and no longer: a writer that ended must not wedge the other."""
+    publish(tmp_path)
+
+    with (tmp_path / publish_stage._GALLERY_LOCK_NAME).open("a") as probe:
+        flock(probe, LOCK_EX | LOCK_NB)  # must not raise: the rebuild that ran let go
 
 
 def test_the_prompt_artefact_is_the_public_half_of_the_sidecar(tmp_path: Path):
