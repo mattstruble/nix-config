@@ -99,11 +99,11 @@ def test_an_unknown_condition_draws_the_plain_cloud():
 
 
 def test_a_line_wider_than_its_limit_shrinks_instead_of_overflowing():
-    wide = "Freezing Precipitation"
-    tight = fit_to_width(wide, FONT, 60, 120)
+    longest = max((weather(condition=c).forecast_words for c in WeatherCondition), key=len)
+    tight = fit_to_width(longest, FONT, 60, 120)
 
     assert tight.size < 60
-    assert tight.getlength(wide) <= 120
+    assert tight.getlength(longest) <= 120
 
 
 def test_a_line_that_already_fits_keeps_its_size():
@@ -165,3 +165,45 @@ def test_with_a_font_the_overlay_draws_and_keeps_the_panel_size(tmp_path):
     assert out != before, "a card over a flat field still changes pixels"
     assert struct.unpack(">II", out[16:24]) == (640, 480), "the panel keeps its size"
     assert source.read_bytes() == before, "the stage returns bytes and writes nothing"
+
+
+# ---------------------------------------------------------------- the words line
+
+
+@pytest.mark.parametrize("condition", list(WeatherCondition))
+def test_the_cards_words_line_is_the_pages_weather_words(monkeypatch, condition):
+    """The page publishes `forecast_words`; the card must draw that same property.
+
+    Pin the property to a string the card cannot otherwise produce: if the card
+    derived its own words from the condition instead of reading the property, the
+    render would come back unchanged and this would fail.
+    """
+    subject = weather(condition=condition)
+    drawn = overlay_forecast(VENDORED_PANEL, subject, font_path=FONT, now=MORNING)
+
+    monkeypatch.setattr(
+        WeatherToday,
+        "forecast_words",
+        property(lambda self: f"{self.condition.value} words no sky ever carried"),
+    )
+    pinned = overlay_forecast(VENDORED_PANEL, subject, font_path=FONT, now=MORNING)
+
+    assert pinned != drawn, "the card did not draw `forecast_words`"
+
+
+def test_the_cards_words_do_not_reread_the_summary():
+    """`summary` is the provider's own text; the words follow the condition alone."""
+    faithful = overlay_forecast(
+        VENDORED_PANEL,
+        weather(condition=WeatherCondition.SNOW, summary="snow"),
+        font_path=FONT,
+        now=MORNING,
+    )
+    mislabelled = overlay_forecast(
+        VENDORED_PANEL,
+        weather(condition=WeatherCondition.SNOW, summary="thunderstorm"),
+        font_path=FONT,
+        now=MORNING,
+    )
+
+    assert faithful == mislabelled

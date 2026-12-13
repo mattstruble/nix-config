@@ -84,11 +84,6 @@ def fit_to_width(text: str, font_path: Path, size: int, max_width: float) -> Ima
     return font
 
 
-def _condition_words(condition: WeatherCondition) -> str:
-    """The condition as the words a viewer reads: title-cased, hyphens opened."""
-    return condition.value.replace("-", " ").title()
-
-
 def overlay_forecast(
     panel: Path,
     weather: WeatherToday,
@@ -154,7 +149,10 @@ def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path, now:
             (hi_lo_x, text_y + int(card_h * (0.02 + 0.145 * index))), line, font=font_mid, fill=dim
         )
 
-    words = _condition_words(weather.condition)
+    # The page's weather_words: the card draws `WeatherToday.forecast_words`
+    # itself, the one mapping of condition to words, so the two surfaces cannot
+    # phrase one sky two ways.
+    words = weather.forecast_words
     draw.text(
         (text_x, text_y + int(card_h * 0.52)),
         words,

@@ -50,6 +50,24 @@ def test_dry_means_the_source_said_so_not_that_data_is_missing():
     assert _weather(precipitation_mm=0.3).is_dry is False
 
 
+def test_the_weather_word_mapping_covers_every_condition():
+    """The one mapping is total over the enum: no sky reaches a fallback guess."""
+    from forecats_pipeline import contracts
+
+    assert set(contracts._WEATHER_WORDS) == {condition.value for condition in WeatherCondition}
+    words = [_weather(condition=condition).forecast_words for condition in WeatherCondition]
+    assert len(set(words)) == len(WeatherCondition), "two skies reading the same words"
+
+
+def test_forecast_words_key_off_the_condition_not_the_summary():
+    """The words follow the measured condition; `summary` is the provider's own text."""
+    for condition in WeatherCondition:
+        assert (
+            _weather(condition=condition, summary="a sky no mapping knows").forecast_words
+            == _weather(condition=condition).forecast_words
+        )
+
+
 def test_a_day_cannot_have_silently_lost_its_weather():
     """The sunny-picture-on-a-rainy-day guard, enforced at construction."""
     from datetime import date

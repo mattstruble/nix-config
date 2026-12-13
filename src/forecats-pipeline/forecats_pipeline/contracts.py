@@ -89,9 +89,9 @@ class WeatherToday:
     """
 
     summary: str
-    # The condition the card's glyph branches on, copied from the provider's
-    # answer. Never re-derived from `summary`: a second parse of the same words
-    # is a second thing that can be wrong.
+    # The condition the card's glyph and its weather words branch on, copied
+    # from the provider's answer. Never re-derived from `summary`: a second
+    # parse of the same words is a second thing that can be wrong.
     condition: WeatherCondition
     temperature_high_c: float
     temperature_low_c: float
@@ -123,23 +123,29 @@ class WeatherToday:
 
     @property
     def forecast_words(self) -> str:
-        """The three-word weather line the panel's corner box carries.
+        """The weather line for this day, in the words a viewer reads.
 
-        Built here rather than by the overlay so the words and the numbers they
-        describe come from one place and cannot disagree.
+        The overlay composites the card through this property, so the card and
+        the day page render one string per condition. Keyed on `condition` and
+        not `summary`: `summary` is the provider's own text, and a second reading
+        of it is how two surfaces came to phrase one sky two ways.
         """
-        return _WEATHER_WORDS.get(self.summary.casefold(), self.summary.replace("-", " ").title())
+        return _WEATHER_WORDS.get(
+            self.condition.value, self.condition.value.replace("-", " ").title()
+        )
 
 
+# One line of words per condition, keyed by `WeatherCondition`'s value — the
+# same field the glyph and the card's words branch on.
 _WEATHER_WORDS = {
     "clear": "Clear and bright",
-    "mainly clear": "Mostly clear",
-    "partly cloudy": "Partly cloudy",
+    "mainly-clear": "Mostly clear",
+    "partly-cloudy": "Partly cloudy",
     "overcast": "Grey and overcast",
     "fog": "Fog, low visibility",
     "drizzle": "Light drizzle",
     "rain": "Rain, wet ground",
-    "freezing precipitation": "Freezing rain",
+    "freezing-precipitation": "Freezing rain",
     "snow": "Snow falling",
     "thunderstorm": "Thunder and lightning",
     "unknown": "Sky unknown",
