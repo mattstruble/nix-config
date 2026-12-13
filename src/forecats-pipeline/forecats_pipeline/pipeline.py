@@ -16,11 +16,14 @@ import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from io import BytesIO
 from pathlib import Path
 
-from day_context import CalendarProvider, Location, UrllibFetcher, WeatherProvider
+from day_context import CalendarProvider, HttpFetcher, Location, UrllibFetcher, WeatherProvider
 from day_context import WeatherCondition
 from day_context.weather_open_meteo import OpenMeteoWeatherProvider
+
+from PIL import Image
 
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
@@ -41,6 +44,7 @@ from forecats_pipeline.day_context_stage import (
     PayloadLog,
     RecordingFetcher,
     build_day_context,
+    fetch_weather,
 )
 from forecats_pipeline.fixed_weather import FixedWeatherProvider
 from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
@@ -49,9 +53,14 @@ from forecats_pipeline.occasion_research import OccasionResearcher
 from forecats_pipeline.overlay_stage import overlay_forecast
 from forecats_pipeline.publish_stage import (
     FRESHNESS_NAME,
+    _write_json,
+    _write_staged,
+    device_file_name,
     existing_panel,
     panel_name,
     publish_panel,
+    weather_name,
+    weather_record_name,
 )
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
@@ -64,13 +73,18 @@ from forecats_pipeline.render_stage import (
     draw_placeholder,
 )
 
+from image_processing import SPECTRA6, recolor_image
+
 __all__ = [
     "CALENDAR_FEEDS_ENV",
     "HOUSEHOLD_FILE_ENV",
     "ConfigurationError",
     "Skipped",
     "UsageError",
+    "WeatherRefreshed",
+    "WeatherRefreshSkipped",
     "main",
+    "refresh_weather_card",
     "run_nightly",
 ]
 
@@ -109,6 +123,14 @@ DEFAULT_GATEWAY_ENDPOINT = "http://mjolnir:8000/v1/chat/completions"
 # The font the forecast box is drawn in, resolved by nix rather than by a path
 # that happens to exist outside the store.
 PANEL_FONT_ENV = "FORECATS_PANEL_FONT"
+
+# The place the hourly refresh asks about, from the environment: the same three
+# variables the render pod's Secret carries and the nightly's run script asks the
+# clock of. The refresh runs from a schedule beside the nightly, not through the
+# claim, and the place is the one fact about it that is not its day.
+PLACE_TIMEZONE_ENV = "FORECATS_PLACE_TIMEZONE"
+PLACE_LATITUDE_ENV = "FORECATS_PLACE_LATITUDE"
+PLACE_LONGITUDE_ENV = "FORECATS_PLACE_LONGITUDE"
 
 
 @dataclass(frozen=True)
@@ -327,6 +349,111 @@ def run_nightly(
     return published
 
 
+@dataclass(frozen=True)
+class WeatherRefreshed:
+    """An hourly refresh that replaced the day's weather renditions, by name.
+
+    The three files are the weather variant, the device file dithered from it and
+    the record beside them — the after-the-fact account of which fetch produced
+    the served card. The base render is not among them: it is read and never
+    written over.
+    """
+
+    for_day: date
+    weather_path: str
+    device_path: str
+    record_path: str
+
+
+@dataclass(frozen=True)
+class WeatherRefreshSkipped:
+    """An hourly refresh that changed no published file, and the reason it did not need to.
+
+    Both ways a refresh can decline are ways the wall is already right or still
+    settling: no base render yet is the midnight-to-nightly window, and a failed
+    fetch leaves the previous composite standing. Neither is a fault, so the run
+    exits 0 and the next hour tries again.
+    """
+
+    for_day: date
+    reason: str
+
+
+def refresh_weather_card(
+    day: date,
+    location: Location,
+    *,
+    weather_providers: Sequence[WeatherProvider],
+    output_dir: Path,
+    overlay_font: Path,
+    payloads: PayloadLog | None = None,
+) -> WeatherRefreshed | WeatherRefreshSkipped:
+    """Refresh the published weather card for one day, or leave the wall alone.
+
+    The base render is read and never written over — the composite is the pure
+    function of it and the forecast that the nightly composites with — and the
+    two replacements and the record beside them are the same staged writes the
+    nightly publishes with: a reader lands on the previous whole file or the new
+    whole one, at the mode the viewer's uid reads.
+
+    Nothing here draws, claims a card or reads a model file: the refresh is the
+    one path that needs no GPU, and the whole of it is a fetch, a composite, a
+    dither and three renames.
+    """
+    base = output_dir / panel_name(day)
+    if not base.is_file():
+        return WeatherRefreshSkipped(
+            for_day=day,
+            reason=(
+                f"{base.name} is not published for {day} yet; the midnight-to-nightly "
+                "window has no base for the new day, and the nightly composites the "
+                "card when it draws the day"
+            ),
+        )
+
+    weather, refusals = fetch_weather(day, location, weather_providers=weather_providers)
+    if weather is None:
+        return WeatherRefreshSkipped(
+            for_day=day,
+            reason=(
+                "the sky could not be fetched and the previous composite stands: "
+                + ("; ".join(refusals) or "no weather provider was consulted")
+            ),
+        )
+
+    # Every byte is in memory before the first replacement: a dither that cannot
+    # be run leaves the wall exactly as the last good fetch composed it, rather
+    # than a replaced weather variant beside a device file one fetch behind.
+    composite = overlay_forecast(base, weather, font_path=overlay_font)
+    with Image.open(BytesIO(composite)) as picture:
+        buffer = BytesIO()
+        recolor_image(picture, SPECTRA6).save(buffer, format="PNG")
+        device = buffer.getvalue()
+
+    _write_staged(output_dir / weather_name(day), lambda scratch: scratch.write_bytes(composite))
+    _write_staged(
+        output_dir / device_file_name(day), lambda scratch: scratch.write_bytes(device)
+    )
+    # The record is written last: it is the after-the-fact account of which fetch
+    # produced the served card, and a record that landed before the files it
+    # names would be a claim about a replacement that may not have happened.
+    _write_json(
+        output_dir / weather_record_name(day),
+        {
+            "for_day": day.isoformat(),
+            "source": weather.source,
+            "fetched_at": weather.fetched_at.isoformat(),
+            "payloads": payloads.bodies() if payloads else {},
+        },
+    )
+    return WeatherRefreshed(
+        for_day=day,
+        weather_path=str(output_dir / weather_name(day)),
+        device_path=str(output_dir / device_file_name(day)),
+        record_path=str(output_dir / weather_record_name(day)),
+    )
+
+
 def _draw_day(
     renderer: Renderer,
     captions: Mapping[str, Caption],
@@ -454,6 +581,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     output_dir = Path(args.output_dir)
     try:
+        if args.refresh_weather:
+            return _refresh_weather(args, output_dir)
         return _nightly(args, output_dir)
     except ConfigurationError as problem:
         # Written to be read as it stands: no type name, and no "unhandled",
@@ -476,35 +605,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _nightly(args: argparse.Namespace, output_dir: Path) -> int:
     """The run `main` reports on: the day, the panel, or the reason there is none."""
-    location = Location(
-        name=args.location,
-        latitude=args.latitude,
-        longitude=args.longitude,
-        timezone=args.timezone,
-    )
-    # The day, from the first of the three places it can be said: --day on the
-    # command line, the environment the run script exports beside the card
-    # (FOR_DAY_ENV — a nightly exports today, a backfill exports the day it is
-    # for), and the zone clock. The order is the authority order: a flag beats an
-    # environment beats a clock, and an unparsable date is refused no matter
-    # which of them said it, because a render for the wrong day publishes under
-    # the wrong name.
-    try:
-        stated = None
-        if args.day:
-            stated = args.day
-            day = date.fromisoformat(args.day)
-        elif os.environ.get(FOR_DAY_ENV, ""):
-            stated = os.environ[FOR_DAY_ENV]
-            day = date.fromisoformat(stated)
-        else:
-            day = datetime.now(location.zone).date()
-    except ValueError:
-        # The value is named wherever it came from: a bad export reads exactly
-        # like a bad flag, because both are a date somebody wrote down.
-        raise UsageError(
-            f"--day wants an ISO date such as 2026-03-08, got {stated!r}"
-        ) from None
+    location = _nightly_location(args)
+    day = _resolve_day(args, location)
 
     feeds = _calendar_feeds()
     report_address = _report_address()
@@ -599,6 +701,151 @@ def _overlay_font(args: argparse.Namespace) -> Path | None:
             "through forecats-pipeline or export the store path the plate is drawn in"
         )
     return Path(font)
+
+
+def _nightly_location(args: argparse.Namespace) -> Location:
+    """The place the nightly is told on the command line.
+
+    The three flags are not `required=True` in the parser because the hourly
+    refresh reads the place from the environment instead, and a flag the parser
+    requires is one every entry point must carry; the nightly path is still told
+    its place, and is refused by name when it is not.
+    """
+    missing = [
+        flag
+        for flag, value in (
+            ("--timezone", args.timezone),
+            ("--latitude", args.latitude),
+            ("--longitude", args.longitude),
+        )
+        if value is None
+    ]
+    if missing:
+        raise UsageError(
+            f"the nightly path is told its place on the command line, and "
+            f"{', '.join(missing)} is not given"
+        )
+    return Location(
+        name=args.location,
+        latitude=args.latitude,
+        longitude=args.longitude,
+        timezone=args.timezone,
+    )
+
+
+def _resolve_day(args: argparse.Namespace, location: Location) -> date:
+    """The day a run is for, from the first of the three places it can be said.
+
+    --day on the command line, the environment the run script exports beside the
+    card (FOR_DAY_ENV — a nightly exports today, a backfill exports the day it
+    is for), and the zone clock. The order is the authority order: a flag beats
+    an environment beats a clock, and an unparsable date is refused no matter
+    which of them said it, because a render for the wrong day publishes under
+    the wrong name.
+    """
+    try:
+        stated = None
+        if args.day:
+            stated = args.day
+            return date.fromisoformat(args.day)
+        if os.environ.get(FOR_DAY_ENV, ""):
+            stated = os.environ[FOR_DAY_ENV]
+            return date.fromisoformat(stated)
+        return datetime.now(location.zone).date()
+    except ValueError:
+        # The value is named wherever it came from: a bad export reads exactly
+        # like a bad flag, because both are a date somebody wrote down.
+        raise UsageError(f"--day wants an ISO date such as 2026-03-08, got {stated!r}") from None
+
+
+def _place(args: argparse.Namespace) -> Location:
+    """The place the hourly refresh asks about, from the environment.
+
+    The flags the nightly is told its place with are not read here: a refresh
+    runs from a schedule beside the nightly, not through the claim, and the
+    variables are the ones the render pod's Secret already carries. A coordinate
+    the environment does not hold is a configuration to fix, and named as one:
+    a bare `float()` or `ZoneInfo` failure reaches the log as a Python detail.
+    """
+    timezone = os.environ.get(PLACE_TIMEZONE_ENV, "").strip()
+    latitude = os.environ.get(PLACE_LATITUDE_ENV, "").strip()
+    longitude = os.environ.get(PLACE_LONGITUDE_ENV, "").strip()
+    if not (timezone and latitude and longitude):
+        raise ConfigurationError(
+            "no place: the hourly refresh reads it from "
+            f"{PLACE_TIMEZONE_ENV}, {PLACE_LATITUDE_ENV} and {PLACE_LONGITUDE_ENV}, "
+            "and one of the three is not set"
+        )
+    try:
+        return Location(
+            name=args.location,
+            latitude=float(latitude),
+            longitude=float(longitude),
+            timezone=timezone,
+        )
+    except ValueError as problem:
+        raise ConfigurationError(
+            f"the place the hourly refresh reads from the environment is not a place: {problem}"
+        ) from None
+
+
+def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[WeatherProvider]:
+    """The sky the run asks about, wired the same way on the nightly and the refresh.
+
+    Home Assistant is the named fallback where an instance already runs one;
+    this host has no credentials for it, so both paths ask Open-Meteo alone
+    rather than pretending to have a second opinion. `--weather` replaces the
+    question entirely, which is the only way to draw a season outside the
+    92-days-back / 16-days-ahead window.
+    """
+    if args.weather:
+        return [
+            FixedWeatherProvider(
+                args.weather, temperature_high_c=args.high, temperature_low_c=args.low
+            )
+        ]
+    return [OpenMeteoWeatherProvider(fetcher)]
+
+
+def _refresh_weather(args: argparse.Namespace, output_dir: Path) -> int:
+    """The run `main` reports on for the hourly weather refresh.
+
+    The whole path is a fetch, a composite, a dither and three renames: no
+    renderer is constructed, no card is claimed, and no weight file is read,
+    because the picture on the volume already arrived and the refresh only
+    replaces the card over it.
+    """
+    location = _place(args)
+    day = _resolve_day(args, location)
+    font = _overlay_font(args)
+    if font is None:
+        raise ConfigurationError(
+            "no forecast plate: the hourly refresh exists to refresh the weather "
+            "card, and the card is drawn only when --draw-forecast-plate is given "
+            f"and {PANEL_FONT_ENV} is set; a refresh without the plate would "
+            "replace the weather variant with a copy of the base render"
+        )
+    payloads = PayloadLog()
+    outcome = refresh_weather_card(
+        day,
+        location,
+        weather_providers=_weather_providers(args, RecordingFetcher(UrllibFetcher(), payloads)),
+        output_dir=output_dir,
+        overlay_font=font,
+        payloads=payloads,
+    )
+    return _report_refresh(outcome)
+
+
+def _report_refresh(outcome: WeatherRefreshed | WeatherRefreshSkipped) -> int:
+    if isinstance(outcome, WeatherRefreshSkipped):
+        print(f"weather refresh for {outcome.for_day} changed nothing: {outcome.reason}")
+        return 0
+    print(
+        f"weather refresh for {outcome.for_day}: replaced {outcome.weather_path} and "
+        f"{outcome.device_path}, and wrote the record {outcome.record_path}"
+    )
+    return 0
 
 
 def _model_endpoint() -> tuple[str, str | None] | None:
@@ -710,16 +957,7 @@ def _nightly_collaborators(
         )
     )
     return {
-        # Home Assistant is the named fallback where an instance already runs
-        # one; this host has no credentials for it, so the nightly path asks
-        # Open-Meteo alone rather than pretending to have a second opinion.
-        # `--weather` replaces the question entirely, which is the only way to
-        # draw a season outside the 92-days-back / 16-days-ahead window.
-        "weather_providers": (
-            [FixedWeatherProvider(args.weather, temperature_high_c=args.high, temperature_low_c=args.low)]
-            if args.weather
-            else [OpenMeteoWeatherProvider(fetcher)]
-        ),
+        "weather_providers": _weather_providers(args, fetcher),
         "calendar_provider": MultiFeedCalendarProvider(fetcher, feeds),
         "renderer": renderer,
         "payloads": payloads,
@@ -757,9 +995,40 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         ),
     )
     parser.add_argument("--location", default="home")
-    parser.add_argument("--timezone", required=True)
-    parser.add_argument("--latitude", type=float, required=True)
-    parser.add_argument("--longitude", type=float, required=True)
+    parser.add_argument(
+        "--timezone",
+        help=(
+            "the place's zone; required on the nightly path, which the hourly "
+            "weather refresh reads from the environment instead"
+        ),
+    )
+    parser.add_argument(
+        "--latitude",
+        type=float,
+        help=(
+            "the place's latitude; required on the nightly path, read from "
+            f"{PLACE_LATITUDE_ENV} by the hourly refresh"
+        ),
+    )
+    parser.add_argument(
+        "--longitude",
+        type=float,
+        help=(
+            "the place's longitude; required on the nightly path, read from "
+            f"{PLACE_LONGITUDE_ENV} by the hourly refresh"
+        ),
+    )
+    parser.add_argument(
+        "--refresh-weather",
+        action="store_true",
+        help=(
+            "refresh the published day's weather card instead of drawing the day: "
+            "fetch the sky, composite and dither it onto the base render already "
+            "on the volume, and replace the weather variant, the device file and "
+            "the weather record beside them. The place is read from "
+            f"{PLACE_TIMEZONE_ENV}, {PLACE_LATITUDE_ENV} and {PLACE_LONGITUDE_ENV}"
+        ),
+    )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument(
         "--household-file",

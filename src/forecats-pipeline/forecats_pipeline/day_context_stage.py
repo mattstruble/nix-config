@@ -34,7 +34,7 @@ from forecats_pipeline.contracts import (
     printable_text,
 )
 
-__all__ = ["PayloadLog", "RecordingFetcher", "build_day_context"]
+__all__ = ["PayloadLog", "RecordingFetcher", "build_day_context", "fetch_weather"]
 
 
 class PayloadLog:
@@ -141,16 +141,17 @@ def build_day_context(
 ) -> DayContext | PipelineRefusal:
     """Gather one day, or refuse and name every source that could not answer.
 
-    Weather is asked of each provider in preference order; the first that
-    answers wins and the ones before it are still recorded. A calendar that
-    did not answer is not a reason to skip the day — an empty schedule is a
-    claim the panel can make — but it is recorded beside whatever it says.
+    A calendar that did not answer is not a reason to skip the day — an empty
+    schedule is a claim the panel can make — but it is recorded beside whatever
+    it says.
     """
-    if not weather_providers:
-        raise ValueError("at least one weather provider is required; a sky was not fetched")
-
     panel_time = assembled_at or datetime.now(timezone.utc)
-    weather, weather_refusals = _ask_weather(day, location, weather_providers, panel_time)
+    weather, weather_refusals = fetch_weather(
+        day,
+        location,
+        weather_providers=weather_providers,
+        fetched_at=panel_time,
+    )
     if weather is None:
         return PipelineRefusal(
             stage="weather",
@@ -165,6 +166,29 @@ def build_day_context(
         occasions=occasions,
         weather_refusals=weather_refusals,
         calendar_refusals=calendar_refusals,
+    )
+
+
+def fetch_weather(
+    day: date,
+    location: Location,
+    *,
+    weather_providers: Sequence[WeatherProvider],
+    fetched_at: datetime | None = None,
+) -> tuple[WeatherToday | None, tuple[str, ...]]:
+    """Ask the provider chain for one day's sky: the first answer that wins, or None.
+
+    Weather is asked of each provider in preference order; the first that
+    answers wins and the ones before it are still recorded. The refusals come
+    back with the answer, because the record that explains a gathered day names
+    them beside the sky. This is the question the hourly weather refresh asks on
+    its own — a refresh reads the day's sky and never its calendar — and
+    `build_day_context` is the same chain with the schedule gathered beside it.
+    """
+    if not weather_providers:
+        raise ValueError("at least one weather provider is required; a sky was not fetched")
+    return _ask_weather(
+        day, location, weather_providers, fetched_at or datetime.now(timezone.utc)
     )
 
 

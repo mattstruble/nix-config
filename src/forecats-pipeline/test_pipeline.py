@@ -41,7 +41,8 @@ from day_context import (
     WeatherCondition,
     WeatherDay,
 )
-from forecats_pipeline import pipeline, render_stage
+from day_context.http_transport import TransportError
+from forecats_pipeline import pipeline, publish_stage, render_stage
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
 from forecats_pipeline.contracts import (
     BANNER,
@@ -55,12 +56,18 @@ from forecats_pipeline.contracts import Published, Scene
 from forecats_pipeline.pipeline import (
     CALENDAR_FEEDS_ENV,
     FOR_DAY_ENV,
+    PLACE_LATITUDE_ENV,
+    PLACE_LONGITUDE_ENV,
+    PLACE_TIMEZONE_ENV,
     PANEL_FONT_ENV,
     RESEARCH_ENDPOINT_ENV,
     PlaceholderDayRefusal,
     RetryableDayRefusal,
     Skipped,
+    WeatherRefreshed,
+    WeatherRefreshSkipped,
     main,
+    refresh_weather_card,
     run_nightly,
 )
 from forecats_pipeline.publish_stage import (
@@ -74,6 +81,7 @@ from forecats_pipeline.publish_stage import (
     read_gallery,
     thumb_name,
     weather_name,
+    weather_record_name,
 )
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
@@ -1409,3 +1417,244 @@ def test_the_entry_point_renders_with_no_host_and_no_ssh_credentials(tmp_path: P
         str(pictures / "mochi.jpg"),
     ]
     assert renditions[BANNER.name]["seed"] == renditions[PANEL.name]["seed"]
+
+
+# ---------------------------------------------------------------- hourly refresh
+
+
+def snapshot(directory: Path) -> dict[str, bytes]:
+    """Every file in a directory, by name, as bytes — the state a run must leave alone."""
+    return {path.name: path.read_bytes() for path in sorted(directory.iterdir()) if path.is_file()}
+
+
+def solid_png(width: int, height: int, colour: tuple[int, int, int]) -> bytes:
+    """A decodable PNG of one flat colour, distinct from every gradient fixture."""
+    buffer = BytesIO()
+    Image.new("RGB", (width, height), colour).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def publish_with_card(tmp_path: Path, monkeypatch, card: bytes | None = None) -> Published:
+    """One nightly's day, published with a weather card composited onto it.
+
+    The composite is stubbed the way the nightly's own card tests stub it: what
+    is under test is what the refresh does with a published day, not the card's
+    layout, which is `overlay_stage`'s.
+    """
+    card_bytes = card if card is not None else gradient_png(800, 480)
+    monkeypatch.setattr(
+        "forecats_pipeline.pipeline.overlay_forecast", lambda *args, **kwargs: card_bytes
+    )
+    outcome = run(tmp_path, overlay_font=Path("/nix/store/x-font.ttf"))
+    assert isinstance(outcome, Published)
+    return outcome
+
+
+def refresh_env(monkeypatch) -> None:
+    """The place the hourly refresh reads from the environment, and the font."""
+    monkeypatch.setenv(PLACE_TIMEZONE_ENV, "America/New_York")
+    monkeypatch.setenv(PLACE_LATITUDE_ENV, "40.7128")
+    monkeypatch.setenv(PLACE_LONGITUDE_ENV, "-74.006")
+    monkeypatch.setenv(PANEL_FONT_ENV, "font")
+
+
+def refresh_argv(output_dir: Path) -> list[str]:
+    """The entry point's arguments for an hourly refresh of the fixture day."""
+    return [
+        "--refresh-weather",
+        "--day",
+        DAY.isoformat(),
+        "--output-dir",
+        str(output_dir),
+        "--draw-forecast-plate",
+    ]
+
+
+def no_renderer(*args, **kwargs):
+    raise AssertionError("the hourly refresh constructed a renderer")
+
+
+def test_a_refresh_with_no_base_render_exits_zero_and_changes_nothing(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """The midnight-to-nightly window has no base for the new day.
+
+    The refresh composites onto the day's base render and never draws one: with
+    no panel there is nothing to refresh, and the nightly composites the card
+    when it draws the day. Exiting 0 beside an unwritten date is the only
+    outcome that leaves the nightly's own publish undisturbed.
+    """
+    refresh_env(monkeypatch)
+    panels = tmp_path / "panels"
+
+    exit_code = main(refresh_argv(panels))
+
+    printed = capsys.readouterr().out
+    assert exit_code == 0, printed
+    assert "changed nothing" in printed
+    assert not panels.exists()
+
+
+def test_a_refresh_whose_fetch_failed_keeps_the_previous_composite(tmp_path: Path, monkeypatch):
+    """A failed fetch is the condition of the hour, not a fault of the day.
+
+    The previous composite stands — every published file byte-identical — and
+    the next hour asks again. The cause the chain gave travels into the reason,
+    because a wall that silently keeps a stale card is the state the record
+    beside it exists to explain.
+    """
+    publish_with_card(tmp_path, monkeypatch)
+    before = snapshot(tmp_path)
+
+    outcome = refresh_weather_card(
+        DAY,
+        place(),
+        weather_providers=[
+            StubWeatherProvider(
+                "open-meteo",
+                ProviderFailure("open-meteo", FailureKind.UNREACHABLE, "dns"),
+            )
+        ],
+        output_dir=tmp_path,
+        overlay_font=Path("/nonexistent"),
+    )
+
+    assert isinstance(outcome, WeatherRefreshSkipped)
+    assert "dns" in outcome.reason
+    assert snapshot(tmp_path) == before
+
+
+def test_a_refresh_whose_fetch_failed_exits_zero(tmp_path: Path, monkeypatch, capsys):
+    """The entry point answers an outage with 0, so the hour's schedule is not a fault list."""
+
+    class UnreachableFetcher:
+        def get_json(self, url: str, headers: dict | None = None) -> dict:
+            raise TransportError(url, "no route to host")
+
+        def get_text(self, url: str, headers: dict | None = None) -> str:
+            raise TransportError(url, "no route to host")
+
+    publish_with_card(tmp_path, monkeypatch)
+    before = snapshot(tmp_path)
+    refresh_env(monkeypatch)
+    monkeypatch.setattr(pipeline, "UrllibFetcher", UnreachableFetcher)
+
+    exit_code = main(refresh_argv(tmp_path))
+
+    assert exit_code == 0, capsys.readouterr().out
+    assert snapshot(tmp_path) == before
+
+
+def test_a_successful_refresh_replaces_the_weather_variant_the_device_file_and_the_record(
+    tmp_path: Path, monkeypatch
+):
+    """The refresh's whole output: two renditions and the record, and nothing else.
+
+    The base render keeps the night's picture, the records beside it are the
+    night's records, and the three files the refresh owns carry the fetch that
+    just answered — the composite, its dither, and the account of which fetch
+    produced them, at the mode the viewer's uid reads.
+    """
+    publish_with_card(tmp_path, monkeypatch)
+    before = snapshot(tmp_path)
+
+    new_card = solid_png(800, 480, (200, 30, 30))
+    monkeypatch.setattr(
+        "forecats_pipeline.pipeline.overlay_forecast", lambda *args, **kwargs: new_card
+    )
+    payloads = PayloadLog()
+    payloads.record("https://api.open-meteo.com/v1/forecast", {"daily": {"time": [DAY.isoformat()]}})
+
+    outcome = refresh_weather_card(
+        DAY,
+        place(),
+        weather_providers=[StubWeatherProvider("open-meteo", _rain())],
+        output_dir=tmp_path,
+        overlay_font=Path("/nonexistent"),
+        payloads=payloads,
+    )
+
+    assert isinstance(outcome, WeatherRefreshed)
+    assert (tmp_path / weather_name(DAY)).read_bytes() == new_card
+    with Image.open(BytesIO(new_card)) as composite:
+        expected = recolor_image(composite, SPECTRA6).tobytes()
+    with Image.open(tmp_path / device_file_name(DAY)) as device:
+        assert device.convert("RGB").tobytes() == expected
+
+    record = json.loads((tmp_path / weather_record_name(DAY)).read_text(encoding="utf-8"))
+    assert record == {
+        "for_day": DAY.isoformat(),
+        "source": "open-meteo",
+        "fetched_at": MORNING.isoformat(),
+        "payloads": {"api.open-meteo.com": {"daily": {"time": [DAY.isoformat()]}}},
+    }
+
+    replaced = (weather_name(DAY), device_file_name(DAY), weather_record_name(DAY))
+    for name in replaced:
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o644, name
+    kept = {name: body for name, body in before.items() if name not in replaced}
+    assert {
+        name: body for name, body in snapshot(tmp_path).items() if name not in replaced
+    } == kept
+
+
+def test_the_entry_point_refreshes_without_a_renderer_or_a_weights_directory(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """The refresh is the one path that needs no GPU, and proves it by construction.
+
+    A renderer that is never constructed and a weights directory that is never
+    read: the run carries `--renderer sd-cli` with both renderers poisoned, and
+    the weights variable the nightly refuses without is taken away. A refresh
+    that reached for either fails here rather than on the schedule.
+    """
+    panels = tmp_path / "panels"
+    publish_with_card(panels, monkeypatch)
+    refresh_env(monkeypatch)
+    monkeypatch.delenv(MODEL_DIRECTORY_ENV, raising=False)
+    monkeypatch.setattr(pipeline, "SdCliRenderer", no_renderer)
+    monkeypatch.setattr(pipeline, "FakeRenderer", no_renderer)
+
+    new_card = solid_png(800, 480, (30, 30, 200))
+    monkeypatch.setattr(
+        "forecats_pipeline.pipeline.overlay_forecast", lambda *args, **kwargs: new_card
+    )
+
+    exit_code = main(refresh_argv(panels) + ["--renderer", "sd-cli", "--weather", "rain"])
+
+    assert exit_code == 0, capsys.readouterr().out
+    assert (panels / weather_name(DAY)).read_bytes() == new_card
+
+
+def test_the_weather_record_is_named_by_the_artefacts_file(
+    tmp_path: Path, monkeypatch
+):
+    """Renaming the record key in the manifest renames the file the refresh writes.
+
+    The name is the manifest's and never a suffix cut off the variant's, so the
+    two answers move together: a literal here would keep writing the old name
+    beside a manifest that had moved.
+    """
+    publish_with_card(tmp_path, monkeypatch)
+    raw = json.loads(
+        Path(publish_stage.__file__).with_name("published-artefacts.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    raw["weather_record"] = "sky-{date}.json"
+    manifest = tmp_path / "published-artefacts.json"
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(
+        publish_stage, "_PUBLISHED", publish_stage._PublishedArtefacts.read(manifest)
+    )
+
+    outcome = refresh_weather_card(
+        DAY,
+        place(),
+        weather_providers=[StubWeatherProvider("open-meteo", _rain())],
+        output_dir=tmp_path,
+        overlay_font=Path("/nonexistent"),
+    )
+
+    assert isinstance(outcome, WeatherRefreshed)
+    assert (tmp_path / "sky-2026-03-08.json").is_file()

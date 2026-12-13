@@ -101,6 +101,7 @@ __all__ = [
     "thumb_name",
     "variant_names",
     "weather_name",
+    "weather_record_name",
 ]
 
 # The one part of a published name that moves from day to day.
@@ -322,6 +323,19 @@ def thumb_name(day: date) -> str:
 
 def weather_name(day: date) -> str:
     return _variant_file(day, WEATHER_VARIANT)
+
+
+def weather_record_name(day: date) -> str:
+    """The weather sidecar's name: the artefacts file's `weather_record`, stamped.
+
+    The record the hourly refresh writes beside the weather variant — which fetch
+    produced the served card, and what the source answered with. The name is the
+    file's and never a suffix cut off the variant's, for the same reason the
+    prompt artefact's is; and the name is not in the served list, because the
+    record is the private half of the refresh the way the provenance sidecar is
+    of the night: what a viewer fetches is the card, not the account of it.
+    """
+    return _stamp(_PUBLISHED.weather_record, day)
 
 
 def device_file_name(day: date) -> str:

@@ -51,6 +51,7 @@ from forecats_pipeline.publish_stage import (
     rendition_file,
     thumb_name,
     weather_name,
+    weather_record_name,
 )
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, draw_placeholder
 from image_processing import SPECTRA6, recolor_image
@@ -973,9 +974,9 @@ def test_a_dropped_artefacts_key_names_the_key_and_the_file(tmp_path: Path, key:
 
 
 def test_the_prompt_and_sidecar_names_are_literals_of_their_own_keys():
-    """The two dated names the panel's name does not decide, pinned to the file.
+    """The three dated names the panel's name does not decide, pinned to the file.
 
-    Both were once `.png` cut off the panel's name with a suffix glued on, which is a
+    They were once `.png` cut off the panel's name with a suffix glued on, which is a
     second answer that survives an edit of `prompt` or `private`: the whitelist nix
     renders from that file moves, the file the publish writes does not, and the page
     fetches the artefact into a 404 while the nightly exits 0.
@@ -984,6 +985,7 @@ def test_the_prompt_and_sidecar_names_are_literals_of_their_own_keys():
 
     assert prompt_name(DAY) == spec["prompt"].replace("{date}", DAY.isoformat())
     assert provenance_name(DAY) == spec["private"][0].replace("{date}", DAY.isoformat())
+    assert weather_record_name(DAY) == spec["weather_record"].replace("{date}", DAY.isoformat())
 
 
 def test_a_renamed_prompt_or_private_key_moves_the_name_the_publish_writes(
