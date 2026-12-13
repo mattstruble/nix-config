@@ -58,7 +58,7 @@ from os import close, fchmod, replace
 from pathlib import Path
 from shutil import move
 from tempfile import mkstemp
-from typing import assert_never
+from typing import IO, assert_never
 
 from PIL import Image
 
@@ -102,6 +102,7 @@ __all__ = [
     "variant_names",
     "weather_name",
     "weather_record_name",
+    "write_weather_renditions",
 ]
 
 # The one part of a published name that moves from day to day.
@@ -552,6 +553,53 @@ def publish_panel(
     )
 
 
+def write_weather_renditions(
+    day: date,
+    output_dir: Path,
+    *,
+    composite: bytes,
+    record: dict[str, object],
+) -> tuple[Path, Path, Path]:
+    """Replace one day's weather renditions and rebuild the gallery: the hourly refresh's three renames.
+
+    The weather variant takes `composite` as drawn and the device file is one
+    `_dither_to` pass away from it — the same recipe the nightly's device file
+    is dithered with, so the two surfaces cannot drift into two answers to what the
+    hardware is fed.
+
+    Every destination is read out before the first write, as `publish_panel` reads
+    its rendition files out: `device_file_name` refuses a manifest classifying a
+    second device variant, and a refusal raised after the card landed would leave
+    the wall split and nothing naming the split. The dither runs before the first
+    write too, so a composite that cannot be dithered leaves the wall exactly as
+    the last good fetch composed it.
+
+    The record is written last: it is the after-the-fact account of which fetch
+    produced the served card, and a record that landed before the files it names
+    would be a claim about a replacement that may not have happened. The gallery
+    is rebuilt after the renames, not before: it lists a variant only when its
+    file is on the volume, so the rebuild is what makes a weather variant the
+    nightly could not publish visible without waiting for the next one.
+
+    The renames are each whole on their own and the pair is not a transaction: a
+    write failing between them leaves the new card beside a device file one fetch
+    behind, and no rollback reaches back over a rename that already succeeded. Only
+    a later refresh of the same day recomposites both.
+    """
+    weather_path = output_dir / weather_name(day)
+    device_path = output_dir / device_file_name(day)
+    record_path = output_dir / weather_record_name(day)
+    buffer = BytesIO()
+    with Image.open(BytesIO(composite)) as picture:
+        _dither_to(picture, buffer)
+    device = buffer.getvalue()
+    _write_staged(weather_path, lambda scratch: scratch.write_bytes(composite))
+    _write_staged(device_path, lambda scratch: scratch.write_bytes(device))
+    _write_json(record_path, record)
+    _write_gallery(output_dir, generated_at=datetime.now(UTC))
+    return weather_path, device_path, record_path
+
+
 def _require_rendition_identity(rendered: Mapping[str, Rendered]) -> None:
     """Refuse a call that keys a rendition under a name the rendition does not carry.
 
@@ -981,9 +1029,20 @@ def _write_device_file(
             else Image.open(source.image_path)
         )
         with picture:
-            recolor_image(picture, SPECTRA6).save(scratch, format="PNG")
+            _dither_to(picture, scratch)
 
     _write_staged(output_dir / device_file_name(day), dither)
+
+
+def _dither_to(picture: Image.Image, destination: Path | IO[bytes]) -> None:
+    """The Spectra6 device dither written to `destination`: the palette, the format, and nothing else.
+
+    The one recipe the nightly's device file and the hourly refresh are dithered
+    with. No crop and no resize: the picture is drawn at the device's own shape, so
+    a crop or a resize here would answer a question the render stage had already
+    answered and would compound error Floyd-Steinberg has already committed.
+    """
+    recolor_image(picture, SPECTRA6).save(destination, format="PNG")
 
 
 def _write_gallery(output_dir: Path, *, generated_at: datetime) -> None:

@@ -16,14 +16,11 @@ import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
-from io import BytesIO
 from pathlib import Path
 
 from day_context import CalendarProvider, HttpFetcher, Location, UrllibFetcher, WeatherProvider
 from day_context import WeatherCondition
 from day_context.weather_open_meteo import OpenMeteoWeatherProvider
-
-from PIL import Image
 
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
@@ -53,15 +50,10 @@ from forecats_pipeline.occasion_research import OccasionResearcher
 from forecats_pipeline.overlay_stage import overlay_forecast
 from forecats_pipeline.publish_stage import (
     FRESHNESS_NAME,
-    _write_gallery,
-    _write_json,
-    _write_staged,
-    device_file_name,
     existing_panel,
     panel_name,
     publish_panel,
-    weather_name,
-    weather_record_name,
+    write_weather_renditions,
 )
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
@@ -73,8 +65,6 @@ from forecats_pipeline.render_stage import (
     TerminalRenderRefusal,
     draw_placeholder,
 )
-
-from image_processing import SPECTRA6, recolor_image
 
 __all__ = [
     "CALENDAR_FEEDS_ENV",
@@ -424,45 +414,18 @@ def refresh_weather_card(
             ),
         )
 
-    # Every byte is in memory before the first replacement, so a dither that cannot
-    # be run leaves the wall exactly as the last good fetch composed it.
     composite = overlay_forecast(base, weather, font_path=overlay_font)
-    with Image.open(BytesIO(composite)) as picture:
-        buffer = BytesIO()
-        recolor_image(picture, SPECTRA6).save(buffer, format="PNG")
-        device = buffer.getvalue()
-
-    # Every destination is read out before the first replacement, as `publish_panel` reads
-    # its rendition files out: `device_file_name` refuses a manifest classifying a second
-    # device variant, and a refusal raised as an argument after the card landed would leave
-    # the wall split and nothing naming the split.
-    weather_path = output_dir / weather_name(day)
-    device_path = output_dir / device_file_name(day)
-    record_path = output_dir / weather_record_name(day)
-
-    # Two renames, each whole on its own and the pair not a transaction: a write failing
-    # between them leaves the new card beside a device file one fetch behind, and no
-    # rollback here reaches back over a rename that already succeeded. Only a later refresh
-    # of the same day recomposites both; a nightly stops at the panel that is already
-    # published, so it does not republish this day.
-    _write_staged(weather_path, lambda scratch: scratch.write_bytes(composite))
-    _write_staged(device_path, lambda scratch: scratch.write_bytes(device))
-    # The record is written last: it is the after-the-fact account of which fetch
-    # produced the served card, and a record that landed before the files it
-    # names would be a claim about a replacement that may not have happened.
-    _write_json(
-        record_path,
-        {
+    weather_path, device_path, record_path = write_weather_renditions(
+        day,
+        output_dir,
+        composite=composite,
+        record={
             "for_day": day.isoformat(),
             "source": weather.source,
             "fetched_at": weather.fetched_at.isoformat(),
             "payloads": payloads.bodies() if payloads else {},
         },
     )
-    # Rebuilt after the renames, not before: the gallery lists a variant only
-    # when its file is on the volume, so this is what makes a weather variant
-    # the nightly could not publish visible without waiting for the next one.
-    _write_gallery(output_dir, generated_at=datetime.now(UTC))
     return WeatherRefreshed(
         for_day=day,
         weather_path=str(weather_path),
