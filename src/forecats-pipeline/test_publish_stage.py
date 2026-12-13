@@ -998,7 +998,7 @@ def test_the_prompt_and_sidecar_names_are_literals_of_their_own_keys():
     spec = json.loads(ARTEFACTS.read_text(encoding="utf-8"))
 
     assert prompt_name(DAY) == spec["prompt"].replace("{date}", DAY.isoformat())
-    assert provenance_name(DAY) == spec["private"][0].replace("{date}", DAY.isoformat())
+    assert provenance_name(DAY) == spec["provenance"].replace("{date}", DAY.isoformat())
     assert weather_record_name(DAY) == spec["weather_record"].replace("{date}", DAY.isoformat())
 
 
@@ -1015,31 +1015,61 @@ def test_a_renamed_prompt_or_private_key_moves_the_name_the_publish_writes(
     monkeypatch.setattr(
         publish_stage,
         "_PUBLISHED",
-        artefacts(tmp_path, prompt="words-{date}.json", private=("how-{date}.json",)),
+        artefacts(
+            tmp_path,
+            prompt="words-{date}.json",
+            provenance="how-{date}.json",
+            private=("how-{date}.json",),
+        ),
     )
 
     assert prompt_name(DAY) == "words-2026-03-08.json"
     assert provenance_name(DAY) == "how-2026-03-08.json"
 
 
-def test_a_second_private_artefact_is_refused_until_it_has_its_own_writer(
+def test_a_private_name_is_selected_by_its_key_however_long_the_list_grows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """One private file is written per day, however long the private list grows.
+    """The private list holds every private name, and each writer resolves its own key.
 
-    A second name there is a second artefact, and writing it under the sidecar's name
-    — or the sidecar under its — is a record that explains nothing about the picture
-    beside it; the refusal sends whoever adds one to the record it carries and the
-    step that writes it.
+    Selection by place in the list — or a refusal when the list grew past one —
+    made a second classified private artefact impossible to name; the weather
+    record was written under a name nothing classified because of it.
     """
     monkeypatch.setattr(
         publish_stage,
         "_PUBLISHED",
-        artefacts(tmp_path, private=("how-{date}.json", "where-{date}.json")),
+        artefacts(
+            tmp_path,
+            provenance="where-{date}.json",
+            weather_record="sky-{date}.json",
+            private=("where-{date}.json", "sky-{date}.json", "how-{date}.json"),
+        ),
     )
 
-    with pytest.raises(ValueError, match="lists 2 private artefacts"):
-        provenance_name(DAY)
+    assert provenance_name(DAY) == "where-2026-03-08.json"
+    assert weather_record_name(DAY) == "sky-2026-03-08.json"
+
+
+@pytest.mark.parametrize("key", ["provenance", "weather_record"])
+def test_a_private_writer_refuses_a_name_the_private_list_does_not_classify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+):
+    """A private artefact the file leaves out of `private` is refused at the name.
+
+    The list is what the chart renders the viewer's unserved names from, so a
+    private name absent from it is a file the whitelist serves — the omission that
+    let the weather record reach the published directory unclassified.
+    """
+    monkeypatch.setattr(
+        publish_stage, "_PUBLISHED", artefacts(tmp_path, private=())
+    )
+
+    with pytest.raises(ValueError, match=f"names {key!r}"):
+        if key == "provenance":
+            provenance_name(DAY)
+        else:
+            weather_record_name(DAY)
 
 
 def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):

@@ -167,6 +167,7 @@ class _PublishedArtefacts:
     device_variants: tuple[str, ...]
     prompt: str
     weather_record: str
+    provenance: str
     private: tuple[str, ...]
 
     @classmethod
@@ -181,6 +182,7 @@ class _PublishedArtefacts:
             device_variants=tuple(_required(raw, "device_variants")),
             prompt=_required(raw, "prompt"),
             weather_record=_required(raw, "weather_record"),
+            provenance=_required(raw, "provenance"),
             private=tuple(_required(raw, "private")),
         )
 
@@ -332,10 +334,15 @@ def weather_record_name(day: date) -> str:
     The record the hourly refresh writes beside the weather variant — which fetch
     produced the served card, and what the source answered with. The name is the
     file's and never a suffix cut off the variant's, for the same reason the
-    prompt artefact's is; and the name is not in the served list, because the
-    record is the private half of the refresh the way the provenance sidecar is
-    of the night: what a viewer fetches is the card, not the account of it.
+    prompt artefact's is; and the record is the private half of the refresh the
+    way the provenance sidecar is of the night — the raw payload echoes the
+    queried place back, grid-snapped latitude, longitude and timezone — so the
+    name is classified in the file's `private` list, which is what the chart
+    renders the viewer's unserved names from, and a record the file does not
+    classify private is refused here at the write rather than published into a
+    served directory by omission.
     """
+    _classified_private(_PUBLISHED.weather_record, "weather_record")
     return _stamp(_PUBLISHED.weather_record, day)
 
 
@@ -371,19 +378,38 @@ def prompt_name(day: date) -> str:
 
 
 def provenance_name(day: date) -> str:
-    """The provenance sidecar's name: the one private artefact this module writes.
+    """The provenance sidecar's name: the artefacts file's `provenance`, stamped.
 
-    Read out of the private list for the same reason the prompt artefact is — the
-    panel's name decides neither, and that list is what the viewer refuses to serve.
+    Read out of its own key for the same reason the prompt artefact is — the
+    panel's name decides neither — and selected by that key rather than by a place
+    in the private list, which holds every private name the file classifies and
+    grows as artefacts are classified into it. The classification itself is the
+    check below: a provenance name the file does not carry in `private` is refused,
+    because that list is what the viewer renders its unserved names from and a
+    private file left out of it is a file the whitelist serves.
     """
-    if len(_PUBLISHED.private) != 1:
+    _classified_private(_PUBLISHED.provenance, "provenance")
+    return _stamp(_PUBLISHED.provenance, day)
+
+
+def _classified_private(template: str, key: str) -> None:
+    """Refuse a private artefact the file does not classify in its `private` list.
+
+    The list is what the chart renders the viewer's unserved names from, and the
+    only thing standing between a private write and the served directory is that
+    the name is in it: a private name left out of the list is a file the whitelist
+    answers, and the record it carries — a feed payload, a report address, the
+    queried place — goes out with it. The check sits at the name, so every writer
+    of a private artefact meets it before the first byte lands.
+    """
+    if template not in _PUBLISHED.private:
         raise ValueError(
-            f"{_PUBLISHED_FILE} lists {len(_PUBLISHED.private)} private artefacts "
-            f"({', '.join(_PUBLISHED.private) or 'none'}) and this module writes one "
-            "private file per day beside the panel; a second is a second artefact, "
-            "which needs the record it carries and the step that writes it"
+            f"{_PUBLISHED_FILE} names {key!r} as {template!r} and its `private` list "
+            f"({', '.join(_PUBLISHED.private) or 'empty'}) does not carry that name; "
+            "the private list is what the chart renders the viewer's unserved names "
+            "from, so add the name to it or the write is refused rather than staging "
+            "a private file into a served directory"
         )
-    return _stamp(_PUBLISHED.private[0], day)
 
 
 def existing_panel(day: date, output_dir: Path) -> Path | None:

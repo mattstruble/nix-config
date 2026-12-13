@@ -1678,6 +1678,7 @@ def test_the_weather_record_is_named_by_the_artefacts_file(
         )
     )
     raw["weather_record"] = "sky-{date}.json"
+    raw["private"] = [raw["provenance"], raw["weather_record"]]
     manifest = tmp_path / "published-artefacts.json"
     manifest.write_text(json.dumps(raw), encoding="utf-8")
     monkeypatch.setattr(
