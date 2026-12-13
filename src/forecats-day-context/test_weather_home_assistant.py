@@ -120,3 +120,32 @@ def test_an_entity_state_with_no_attributes_is_malformed_not_empty(stub_fetcher,
     )
 
     assert provider.fetch_weather(new_york, DAY).kind is FailureKind.MALFORMED
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param({"templow": 11.4, "temp_high": 2.6}, id="reversed-bounds"),
+        pytest.param({"templow": float("nan"), "temp_high": 11.4}, id="nan-minimum"),
+        pytest.param({"templow": 2.6, "temp_high": float("inf")}, id="infinite-maximum"),
+        pytest.param({"precipitation": -1.0}, id="negative-precipitation"),
+    ],
+)
+def test_a_forecast_entry_that_cannot_be_read_is_a_failed_fetch(
+    stub_fetcher, new_york, fixture_json, entry
+):
+    """A malformed entry must not raise: the refresh treats every failed fetch
+    the same way and keeps the card it has, and an exception would abort the run."""
+    state = fixture_json("home-assistant-weather-state.json")
+    forecast = state["attributes"]["forecast"]
+    forecast[1].update(entry)
+    provider = HomeAssistantWeatherProvider(
+        stub_fetcher(payload=state),
+        base_url="http://ha.local:8123",
+        token="a-token",
+    )
+
+    outcome = provider.fetch_weather(new_york, DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.MALFORMED

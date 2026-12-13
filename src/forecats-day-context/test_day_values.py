@@ -54,6 +54,14 @@ def test_a_weather_day_cannot_have_the_low_above_the_high():
         WeatherDay(date(2026, 3, 8), WeatherCondition.CLEAR, 12.0, 9.0)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_temperature_that_is_not_a_number_is_not_a_temperature(value):
+    with pytest.raises(ValueError, match="temperature_min_c"):
+        WeatherDay(date(2026, 3, 8), WeatherCondition.CLEAR, value, 9.0)
+    with pytest.raises(ValueError, match="temperature_max_c"):
+        WeatherDay(date(2026, 3, 8), WeatherCondition.CLEAR, 12.0, value)
+
+
 def test_a_probability_outside_a_percent_is_not_a_probability():
     with pytest.raises(ValueError, match="precipitation_probability_pct"):
         WeatherDay(

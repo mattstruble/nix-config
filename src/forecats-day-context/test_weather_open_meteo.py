@@ -164,6 +164,48 @@ def test_a_day_that_arrives_without_a_temperature_is_not_a_day_of_unknown_warmth
     assert outcome.kind is FailureKind.NO_DATA
 
 
+def _payload(**daily: object) -> dict:
+    """A readable answer with one row of the day, overridable field by field."""
+    block = {
+        "time": [CAPTURED_FIRST_DAY.isoformat()],
+        "temperature_2m_min": [2.1],
+        "temperature_2m_max": [14.0],
+        "precipitation_sum": [0.0],
+        "sunrise": ["2026-11-16T06:44"],
+        "sunset": ["2026-11-16T16:44"],
+    }
+    block.update(daily)
+    return {"daily": block}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"sunrise": ["not-a-time"]}, id="invalid-sunrise"),
+        pytest.param({"temperature_2m_min": [float("nan")]}, id="nan-minimum"),
+        pytest.param({"temperature_2m_max": [float("inf")]}, id="infinite-maximum"),
+        pytest.param(
+            {"temperature_2m_min": [14.0], "temperature_2m_max": [2.1]}, id="reversed-bounds"
+        ),
+        pytest.param({"precipitation_sum": [-1.0]}, id="negative-precipitation"),
+        pytest.param(
+            {"sunrise": ["2026-11-16T16:44"], "sunset": ["2026-11-16T06:44"]},
+            id="sunrise-after-sunset",
+        ),
+    ],
+)
+def test_an_answer_that_cannot_be_read_is_a_failed_fetch(stub_fetcher, new_york, overrides):
+    """A malformed row must not raise: the refresh treats every failed fetch
+    the same way and keeps the card it has, and an exception would abort the run."""
+    provider = OpenMeteoWeatherProvider(stub_fetcher(payload=_payload(**overrides)))
+
+    outcome = provider.fetch_weather(new_york, CAPTURED_FIRST_DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.MALFORMED
+    assert CAPTURED_FIRST_DAY.isoformat() in outcome.reason
+
+
 def test_the_coordinates_asked_for_are_the_ones_the_place_carries(stub_fetcher, fixture_json):
     feed = stub_fetcher(payload=fixture_json("open-meteo-new-york.json"))
     tokyo = Location("Tokyo", 35.6895, 139.6917, "Asia/Tokyo")

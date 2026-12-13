@@ -1545,6 +1545,53 @@ def test_a_refresh_whose_fetch_failed_exits_zero(tmp_path: Path, monkeypatch, ca
     assert snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        pytest.param({"sunrise": ["not-a-time"]}, id="invalid-sunrise"),
+        pytest.param({"temperature_2m_min": [float("nan")]}, id="nan-temperature"),
+    ],
+)
+def test_a_refresh_whose_response_is_malformed_exits_zero(
+    tmp_path: Path, monkeypatch, capsys, malformed
+):
+    """A successful HTTP answer whose row cannot be read is a failed fetch, not
+    a crash: the hour exits 0 with every published file byte-identical, the same
+    as an outage."""
+
+    class MalformedFetcher:
+        payload = {
+            "daily": {
+                "time": [DAY.isoformat()],
+                "temperature_2m_min": [2.0],
+                "temperature_2m_max": [14.0],
+                "precipitation_sum": [0.0],
+                "precipitation_probability_max": [10],
+                "sunrise": [f"{DAY.isoformat()}T06:44"],
+                "sunset": [f"{DAY.isoformat()}T16:44"],
+                **malformed,
+            }
+        }
+
+        def get_json(self, url: str, headers: dict | None = None) -> dict:
+            return self.payload
+
+        def get_text(self, url: str, headers: dict | None = None) -> str:
+            raise AssertionError("the refresh reads json, never text")
+
+    publish_with_card(tmp_path, monkeypatch)
+    before = snapshot(tmp_path)
+    refresh_env(monkeypatch)
+    monkeypatch.setattr(pipeline, "UrllibFetcher", MalformedFetcher)
+
+    exit_code = main(refresh_argv(tmp_path))
+
+    printed = capsys.readouterr().out
+    assert exit_code == 0, printed
+    assert "changed nothing" in printed
+    assert snapshot(tmp_path) == before
+
+
 def test_a_successful_refresh_replaces_the_weather_variant_the_device_file_and_the_record(
     tmp_path: Path, monkeypatch
 ):

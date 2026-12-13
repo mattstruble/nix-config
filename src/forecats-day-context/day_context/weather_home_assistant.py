@@ -119,17 +119,26 @@ class HomeAssistantWeatherProvider:
                 f"{self._weather_entity} has no temperature range for {day.isoformat()}",
             )
 
-        report = WeatherDay(
-            day=day,
-            condition=_HA_CONDITIONS.get(condition, WeatherCondition.UNKNOWN)
-            if isinstance(condition, str)
-            else WeatherCondition.UNKNOWN,
-            temperature_min_c=minimum,
-            temperature_max_c=maximum,
-            precipitation_mm=number("precipitation"),
-            precipitation_probability_pct=_whole(entry.get("precipitation_probability")),
-            uv_index_max=number("uv_index"),
-        )
+        # A row that answers but cannot be read — a reversed temperature range,
+        # a temperature that is not a number — is a failed fetch, not an
+        # exception: a malformed answer that raised would abort the hourly
+        # refresh and the nightly rather than skip the sky.
+        try:
+            report = WeatherDay(
+                day=day,
+                condition=_HA_CONDITIONS.get(condition, WeatherCondition.UNKNOWN)
+                if isinstance(condition, str)
+                else WeatherCondition.UNKNOWN,
+                temperature_min_c=minimum,
+                temperature_max_c=maximum,
+                precipitation_mm=number("precipitation"),
+                precipitation_probability_pct=_whole(entry.get("precipitation_probability")),
+                uv_index_max=number("uv_index"),
+            )
+        except (ValueError, OverflowError) as error:
+            return as_malformed_failure(
+                self.name, f"the {day.isoformat()} forecast entry cannot be read: {error}"
+            )
         return Fetched(report, self.name, datetime.now().astimezone())
 
     def _entry_for(

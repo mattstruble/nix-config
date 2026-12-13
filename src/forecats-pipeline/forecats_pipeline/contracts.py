@@ -26,7 +26,7 @@ rests on.
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from math import gcd
+from math import gcd, isfinite
 from pathlib import Path
 
 from day_context import WeatherCondition
@@ -108,6 +108,14 @@ class WeatherToday:
             raise ValueError(
                 f"precipitation_probability_pct must be within [0, 100], "
                 f"got {self.precipitation_probability_pct}"
+            )
+        # NaN fails the low/high comparison below rather than breaking it, and
+        # an infinite bound survives it while the overlay's round() refuses to
+        # draw it; both are refused here, at the boundary that owns the numbers.
+        if not isfinite(self.temperature_high_c) or not isfinite(self.temperature_low_c):
+            raise ValueError(
+                f"the temperatures must be finite numbers, got high {self.temperature_high_c} "
+                f"and low {self.temperature_low_c}"
             )
         if self.temperature_low_c > self.temperature_high_c:
             raise ValueError(

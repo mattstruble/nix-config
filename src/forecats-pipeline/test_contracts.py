@@ -45,6 +45,17 @@ def test_weather_must_say_when_it_was_measured():
         _weather(fetched_at=datetime(2026, 11, 18, 3, 0))
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_weather_temperature_must_be_a_number(value):
+    """NaN fails the low/high comparison instead of breaking it, and an infinite
+    bound survives it only to be refused by the overlay's round(); both are
+    refused at the boundary that owns the numbers."""
+    with pytest.raises(ValueError, match="finite"):
+        _weather(temperature_high_c=value)
+    with pytest.raises(ValueError, match="finite"):
+        _weather(temperature_low_c=value)
+
+
 def test_dry_means_the_source_said_so_not_that_data_is_missing():
     assert _weather(precipitation_mm=0.0).is_dry is True
     assert _weather(precipitation_mm=0.3).is_dry is False

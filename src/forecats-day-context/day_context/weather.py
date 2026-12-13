@@ -1,5 +1,6 @@
 """What the sky did on one day, at one place."""
 
+import math
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
@@ -90,6 +91,15 @@ class WeatherDay:
     sunset: datetime | None = None
 
     def __post_init__(self) -> None:
+        # NaN fails every comparison below, and an infinite bound compares
+        # ordered but is not a temperature; both are refused here so neither
+        # reaches a renderer that would round it.
+        for name, temperature in (
+            ("temperature_min_c", self.temperature_min_c),
+            ("temperature_max_c", self.temperature_max_c),
+        ):
+            if not math.isfinite(temperature):
+                raise ValueError(f"{name} must be a finite number, got {temperature}")
         if self.temperature_min_c > self.temperature_max_c:
             raise ValueError(
                 f"temperature_min_c {self.temperature_min_c} exceeds "

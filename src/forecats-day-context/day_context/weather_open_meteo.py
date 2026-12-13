@@ -93,27 +93,35 @@ class OpenMeteoWeatherProvider:
             local = datetime.fromisoformat(value)
             return local.replace(tzinfo=location.zone) if local.tzinfo is None else local
 
-        minimum = number("temperature_2m_min")
-        maximum = number("temperature_2m_max")
-        if minimum is None or maximum is None:
-            return ProviderFailure(
-                self.name,
-                FailureKind.NO_DATA,
-                f"{label} arrived without a temperature range, so the day is not known",
-            )
+        # A row that answers but cannot be read — an invalid sun time, a
+        # reversed temperature range, a temperature that is not a number — is
+        # a failed fetch, not an exception: every failure below becomes a
+        # `ProviderFailure`, and one that raised instead would abort the hourly
+        # refresh and the nightly rather than skip the sky.
+        try:
+            minimum = number("temperature_2m_min")
+            maximum = number("temperature_2m_max")
+            if minimum is None or maximum is None:
+                return ProviderFailure(
+                    self.name,
+                    FailureKind.NO_DATA,
+                    f"{label} arrived without a temperature range, so the day is not known",
+                )
 
-        report = WeatherDay(
-            day=day,
-            condition=weather_condition_from_wmo(whole("weather_code")),
-            temperature_min_c=minimum,
-            temperature_max_c=maximum,
-            precipitation_mm=number("precipitation_sum"),
-            precipitation_probability_pct=whole("precipitation_probability_max"),
-            precipitation_hours=number("precipitation_hours"),
-            uv_index_max=number("uv_index_max"),
-            sunrise=moment("sunrise"),
-            sunset=moment("sunset"),
-        )
+            report = WeatherDay(
+                day=day,
+                condition=weather_condition_from_wmo(whole("weather_code")),
+                temperature_min_c=minimum,
+                temperature_max_c=maximum,
+                precipitation_mm=number("precipitation_sum"),
+                precipitation_probability_pct=whole("precipitation_probability_max"),
+                precipitation_hours=number("precipitation_hours"),
+                uv_index_max=number("uv_index_max"),
+                sunrise=moment("sunrise"),
+                sunset=moment("sunset"),
+            )
+        except (ValueError, OverflowError) as error:
+            return as_malformed_failure(self.name, f"the {label} row cannot be read: {error}")
         return Fetched(report, self.name, datetime.now().astimezone())
 
     def _query(self, location: Location, day: date) -> str:
