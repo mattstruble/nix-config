@@ -3,8 +3,8 @@
 # `namespace`, `pod.*`, `prometheus.ruleReleaseLabel`, everything under `render:`
 # except the flags below, `gpu.pool`, `fleet.namespace`, `fleet.specsConfigMap`,
 # everything under `claim:` (the window the router's wake deadline is summed from,
-# and the identity a claim runs as), `nightly.timeZone`, `nightly.render.budgetSeconds`
-# and `nightly.render.activeDeadlineSeconds`, everything
+# and the identity a claim runs as), `nightly.timeZone`, `hourly.timeZone`,
+# `nightly.render.budgetSeconds` and `nightly.render.activeDeadlineSeconds`, everything
 # under `persistence:` — including each volume's owner and mode, which is what the
 # uid under `pod:` is tested against — `secret.*` and `report.address` are
 # deliberately absent: nix
@@ -230,6 +230,37 @@ nightly:
   # that pays the gateway's own wake budget, and a panel drawn without the line
   # this model writes.
   researchModel: gemma-4-26b-a4b
+
+# The hourly weather refresh: the CronJob beside the nightly's that re-fetches
+# the forecast and replaces the day's weather card between nights. It is gated
+# on `nightly.drawForecastPlate` — the pipeline refuses a refresh without the
+# plate, and with the plate off the nightly publishes no weather variant for the
+# refresh to replace — so a render with the plate off carries no hourly CronJob.
+# `hourly.timeZone` is deliberately absent from this file, like every other
+# value here that another mechanism reads: nix supplies it from the host's own
+# `time.timeZone`, the same fact `nightly.timeZone` reads, and the template
+# `required`s it.
+hourly:
+  # The base is a shell, the same pin the claimer and the viewer run on: the
+  # refresh command is `render.pipeline` above, a nix store binary reached
+  # through the read-only store volume, and the interpreter it execs is the
+  # store's rather than the image's. The image carries no zone database, which
+  # is what the zoneinfo mount in templates/hourly-cronjob.yaml supplies.
+  image: python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+  # The minute of the hour the refresh runs at; the schedule is
+  # "<minute> * * * *", rendered in templates/hourly-cronjob.yaml. A schedule
+  # choice about this chart's own workload, so it is a value here and not a host
+  # fact for nix to supply.
+  minute: 0
+  # A fetch, a composite, a dither and three renames: no model files are read
+  # and no card is held. The memory is PIL's — the base render, the composite
+  # and the dithered device file are each held while the next is produced.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
 
 viewer:
   # The only thing that reads the published directory in this chart. It answers the

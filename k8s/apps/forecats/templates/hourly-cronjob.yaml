@@ -1,0 +1,183 @@
+{{- /*
+The hourly refresh: the pipeline's --refresh-weather entry on a schedule beside
+the nightly's, so the weather card the wall serves is the forecast as of the
+last hour rather than the sky the nightly saw at 03:00.
+
+What the pod does not carry, each because of software outside this chart:
+
+  - No GPU pin, no card claim, and no `gpu-job` component label: the fleet
+    shim's busy-card scan selects on `app.kubernetes.io/component in
+    (model,gpu-job)` and reads the card back out of the pod's
+    NVIDIA_VISIBLE_DEVICES (src/swapk8s/main.go), so a pod labelled gpu-job
+    that holds no card is a lie the scheduler acts on.
+  - No `envFrom` of the Secret: it also carries the calendar feed URL — a
+    credential, authenticating by possession alone — and the gateway key, and
+    this pod uses neither; the place arrives as three named secretKeyRefs,
+    asserted below against the key list nix generates the Secret from, so a
+    key the Secret does not carry fails the render instead of the pod.
+  - No default zone: a CronJob with no `timeZone` is scheduled in the control
+    plane's own zone, which is a fact about where the server happens to be,
+    not about the household whose wall this draws on — the same reason
+    nightly.timeZone is required.
+
+Gated on `nightly.drawForecastPlate`: the pipeline refuses a refresh without
+the plate (it would replace the weather variant with a copy of the base
+render), and with the plate off the nightly publishes no weather variant for
+the refresh to replace.
+
+`concurrencyPolicy: Forbid`, and nothing else bounds the run: runs are
+sub-second, and a run that outlives its hour is skipped rather than queued,
+costing one hour of staleness the next line redraws — the bound exists for the
+unexpected. The next line is also the retry, so there is no backoff and no
+starting deadline.
+*/ -}}
+{{- if .Values.nightly.drawForecastPlate }}
+{{- $panels := (fromYaml (include "forecats.volumeFor" (dict "ctx" $ "name" "panels"))) -}}
+{{- $pipeline := required "render.pipeline: the store path of packages.forecats-pipeline, supplied by services.k3s.forecats.pipelinePackage" .Values.render.pipeline -}}
+{{- $secretName := required "secret.name: the Secret nix builds from forecatsSecret.keys" .Values.secret.name -}}
+{{- /*
+The minute of the hour, and the schedule it goes into. Not `required`: the
+value may legitimately be 0, which `required` refuses as empty — the guards
+below say what a minute is instead.
+*/ -}}
+{{- $minute := .Values.hourly.minute -}}
+{{- if not (regexMatch "^[0-9]+$" (toString $minute)) -}}
+{{- fail (printf "hourly.minute is %q: the minute of the hour the refresh runs at must be a whole number; the schedule this template builds is '%s * * * *' and the API rejects anything else" $minute $minute) -}}
+{{- end -}}
+{{- if gt (int $minute) 59 -}}
+{{- fail (printf "hourly.minute is %d: a minute outside 0-59 is a CronJob the API rejects, and a CronJob the API rejects is one that never fires" $minute) -}}
+{{- end -}}
+{{- /*
+The three place keys the pod reads by name must be keys of the Secret nix
+builds from forecatsSecret.keys: a secretKeyRef for a key the Secret does not
+carry leaves the pod in CreateContainerConfigError with no event naming the
+file to fix, and the render can see the disagreement.
+*/ -}}
+{{- $secretKeys := required "secret.keys: the key names nix generates the Secret from, in nix/services/k3s.nix" .Values.secret.keys -}}
+{{- range $key := list "FORECATS_PLACE_TIMEZONE" "FORECATS_PLACE_LATITUDE" "FORECATS_PLACE_LONGITUDE" -}}
+{{- if not (has $key $secretKeys) -}}
+{{- fail (printf "hourly-cronjob: the pod reads %s out of %s by name, and secret.keys does not carry it: the Secret nix builds from forecatsSecret.keys would leave this pod in CreateContainerConfigError. Add the key to forecatsSecret.keys in nix/services/k3s.nix, or stop reading it here." $key $secretName) -}}
+{{- end -}}
+{{- end -}}
+{{- /*
+The zone database, mounted where a zone name is looked up — the same store path
+the claimer mounts, through the same store volume, for the same reason in a
+different interpreter: the image carries no zone database, the store
+interpreter carries no tzdata package to fall back on, and the refresh computes
+the day in the place's zone (zoneinfo.ZoneInfo answers an unresolvable name by
+refusing it, before any fetch). The subPath is derived rather than written,
+exactly as templates/nightly-cronjob.yaml derives it.
+*/ -}}
+{{- $nixStore := fromYaml (include "forecats.volumeFor" (dict "ctx" $ "name" "nix-store")) -}}
+{{- $tzdata := required "tools.tzdata: nix supplies pkgs.tzdata; the refresh's image carries no zone database and its day is computed in the place's zone" (.Values.tools).tzdata -}}
+{{- $storeRoot := required "persistence.volumes[].mountPath is the host path forecatsStorage declares, and the mount point of the store volume" $nixStore.mountPath -}}
+{{- $storePrefix := printf "%s/" $storeRoot -}}
+{{- $zoneinfo := printf "%s/share/zoneinfo" $tzdata -}}
+{{- if not (hasPrefix $storePrefix $zoneinfo) -}}
+{{- fail (printf "tools.tzdata (%s) is not under the nix-store volume's mount point (%s), so the refresh cannot reach it through the volume every other store path in this chart reaches." $tzdata $storeRoot) -}}
+{{- end -}}
+{{- $zoneinfoSubPath := trimPrefix $storePrefix $zoneinfo -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forecats-hourly
+  labels:
+    {{- include "forecats.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hourly
+spec:
+  schedule: {{ printf "%d * * * *" (int $minute) | quote }}
+  # The zone the schedule is in, named rather than inherited, with the same
+  # refusal the nightly's gets: nix supplies it from config.time.timeZone in
+  # nix/services/k3s.nix, and a bare `helm template` fails here rather than
+  # rendering a CronJob the control plane would read in its own zone.
+  timeZone: {{ required "hourly.timeZone: the zone the schedule is evaluated in; nix supplies it from config.time.timeZone in nix/services/k3s.nix, because a CronJob with no timeZone is scheduled in the control plane's own zone and that is not the household's" .Values.hourly.timeZone | quote }}
+  # A run that outlives its hour is skipped, not queued: the runs are
+  # sub-second and a skipped hour is one hour of a stale card the next line
+  # redraws. The policy is there for the unexpected, not for the schedule.
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      # One line an hour, and the next line is the retry: a second attempt
+      # inside the same hour would fetch the same sky minutes after the first,
+      # and the card it replaced is the card the next line replaces anyway.
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            {{- include "forecats.labels" . | nindent 12 }}
+            app.kubernetes.io/component: hourly
+        spec:
+          # The refresh opens no connection to the API server: it reads the
+          # mounted volumes, fetches the sky, and replaces three published
+          # files. A token in here would be a credential for a pod whose whole
+          # job is offline.
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 30
+          securityContext:
+            {{- include "forecats.podSecurityContext" . | nindent 12 }}
+          containers:
+            - name: refresh
+              image: {{ required "hourly.image" .Values.hourly.image }}
+              # The command is the store binary the same way the render's is:
+              # the wrapper fixes the interpreter, the source trees, the panel
+              # font and the household file as store paths. The place is read
+              # from the environment (the three secretKeyRefs below) and the
+              # day from the zone clock, so neither appears in this file.
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  exec {{ $pipeline }}/bin/forecats-pipeline \
+                    --refresh-weather \
+                    --draw-forecast-plate \
+                    --output-dir '{{ $panels.mountPath }}'
+              env:
+                # The root filesystem is read-only at PodSecurity `restricted`
+                # and /tmp is the one writable path; HOME pins whatever would
+                # look in the home directory to it.
+                - name: HOME
+                  value: /tmp
+                # The place, one key at a time: the Secret also carries the
+                # calendar feed URL and the gateway key, which this pod must
+                # not hold, so it is not `envFrom` — see the header.
+                - name: FORECATS_PLACE_TIMEZONE
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secretName }}
+                      key: FORECATS_PLACE_TIMEZONE
+                - name: FORECATS_PLACE_LATITUDE
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secretName }}
+                      key: FORECATS_PLACE_LATITUDE
+                - name: FORECATS_PLACE_LONGITUDE
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secretName }}
+                      key: FORECATS_PLACE_LONGITUDE
+              securityContext:
+                {{- include "forecats.containerSecurityContext" . | nindent 16 }}
+              resources:
+                {{- toYaml .Values.hourly.resources | nindent 16 }}
+              volumeMounts:
+                # The pipeline and the zone database through the store volume,
+                # and the published directory the refresh replaces the card in.
+                # The panels volume is mounted as its declaration says it is —
+                # writable, because the refresh writes the weather variant, the
+                # device file and the record — and nothing of the weights, the
+                # photos or the claim's own machinery: this pod draws nothing.
+                {{- include "forecats.volumeMounts" (dict "ctx" $ "names" (list "nix-store" "panels")) | nindent 16 }}
+                - name: zoneinfo
+                  mountPath: {{ include "forecats.zoneinfoDir" . }}
+                  subPath: {{ $zoneinfoSubPath }}
+                  readOnly: true
+          volumes:
+            {{- include "forecats.volumes" . | nindent 12 }}
+            # The same claim the store volume above is, for the one directory of
+            # it this pod has to find by a name the image does not carry.
+            - name: zoneinfo
+              persistentVolumeClaim:
+                claimName: {{ required "persistence.volumes[].claimName is generated from forecatsStorage.volumes in nix/services/k3s.nix" $nixStore.claimName }}
+---
+{{- end }}
