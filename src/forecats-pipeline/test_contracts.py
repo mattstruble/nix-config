@@ -29,6 +29,8 @@ def _weather(**over):
     base = dict(
         summary="overcast",
         condition=WeatherCondition.OVERCAST,
+        current_temperature_c=1.0,
+        current_condition=WeatherCondition.OVERCAST,
         temperature_high_c=4.0,
         temperature_low_c=-2.0,
         precipitation_mm=0.0,
@@ -54,6 +56,8 @@ def test_a_weather_temperature_must_be_a_number(value):
         _weather(temperature_high_c=value)
     with pytest.raises(ValueError, match="finite"):
         _weather(temperature_low_c=value)
+    with pytest.raises(ValueError, match="finite"):
+        _weather(current_temperature_c=value)
 
 
 def test_dry_means_the_source_said_so_not_that_data_is_missing():

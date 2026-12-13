@@ -229,6 +229,13 @@ def _unusable_weather(source_day: WeatherDay) -> str | None:
         return "the source reported no precipitation amount for this day"
     if source_day.precipitation_probability_pct is None:
         return "the source reported no precipitation probability for this day"
+    # An answer without the reading of now is refused rather than drawn with a
+    # substituted number: the card's big number is the live temperature, and a
+    # blank or a daily bound standing in for it is a weather the sky never stated.
+    if source_day.current_temperature_c is None:
+        return "the source reported no current temperature for this sky"
+    if source_day.current_condition is None:
+        return "the source reported no current condition for this sky"
     return None
 
 
@@ -241,6 +248,8 @@ def _weather_today(
     return WeatherToday(
         summary=source_day.condition.value,
         condition=source_day.condition,
+        current_temperature_c=source_day.current_temperature_c,
+        current_condition=source_day.current_condition,
         # Both bounds, not the high alone: the panel's corner box shows a range,
         # and a viewer checks it against the same source the way forecats' does.
         temperature_high_c=source_day.temperature_max_c,

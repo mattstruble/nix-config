@@ -168,6 +168,8 @@ def _rain() -> Fetched[WeatherDay]:
             condition=WeatherCondition.RAIN,
             temperature_min_c=1.0,
             temperature_max_c=7.5,
+            current_temperature_c=5.0,
+            current_condition=WeatherCondition.RAIN,
             precipitation_mm=12.0,
             precipitation_probability_pct=90,
         ),

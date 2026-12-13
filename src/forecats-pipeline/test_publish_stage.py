@@ -102,6 +102,8 @@ def weather() -> WeatherToday:
     return WeatherToday(
         summary="rain",
         condition=WeatherCondition.RAIN,
+        current_temperature_c=5.0,
+        current_condition=WeatherCondition.RAIN,
         temperature_high_c=7.5,
         temperature_low_c=1.5,
         precipitation_mm=12.0,

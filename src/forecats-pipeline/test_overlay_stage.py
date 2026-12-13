@@ -10,6 +10,7 @@ import pytest
 from day_context import WeatherCondition
 from PIL import Image
 
+from forecats_pipeline import overlay_stage
 from forecats_pipeline.contracts import WeatherToday
 from forecats_pipeline.overlay_stage import (
     _text_bounds,
@@ -30,6 +31,8 @@ def weather(**over) -> WeatherToday:
     base = dict(
         summary="rain",
         condition=WeatherCondition.RAIN,
+        current_temperature_c=5.0,
+        current_condition=WeatherCondition.RAIN,
         temperature_high_c=7.5,
         temperature_low_c=1.5,
         precipitation_mm=12.0,
@@ -175,6 +178,41 @@ def test_with_no_font_nothing_is_drawn(tmp_path):
     out = overlay_forecast(source, weather())
 
     assert out == before
+
+
+def test_the_cards_big_number_is_the_current_reading_and_not_the_high(monkeypatch):
+    """The big number is the live temperature; the high survives only as Hi."""
+    subject = weather(current_temperature_c=5.0, temperature_high_c=96.0, temperature_low_c=24.0)
+    drawn: list[tuple[str, int]] = []
+    real_fit = overlay_stage.fit_to_width
+
+    def spy(text, font_path, size, max_width):
+        drawn.append((text, size))
+        return real_fit(text, font_path, size, max_width)
+
+    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
+    overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
+
+    biggest = max(drawn, key=lambda call: call[1])
+    assert biggest[0] == "5°", "the big number is not the current reading"
+
+
+def test_the_glyph_follows_the_current_condition_not_the_days(monkeypatch):
+    """The glyph keys off the reading of now; `condition` is the day's, for the words."""
+    subject = weather(
+        condition=WeatherCondition.SNOW, current_condition=WeatherCondition.THUNDERSTORM
+    )
+    seen: list[tuple[WeatherCondition, bool]] = []
+    real_glyph = overlay_stage.glyph_tile
+
+    def spy(condition, daylight):
+        seen.append((condition, daylight))
+        return real_glyph(condition, daylight)
+
+    monkeypatch.setattr(overlay_stage, "glyph_tile", spy)
+    overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
+
+    assert seen == [(WeatherCondition.THUNDERSTORM, True)]
 
 
 def test_with_a_font_the_overlay_draws_and_keeps_the_panel_size(tmp_path):

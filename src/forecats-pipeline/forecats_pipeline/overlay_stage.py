@@ -3,10 +3,10 @@
 The card is the layout the owner approved, vendored at
 `reference/card_proto_v2.py` and laid out against the sample panel at
 `reference/panel-2026-12-12.png`: a glass panel — the art under the card
-blurred, tinted and rounded — carrying the day's temperature, a Hi/Lo stack
-and the live condition. The prototype's date-and-time stamp is gone: the
-owner removed it after approving the layout (2026-12-12), and the freed
-space went to the temperature.
+blurred, tinted and rounded — carrying the live current temperature, a Hi/Lo
+stack of the day's bounds and the condition. The prototype's date-and-time
+stamp is gone: the owner removed it after approving the layout (2026-12-12),
+and the freed space went to the temperature.
 
 The numbers come from the `DayContext` and never from the model, for one
 reason: a model that can render `16°` can render `86°`, and a wrong temperature
@@ -129,7 +129,7 @@ def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     glass = Image.alpha_composite(glass, Image.new("RGBA", (card_w, card_h), _TINT_COLOUR))
     canvas.paste(glass, (x0, y0), _rounded_mask((card_w, card_h), radius))
 
-    glyph = glyph_tile(weather.condition, weather.is_daylight_at_panel_time)
+    glyph = glyph_tile(weather.current_condition, weather.is_daylight_at_panel_time)
     glyph_h = int(card_h * 0.52)
     glyph = glyph.resize((glyph_h, glyph_h), Image.LANCZOS)
     canvas.paste(glyph, (x0 + int(card_w * 0.045), y0 + (card_h - glyph_h) // 2), glyph)
@@ -141,10 +141,10 @@ def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     text_x = x0 + left
     text_y = y0 + int(card_h * 0.05)
 
-    # The day's high is the card's current temperature: `WeatherToday` carries
-    # no reading of "now", and inventing one here would be a number no source
-    # reported.
-    current = f"{round(weather.temperature_high_c)}°"
+    # The big number is the reading of now and the Hi/Lo lines below are the
+    # day's bounds: the two used to be the same number, which is why the live
+    # reading became a field of `WeatherToday` rather than a guess made here.
+    current = f"{round(weather.current_temperature_c)}°"
     font_current = fit_to_width(current, font_path, int(card_h * 0.44), available)
     draw.text((text_x, text_y), current, font=font_current, fill=white)
 

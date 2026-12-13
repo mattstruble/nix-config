@@ -7,6 +7,7 @@ than whatever integration the host happens to have configured.
 """
 
 from datetime import date, datetime
+from math import isfinite
 from urllib.parse import urlencode
 
 from .contracts import FailureKind, Fetched, Location, ProviderFailure
@@ -55,6 +56,18 @@ class OpenMeteoWeatherProvider:
         daily = payload.get("daily")
         if not isinstance(daily, dict):
             return as_malformed_failure(self.name, "response carries no `daily` block")
+        # Current and daily are asked of in one request, so an answer without
+        # the `current` block is not the answer to this question.
+        current = payload.get("current")
+        if not isinstance(current, dict):
+            return as_malformed_failure(self.name, "response carries no `current` block")
+        current_temperature = current.get("temperature_2m")
+        if not isinstance(current_temperature, (int, float)) or not isfinite(current_temperature):
+            return as_malformed_failure(
+                self.name,
+                f"the `current` block carries no readable temperature, got {current_temperature!r}",
+            )
+
         times = daily.get("time")
         if not isinstance(times, list):
             return as_malformed_failure(self.name, "`daily.time` is not a list")
@@ -86,6 +99,10 @@ class OpenMeteoWeatherProvider:
             value = daily_value(field)
             return int(value) if isinstance(value, (int, float)) else None
 
+        def current_code() -> int | None:
+            value = current.get("weather_code")
+            return int(value) if isinstance(value, (int, float)) else None
+
         def moment(field: str) -> datetime | None:
             value = daily_value(field)
             if not isinstance(value, str):
@@ -113,6 +130,8 @@ class OpenMeteoWeatherProvider:
                 condition=weather_condition_from_wmo(whole("weather_code")),
                 temperature_min_c=minimum,
                 temperature_max_c=maximum,
+                current_temperature_c=float(current_temperature),
+                current_condition=weather_condition_from_wmo(current_code()),
                 precipitation_mm=number("precipitation_sum"),
                 precipitation_probability_pct=whole("precipitation_probability_max"),
                 precipitation_hours=number("precipitation_hours"),
@@ -132,6 +151,7 @@ class OpenMeteoWeatherProvider:
                 "timezone": location.timezone,
                 "start_date": day.isoformat(),
                 "end_date": day.isoformat(),
+                "current": "temperature_2m,weather_code",
                 "daily": ",".join(_FORECAST_VARIABLES),
             }
         )

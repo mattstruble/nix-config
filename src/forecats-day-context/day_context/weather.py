@@ -83,6 +83,11 @@ class WeatherDay:
     condition: WeatherCondition
     temperature_min_c: float
     temperature_max_c: float
+    # The reading of now, which a provider that can answer it carries beside
+    # the day's bounds; None means the source did not answer it, like every
+    # other optional quantity here.
+    current_temperature_c: float | None = None
+    current_condition: WeatherCondition | None = None
     precipitation_mm: float | None = None
     precipitation_probability_pct: int | None = None
     precipitation_hours: float | None = None
@@ -97,7 +102,10 @@ class WeatherDay:
         for name, temperature in (
             ("temperature_min_c", self.temperature_min_c),
             ("temperature_max_c", self.temperature_max_c),
+            ("current_temperature_c", self.current_temperature_c),
         ):
+            if temperature is None:
+                continue
             if not math.isfinite(temperature):
                 raise ValueError(f"{name} must be a finite number, got {temperature}")
         if self.temperature_min_c > self.temperature_max_c:

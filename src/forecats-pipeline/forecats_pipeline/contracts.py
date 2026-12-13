@@ -89,10 +89,15 @@ class WeatherToday:
     """
 
     summary: str
-    # The condition the card's glyph and its weather words branch on, copied
-    # from the provider's answer. Never re-derived from `summary`: a second
+    # The condition the card's weather words branch on, copied from the
+    # provider's answer for the day. Never re-derived from `summary`: a second
     # parse of the same words is a second thing that can be wrong.
     condition: WeatherCondition
+    # The reading of now: the card's big number and glyph, and the day's
+    # high/low beside them. Required, not optional: a day without a current
+    # reading is refused at the stage boundary, never drawn blank or substituted.
+    current_temperature_c: float
+    current_condition: WeatherCondition
     temperature_high_c: float
     temperature_low_c: float
     precipitation_mm: float
@@ -112,10 +117,14 @@ class WeatherToday:
         # NaN fails the low/high comparison below rather than breaking it, and
         # an infinite bound survives it while the overlay's round() refuses to
         # draw it; both are refused here, at the boundary that owns the numbers.
-        if not isfinite(self.temperature_high_c) or not isfinite(self.temperature_low_c):
+        if (
+            not isfinite(self.temperature_high_c)
+            or not isfinite(self.temperature_low_c)
+            or not isfinite(self.current_temperature_c)
+        ):
             raise ValueError(
                 f"the temperatures must be finite numbers, got high {self.temperature_high_c} "
-                f"and low {self.temperature_low_c}"
+                f"and low {self.temperature_low_c} and current {self.current_temperature_c}"
             )
         if self.temperature_low_c > self.temperature_high_c:
             raise ValueError(

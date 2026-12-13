@@ -45,6 +45,50 @@ def test_the_documented_entity_shape_reads_as_one_day(provider, new_york):
     assert day.uv_index_max == 2.1
 
 
+def test_the_entities_own_state_is_the_reading_of_now(provider, new_york):
+    day = report(provider, new_york)
+
+    # The fixture's entity state carries temperature 8.4 and condition "cloudy";
+    # the forecast entry's own condition is the day's, the attributes' is now's.
+    assert day.current_temperature_c == 8.4
+    assert day.current_condition is WeatherCondition.OVERCAST
+
+
+def test_an_entity_without_a_current_temperature_fails_rather_than_answering_half(
+    stub_fetcher, new_york, fixture_json
+):
+    state = fixture_json("home-assistant-weather-state.json")
+    del state["attributes"]["temperature"]
+    provider = HomeAssistantWeatherProvider(
+        stub_fetcher(payload=state),
+        base_url="http://ha.local:8123",
+        token="a-token",
+    )
+
+    outcome = provider.fetch_weather(new_york, DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.NO_DATA
+    assert "current temperature" in outcome.reason
+
+
+def test_a_current_temperature_that_is_not_a_number_is_a_failed_fetch(
+    stub_fetcher, new_york, fixture_json
+):
+    state = fixture_json("home-assistant-weather-state.json")
+    state["attributes"]["temperature"] = float("nan")
+    provider = HomeAssistantWeatherProvider(
+        stub_fetcher(payload=state),
+        base_url="http://ha.local:8123",
+        token="a-token",
+    )
+
+    outcome = provider.fetch_weather(new_york, DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.MALFORMED
+
+
 def test_a_forecast_entry_omitting_precipitation_is_not_read_as_dry(provider, new_york):
     # The 9 March entry in the fixture carries a probability and no amount.
     # Home Assistant distinguishes the two by presence, and so does this.
