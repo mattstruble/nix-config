@@ -155,10 +155,11 @@ published. A value of digits and hyphens can neither widen a pattern nor split i
 words, so what makes the expansion safe is the check and not the quoting.
 
 Suspend the hourly refresh CronJob before touching the volume. Suspend stops new jobs
-from being scheduled; it does not stop one already running — the pod carries a 30-second
-termination grace, so a refresh that started before the suspend can still be completing
-when the `rm` runs, and its renames would land the weather variant, device file and
-record back onto the volume after the erasure, leaving the day's bytes on it.
+from being scheduled; it does not stop one already running or one already created but
+not yet started — a refresh that started or was created before the suspend can still be
+running or pending when the `rm` runs, and its renames would land the weather variant,
+device file and record back onto the volume after the erasure, leaving the day's bytes
+on it.
 
 ```sh
 sudo k3s kubectl -n forecats patch cronjob forecats-hourly -p '{"spec":{"suspend":true}}'
@@ -173,17 +174,27 @@ sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.sus
 answers `true`. Step 3 of the redraw re-enables the CronJob; the takedown at the end
 of this file leaves it suspended.
 
-Then wait out any refresh already in flight. A suspended CronJob names its jobs
-`forecats-hourly-<seconds>` and nothing else in the namespace creates that name, so
-the list of active jobs settles the question:
+Then drain every hourly job the suspend left behind. A suspended CronJob names its
+jobs `forecats-hourly-<seconds>` and nothing else in the namespace creates that name,
+so the delete is scoped by that prefix, and deleting is safe because suspend has
+stopped the CronJob creating new ones. A deleted job's pod is deleted with it and
+takes time to go — a pod still terminating is a refresh that can still rename its
+files — so the check is on the pods, not the jobs:
 
 ```sh
-sudo k3s kubectl -n forecats get jobs -o jsonpath='{range .items[?(@.status.active)]}{.metadata.name}{"\n"}{end}'
+sudo sh -c 'k3s kubectl -n forecats get jobs -o name | grep forecats-hourly- | xargs -r k3s kubectl -n forecats delete'
 ```
 
-Check: no line beginning `forecats-hourly-`. A line that is there is a refresh still
-running — the runs are sub-second, so wait a minute and run the command again; only
-when it names no hourly job may the `rm` follow.
+Check:
+
+```sh
+sudo k3s kubectl -n forecats get pods -l app.kubernetes.io/component=hourly
+```
+
+answers `No resources found in forecats namespace`. Every hourly pod — running,
+pending, or still terminating after the delete — is listed there, so a line means the
+refresh may still be alive; wait a minute and run the check again. Only when it names
+no hourly pod may the `rm` follow.
 
 ```sh
 sudo sh -c 'd=$1; case $d in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) printf "erase: %s is not a YYYY-MM-DD date; refusing to touch the volume\n" "$d" >&2; exit 1 ;; esac; rm -v /var/lib/forecats/panels/panel-$d* /var/lib/forecats/panels/render-$d-*' _ <date>
