@@ -654,7 +654,7 @@ def test_the_weather_card_is_published_beside_the_panel_and_follows_the_drawing(
     asked_for: list[Path] = []
     card_bytes = gradient_png(800, 480)
 
-    def card(panel, weather, *, font_path=None, now=None):
+    def card(panel, weather, *, font_path=None):
         asked_for.append(panel)
         return card_bytes
 

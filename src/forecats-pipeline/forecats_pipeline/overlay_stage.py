@@ -3,8 +3,10 @@
 The card is the layout the owner approved, vendored at
 `reference/card_proto_v2.py` and laid out against the sample panel at
 `reference/panel-2026-12-12.png`: a glass panel — the art under the card
-blurred, tinted and rounded — carrying the day's temperature, a Hi/Lo stack,
-the live condition and a date-and-time stamp.
+blurred, tinted and rounded — carrying the day's temperature, a Hi/Lo stack
+and the live condition. The prototype's date-and-time stamp is gone: the
+owner removed it after approving the layout (2026-12-12), and the freed
+space went to the temperature.
 
 The numbers come from the `DayContext` and never from the model, for one
 reason: a model that can render `16°` can render `86°`, and a wrong temperature
@@ -18,7 +20,6 @@ and dithers the e-ink derivative from that composite. With no font nothing is
 drawn and the base render's own bytes come back unchanged.
 '''
 
-from datetime import datetime
 from io import BytesIO
 from math import cos, pi, sin
 from pathlib import Path
@@ -29,6 +30,17 @@ from day_context import WeatherCondition
 from forecats_pipeline.contracts import Occasion, WeatherToday
 
 __all__ = ["card_rect", "fit_to_width", "glyph_tile", "overlay_forecast", "panel_occasion"]
+
+
+def _text_bounds(card_w: int) -> tuple[int, int]:
+    """The text column's left offset within the card and its usable width.
+
+    One source for the geometry every line is fitted to, so a line's own
+    rendered width can never move the next line off the card's right edge.
+    """
+    left = int(card_w * 0.42)
+    right = card_w - int(card_w * 0.05)
+    return left, right - left
 
 # The card is sized in fractions of the panel, not in points, so it is the same
 # fraction of the picture whatever the render resolution turns out to be.
@@ -89,7 +101,6 @@ def overlay_forecast(
     weather: WeatherToday,
     *,
     font_path: Path | None = None,
-    now: datetime | None = None,
 ) -> bytes:
     """Return the panel with the weather card composited into its lower-left.
 
@@ -97,19 +108,18 @@ def overlay_forecast(
 decides where the composite is published. With no `font_path` nothing is drawn
     and the panel's bytes come back unchanged. `font_path` must be a file in the
     nix store: a font resolved from a system path is a pipeline that works until
-    the host changes. `now` is the moment the card's stamp shows; it defaults to
-    the wall clock.
+    the host changes.
     """
     source = Path(panel).read_bytes()
     if font_path is None:
         return source
     with Image.open(panel) as opened:
         canvas = opened.convert("RGBA")
-    _draw_card(canvas, weather, font_path, now or datetime.now())
+    _draw_card(canvas, weather, font_path)
     return _as_png(canvas)
 
 
-def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path, now: datetime) -> None:
+def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> None:
     width, height = canvas.size
     x0, y0, card_w, card_h, radius = card_rect(width, height)
 
@@ -127,26 +137,24 @@ def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path, now:
     draw = ImageDraw.Draw(canvas)
     white = (252, 250, 245, 255)
     dim = (214, 212, 204, 240)
-    text_x = x0 + int(card_w * 0.42)
-    text_y = y0 + int(card_h * 0.12)
-    text_right = x0 + card_w - int(card_w * 0.05)
-    available = text_right - text_x
+    left, available = _text_bounds(card_w)
+    text_x = x0 + left
+    text_y = y0 + int(card_h * 0.05)
 
     # The day's high is the card's current temperature: `WeatherToday` carries
     # no reading of "now", and inventing one here would be a number no source
     # reported.
     current = f"{round(weather.temperature_high_c)}°"
-    font_current = fit_to_width(current, font_path, int(card_h * 0.30), available)
+    font_current = fit_to_width(current, font_path, int(card_h * 0.44), available)
     draw.text((text_x, text_y), current, font=font_current, fill=white)
 
-    hi_lo_x = text_x + int(font_current.getlength(current)) + int(card_w * 0.05)
     for index, (label, value) in enumerate(
         (("Hi", weather.temperature_high_c), ("Lo", weather.temperature_low_c))
     ):
         line = f"{label} {round(value)}°"
-        font_mid = fit_to_width(line, font_path, int(card_h * 0.125), text_right - hi_lo_x)
+        font_mid = fit_to_width(line, font_path, int(card_h * 0.125), available)
         draw.text(
-            (hi_lo_x, text_y + int(card_h * (0.02 + 0.145 * index))), line, font=font_mid, fill=dim
+            (text_x, text_y + int(card_h * (0.46 + 0.14 * index))), line, font=font_mid, fill=dim
         )
 
     # The page's weather_words: the card draws `WeatherToday.forecast_words`
@@ -154,18 +162,10 @@ def _draw_card(canvas: Image.Image, weather: WeatherToday, font_path: Path, now:
     # phrase one sky two ways.
     words = weather.forecast_words
     draw.text(
-        (text_x, text_y + int(card_h * 0.52)),
+        (text_x, text_y + int(card_h * 0.78)),
         words,
         font=fit_to_width(words, font_path, int(card_h * 0.125), available),
         fill=white,
-    )
-
-    stamp = now.strftime("%a %-d %b  %-I:%M %p")
-    draw.text(
-        (text_x, text_y + int(card_h * 0.76)),
-        stamp,
-        font=fit_to_width(stamp, font_path, int(card_h * 0.10), available),
-        fill=dim,
     )
 
     draw.rounded_rectangle(

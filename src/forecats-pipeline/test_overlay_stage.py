@@ -11,7 +11,13 @@ from day_context import WeatherCondition
 from PIL import Image
 
 from forecats_pipeline.contracts import WeatherToday
-from forecats_pipeline.overlay_stage import card_rect, fit_to_width, glyph_tile, overlay_forecast
+from forecats_pipeline.overlay_stage import (
+    _text_bounds,
+    card_rect,
+    fit_to_width,
+    glyph_tile,
+    overlay_forecast,
+)
 
 MORNING = datetime(2026, 11, 18, 7, 30, tzinfo=UTC)
 HERE = Path(__file__).parent
@@ -110,6 +116,23 @@ def test_a_line_that_already_fits_keeps_its_size():
     assert fit_to_width("Hi 9°", FONT, 40, 400).size == 40
 
 
+def test_the_longest_page_wording_fits_the_smallest_card_at_the_shrink_floor():
+    """No-overflow holds by construction, not at sampled points.
+
+    Every card line is fitted to the one `available` width the layout derives,
+    so the guarantee is that the worst content fits even at the 8-point floor:
+    the longest condition wording the page's own mapping carries.
+    """
+    _, _, card_w, card_h, _ = card_rect(640, 480)
+    _, available = _text_bounds(card_w)
+
+    longest = max((weather(condition=c).forecast_words for c in WeatherCondition), key=len)
+    fitted = fit_to_width(longest, FONT, int(card_h * 0.125), available)
+
+    assert fitted.size >= 8
+    assert fitted.getlength(longest) <= available
+
+
 # ---------------------------------------------------------------- the card
 
 
@@ -133,7 +156,6 @@ def test_nothing_is_drawn_outside_the_card_even_for_a_two_digit_temperature_and_
             temperature_low_c=24.0,
         ),
         font_path=FONT,
-        now=MORNING,
     )
 
     with Image.open(BytesIO(out)) as rendered:
@@ -159,7 +181,7 @@ def test_with_a_font_the_overlay_draws_and_keeps_the_panel_size(tmp_path):
     source = flat_panel(tmp_path)
     before = source.read_bytes()
 
-    out = overlay_forecast(source, weather(), font_path=FONT, now=MORNING)
+    out = overlay_forecast(source, weather(), font_path=FONT)
 
     assert out[:8] == b"\x89PNG\r\n\x1a\n"
     assert out != before, "a card over a flat field still changes pixels"
@@ -179,14 +201,14 @@ def test_the_cards_words_line_is_the_pages_weather_words(monkeypatch, condition)
     render would come back unchanged and this would fail.
     """
     subject = weather(condition=condition)
-    drawn = overlay_forecast(VENDORED_PANEL, subject, font_path=FONT, now=MORNING)
+    drawn = overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
 
     monkeypatch.setattr(
         WeatherToday,
         "forecast_words",
         property(lambda self: f"{self.condition.value} words no sky ever carried"),
     )
-    pinned = overlay_forecast(VENDORED_PANEL, subject, font_path=FONT, now=MORNING)
+    pinned = overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
 
     assert pinned != drawn, "the card did not draw `forecast_words`"
 
@@ -197,13 +219,11 @@ def test_the_cards_words_do_not_reread_the_summary():
         VENDORED_PANEL,
         weather(condition=WeatherCondition.SNOW, summary="snow"),
         font_path=FONT,
-        now=MORNING,
     )
     mislabelled = overlay_forecast(
         VENDORED_PANEL,
         weather(condition=WeatherCondition.SNOW, summary="thunderstorm"),
         font_path=FONT,
-        now=MORNING,
     )
 
     assert faithful == mislabelled
