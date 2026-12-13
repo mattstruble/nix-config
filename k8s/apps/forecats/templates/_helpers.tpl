@@ -406,7 +406,7 @@ the bigger to the smaller, which no manifest can measure.
 {{- fail (printf "viewer.published.private names %q and the same name is in the served list; the private artefacts are the ones the panel's privacy argument says are not published, and a whitelist that answers one is not a boundary" $name) -}}
 {{- end -}}
 {{- if hasKey $privateSeen $name -}}
-{{- fail (printf "viewer.published.private names %q twice: a private name listed twice is one the publish step writes under two keys onto one path, where the later write replaces the earlier and nothing fails" $name) -}}
+{{- fail (printf "viewer.published.private names %q twice: the private list is read as a set of distinct names, and an entry entered twice is a malformed list, refused here rather than read through. What a duplicate proves is the malformed list and nothing more — two private writers staging onto one path is provenance against weather_record, the collision the check above refuses — so the fix is to remove the duplicate entry" $name) -}}
 {{- end -}}
 {{- $_ := set $privateSeen $name true -}}
 {{- $privateNames = append $privateNames $name -}}
