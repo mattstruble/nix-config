@@ -62,11 +62,6 @@ class OpenMeteoWeatherProvider:
         if not isinstance(current, dict):
             return as_malformed_failure(self.name, "response carries no `current` block")
         current_temperature = current.get("temperature_2m")
-        if not isinstance(current_temperature, (int, float)) or not isfinite(current_temperature):
-            return as_malformed_failure(
-                self.name,
-                f"the `current` block carries no readable temperature, got {current_temperature!r}",
-            )
 
         times = daily.get("time")
         if not isinstance(times, list):
@@ -110,12 +105,15 @@ class OpenMeteoWeatherProvider:
             local = datetime.fromisoformat(value)
             return local.replace(tzinfo=location.zone) if local.tzinfo is None else local
 
-        # A row that answers but cannot be read — an invalid sun time, a
-        # reversed temperature range, a temperature that is not a number — is
-        # a failed fetch, not an exception: every failure below becomes a
-        # `ProviderFailure`, and one that raised instead would abort the hourly
-        # refresh and the nightly rather than skip the sky.
+        # The conversions live inside the guard because a numeric literal beyond
+        # float's range raises OverflowError, not ValueError — JSON integers have
+        # arbitrary precision, so 10**400 passes isinstance but overflows float().
         try:
+            if not isinstance(current_temperature, (int, float)) or not isfinite(current_temperature):
+                return as_malformed_failure(
+                    self.name,
+                    f"the `current` block carries no readable temperature, got {current_temperature!r}",
+                )
             minimum = number("temperature_2m_min")
             maximum = number("temperature_2m_max")
             if minimum is None or maximum is None:

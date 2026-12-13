@@ -228,8 +228,8 @@ def test_a_response_with_no_current_block_fails_rather_than_answering_half_the_q
 
 @pytest.mark.parametrize(
     "temperature",
-    [float("nan"), float("inf"), "cold", None],
-    ids=["nan", "infinite", "not-a-number", "absent"],
+    [float("nan"), float("inf"), "cold", None, 10**400],
+    ids=["nan", "infinite", "not-a-number", "absent", "beyond-float-range"],
 )
 def test_a_current_temperature_that_is_not_a_number_is_a_failed_fetch(
     stub_fetcher, new_york, temperature
