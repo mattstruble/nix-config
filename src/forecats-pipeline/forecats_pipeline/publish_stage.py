@@ -640,31 +640,26 @@ def write_weather_renditions(
     composite: bytes,
     record: dict[str, object],
 ) -> tuple[Path, Path, Path]:
-    """Replace one day's weather renditions and rebuild the gallery: the hourly refresh's three renames.
+    """Replace one day's weather renditions and rebuild the gallery.
 
-    The weather variant takes `composite` as drawn and the device file is one
-    `_dither_to` pass away from it — the same recipe the nightly's device file
-    is dithered with, so the two surfaces cannot drift into two answers to what the
-    hardware is fed.
+    The four destinations are replaced by four independent renames and the sequence
+    is not a transaction: a filesystem error or the CronJob's deadline after any one
+    of them leaves mixed generations on disk — a new browser card beside a device
+    file one fetch behind, or new images whose record describes the previous fetch.
+    That window is a consciously accepted residual risk for a wall-display artefact:
+    the safe commit (versioned generations behind one atomically replaced pointer)
+    would need the serving model to stop naming files fixedly out of `gallery.json`,
+    which is a separate project. The repair path is the next successful refresh,
+    which recomposites and rewrites all four; a refresh whose fetch fails returns
+    before any of this runs and leaves the wall as it stood, and a filesystem that
+    keeps failing here fails the hourly job where its alerting surface sees it.
 
-    Every destination is read out before the first write, as `publish_panel` reads
-    its rendition files out: `device_file_name` refuses a manifest classifying a
-    second device variant, and a refusal raised after the card landed would leave
-    the wall split and nothing naming the split. The dither runs before the first
-    write too, so a composite that cannot be dithered leaves the wall exactly as
-    the last good fetch composed it.
-
-    The record is written last: it is the after-the-fact account of which fetch
-    produced the served card, and a record that landed before the files it names
-    would be a claim about a replacement that may not have happened. The gallery
-    is rebuilt after the renames, not before: it lists a variant only when its
-    file is on the volume, so the rebuild is what makes a weather variant the
-    nightly could not publish visible without waiting for the next one.
-
-    The renames are each whole on their own and the pair is not a transaction: a
-    write failing between them leaves the new card beside a device file one fetch
-    behind, and no rollback reaches back over a rename that already succeeded. Only
-    a later refresh of the same day recomposites both.
+    Every destination is read out before the first write, so a manifest refusal
+    lands before the wall is split, and the dither runs before the first write too,
+    so a composite that cannot be dithered leaves the wall exactly as the last good
+    fetch composed it. The record is written last — it is the after-the-fact account
+    of which fetch produced the served card — and the gallery is rebuilt after the
+    renames, because it lists a variant only when its file is on the volume.
     """
     weather_path = output_dir / weather_name(day)
     device_path = output_dir / device_file_name(day)

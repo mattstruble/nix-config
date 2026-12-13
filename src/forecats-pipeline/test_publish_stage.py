@@ -1168,6 +1168,97 @@ def test_a_weather_card_publishes_beside_the_panel_and_becomes_what_is_dithered(
     assert read_gallery(tmp_path)["days"][0]["variants"]["weather"] == weather_name(DAY)
 
 
+@pytest.mark.parametrize(
+    "failing_rename", ["weather card", "device file", "weather record", "gallery"]
+)
+def test_a_refresh_that_dies_between_the_renames_leaves_the_documented_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_rename: str
+):
+    """A killed refresh leaves the mixed generation its docstring names, and the next successful one rewrites all four.
+
+    The four replacements are not a transaction, so this test pins each documented
+    window as an on-disk assertion — every rename that already ran holds the second
+    generation, every one still to come holds the first — and proves the repair path
+    is real: a successful refresh after the failure recomposites the card, the
+    device file, the record and the gallery together again.
+    """
+    day = date(2026, 3, 7)
+    # The gallery lists only days whose panel is on the volume, so the day needs a
+    # base for the rebuilds to have something to enumerate.
+    (tmp_path / panel_name(day)).write_bytes(gradient_png(*PANEL_PX))
+
+    def card(fill: int) -> bytes:
+        buffer = BytesIO()
+        Image.new("RGB", PANEL_PX, (fill, 96, 160)).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def dither(composite: bytes) -> bytes:
+        with Image.open(BytesIO(composite)) as picture:
+            return recolor_image(picture, SPECTRA6).tobytes()
+
+    first_card, second_card = card(40), card(210)
+    first_record = {"for_day": day.isoformat(), "fetch": "first"}
+    second_record = {"for_day": day.isoformat(), "fetch": "second"}
+    # The two generations must be tellable apart in every artefact, or a window
+    # assertion would pass on a refresh that wrote nothing.
+    assert dither(first_card) != dither(second_card)
+
+    write_weather_renditions(day, tmp_path, composite=first_card, record=first_record)
+    gallery_before = read_gallery(tmp_path)
+
+    failing_target = {
+        "weather card": weather_name(day),
+        "device file": device_file_name(day),
+        "weather record": weather_record_name(day),
+        "gallery": GALLERY_NAME,
+    }[failing_rename]
+    real_replace = publish_stage.replace
+
+    def replace_that_dies(source: Path, target: Path) -> None:
+        if target.name == failing_target:
+            raise OSError(28, "No space left on device")
+        real_replace(source, target)
+
+    # What the window holds: each rename that already ran is on the second
+    # generation, each still to come on the first. The gallery's rename is the
+    # last replacement, so its window is the complete state and no artefact is
+    # listed in the expectation below.
+    card_new, device_new, record_new = {
+        "weather card": (False, False, False),
+        "device file": (True, False, False),
+        "weather record": (True, True, False),
+        "gallery": (True, True, True),
+    }[failing_rename]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish_stage, "replace", replace_that_dies)
+        with pytest.raises(OSError, match="No space left"):
+            write_weather_renditions(
+                day, tmp_path, composite=second_card, record=second_record
+            )
+
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert (tmp_path / weather_name(day)).read_bytes() == (
+        second_card if card_new else first_card
+    )
+    assert raw_rgb(tmp_path / device_file_name(day)) == (
+        dither(second_card) if device_new else dither(first_card)
+    )
+    assert json.loads((tmp_path / weather_record_name(day)).read_text()) == (
+        second_record if record_new else first_record
+    )
+    assert read_gallery(tmp_path) == gallery_before
+
+    write_weather_renditions(day, tmp_path, composite=second_card, record=second_record)
+
+    assert (tmp_path / weather_name(day)).read_bytes() == second_card
+    assert raw_rgb(tmp_path / device_file_name(day)) == dither(second_card)
+    assert json.loads((tmp_path / weather_record_name(day)).read_text()) == second_record
+    gallery_after = read_gallery(tmp_path)
+    assert gallery_after != gallery_before
+    assert gallery_after["days"][0]["variants"]["weather"] == weather_name(day)
+
+
 def test_a_second_device_variant_is_refused_rather_than_dithered_twice(
     monkeypatch: pytest.MonkeyPatch,
 ):
