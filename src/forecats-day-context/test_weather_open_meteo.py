@@ -2,7 +2,9 @@
 
 `fixtures/open-meteo-new-york.json` is a response captured from the live API
 on 2026-11-16 for the coordinates this suite calls New York. It is used as
-returned, so the shape under test is the shape that arrives.
+returned, so the shape under test is the shape that arrives; the `current`
+block in it was appended when the request began asking for the reading of now,
+the one parameter the capture predates.
 """
 
 from datetime import date
@@ -39,6 +41,8 @@ def test_the_captured_response_reads_as_one_day(provider, new_york):
     assert day.day == CAPTURED_FIRST_DAY
     assert (day.temperature_min_c, day.temperature_max_c) == (2.1, 14.0)
     assert day.condition is WeatherCondition.OVERCAST
+    assert day.current_temperature_c == 8.7
+    assert day.current_condition is WeatherCondition.OVERCAST
     assert (day.sunrise.hour, day.sunrise.minute) == (6, 44)
     assert day.sunrise.tzinfo is not None
 
@@ -144,24 +148,116 @@ def test_the_request_asks_for_the_day_and_the_clock_it_is_in(stub_fetcher, new_y
     assert query["timezone"] == ["America/New_York"]
     assert query["start_date"] == ["2026-11-16"]
     assert query["end_date"] == ["2026-11-16"]
+    assert query["current"] == ["temperature_2m,weather_code"]
 
 
 def test_a_day_that_arrives_without_a_temperature_is_not_a_day_of_unknown_warmth(
     stub_fetcher, new_york
 ):
     temperatureless = {
+        "current": {"temperature_2m": 8.7, "weather_code": 3},
         "daily": {
             "time": ["2026-11-16"],
             "temperature_2m_max": [None],
             "temperature_2m_min": [None],
             "precipitation_sum": [0.0],
-        }
+        },
     }
     provider = OpenMeteoWeatherProvider(stub_fetcher(payload=temperatureless))
 
     outcome = provider.fetch_weather(new_york, CAPTURED_FIRST_DAY)
 
     assert outcome.kind is FailureKind.NO_DATA
+
+
+def _payload(**daily: object) -> dict:
+    """A readable answer with one row of the day, overridable field by field."""
+    block = {
+        "time": [CAPTURED_FIRST_DAY.isoformat()],
+        "temperature_2m_min": [2.1],
+        "temperature_2m_max": [14.0],
+        "precipitation_sum": [0.0],
+        "sunrise": ["2026-11-16T06:44"],
+        "sunset": ["2026-11-16T16:44"],
+    }
+    block.update(daily)
+    return {"current": {"temperature_2m": 8.7, "weather_code": 3}, "daily": block}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"sunrise": ["not-a-time"]}, id="invalid-sunrise"),
+        pytest.param({"temperature_2m_min": [float("nan")]}, id="nan-minimum"),
+        pytest.param({"temperature_2m_max": [float("inf")]}, id="infinite-maximum"),
+        pytest.param(
+            {"temperature_2m_min": [14.0], "temperature_2m_max": [2.1]}, id="reversed-bounds"
+        ),
+        pytest.param({"precipitation_sum": [-1.0]}, id="negative-precipitation"),
+        pytest.param(
+            {"sunrise": ["2026-11-16T16:44"], "sunset": ["2026-11-16T06:44"]},
+            id="sunrise-after-sunset",
+        ),
+    ],
+)
+def test_an_answer_that_cannot_be_read_is_a_failed_fetch(stub_fetcher, new_york, overrides):
+    """A malformed row must not raise: the refresh treats every failed fetch
+    the same way and keeps the card it has, and an exception would abort the run."""
+    provider = OpenMeteoWeatherProvider(stub_fetcher(payload=_payload(**overrides)))
+
+    outcome = provider.fetch_weather(new_york, CAPTURED_FIRST_DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.MALFORMED
+    assert CAPTURED_FIRST_DAY.isoformat() in outcome.reason
+
+
+def test_a_response_with_no_current_block_fails_rather_than_answering_half_the_question(
+    stub_fetcher, new_york
+):
+    provider = OpenMeteoWeatherProvider(
+        stub_fetcher(payload={"daily": _payload()["daily"]})
+    )
+
+    outcome = provider.fetch_weather(new_york, CAPTURED_FIRST_DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.MALFORMED
+    assert "current" in outcome.reason
+
+
+@pytest.mark.parametrize(
+    "temperature",
+    [float("nan"), float("inf"), "cold", None, 10**400],
+    ids=["nan", "infinite", "not-a-number", "absent", "beyond-float-range"],
+)
+def test_a_current_temperature_that_is_not_a_number_is_a_failed_fetch(
+    stub_fetcher, new_york, temperature
+):
+    """The card's big number is this reading, so a non-finite one fails the
+    fetch instead of reaching the overlay to be drawn."""
+    payload = _payload()
+    payload["current"] = {"temperature_2m": temperature, "weather_code": 3}
+    provider = OpenMeteoWeatherProvider(stub_fetcher(payload=payload))
+
+    outcome = provider.fetch_weather(new_york, CAPTURED_FIRST_DAY)
+
+    assert not isinstance(outcome, Fetched)
+    assert outcome.kind is FailureKind.MALFORMED
+
+
+def test_a_current_block_without_a_weather_code_is_an_unnamed_sky_not_an_assumed_one(
+    stub_fetcher, new_york
+):
+    payload = _payload()
+    payload["current"] = {"temperature_2m": 8.7}
+
+    day = OpenMeteoWeatherProvider(stub_fetcher(payload=payload)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    ).value
+
+    assert day.current_condition is WeatherCondition.UNKNOWN
+    assert day.current_temperature_c == 8.7
 
 
 def test_the_coordinates_asked_for_are_the_ones_the_place_carries(stub_fetcher, fixture_json):

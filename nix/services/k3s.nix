@@ -869,6 +869,15 @@ in
           # against the ai chart's on-demand set at evaluation: a name the set
           # does not carry fails the deploy, not the wake at 03:00.
           researchModel: ${forecatsResearchModel}
+        # The zone the hourly refresh's schedule is evaluated in — the same host
+        # fact `nightly.timeZone` reads, from the same `time.timeZone`, so the two
+        # schedules cannot disagree about the household's clock. The chart
+        # `required`s it: a CronJob with no timeZone is scheduled in the control
+        # plane's own zone. The minute the refresh runs at is not here: it is a
+        # schedule choice about the chart's own workload and lives in the chart's
+        # values file.
+        hourly:
+          timeZone: "${forecatsScheduleTimeZone}"
         render:
           # The nightly's own command, as a store path the store volume mounts
           # read-only. The font the overlay stage opens is fixed inside this

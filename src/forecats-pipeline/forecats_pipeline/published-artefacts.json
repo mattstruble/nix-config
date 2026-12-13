@@ -4,6 +4,7 @@
   "variants": {
     "full": "panel-{date}.png",
     "banner": "panel-{date}-banner.png",
+    "weather": "panel-{date}-weather.png",
     "thumb": "panel-{date}-thumb.png",
     "eink": "panel-{date}-eink.png"
   },
@@ -13,7 +14,10 @@
     "eink"
   ],
   "prompt": "panel-{date}.prompt.json",
+  "weather_record": "panel-{date}-weather.json",
+  "provenance": "panel-{date}.provenance.json",
   "private": [
-    "panel-{date}.provenance.json"
+    "panel-{date}.provenance.json",
+    "panel-{date}-weather.json"
   ]
 }

@@ -14,11 +14,13 @@ and every record names both.
 import json
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
+from fcntl import LOCK_EX, LOCK_NB, flock
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from conftest import DAY, MORNING, REPORT_INBOX, gradient_png
+from day_context import WeatherCondition
 from forecats_pipeline import publish_stage
 from forecats_pipeline.contracts import (
     BANNER,
@@ -49,6 +51,9 @@ from forecats_pipeline.publish_stage import (
     read_gallery,
     rendition_file,
     thumb_name,
+    weather_name,
+    weather_record_name,
+    write_weather_renditions,
 )
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, draw_placeholder
 from image_processing import SPECTRA6, recolor_image
@@ -95,7 +100,9 @@ BANNER_PROMPT = "a rainy street, composed 3:1"
 
 def weather() -> WeatherToday:
     return WeatherToday(
-        summary="rain",
+        condition=WeatherCondition.RAIN,
+        current_temperature_c=5.0,
+        current_condition=WeatherCondition.RAIN,
         temperature_high_c=7.5,
         temperature_low_c=1.5,
         precipitation_mm=12.0,
@@ -334,6 +341,20 @@ def test_the_sidecar_holds_the_payloads_the_sources_actually_sent(tmp_path: Path
     assert record["weather"]["source"] == "open-meteo"
     assert record["weather"]["fetched_at"] == MORNING.isoformat()
     assert record["occasions"] == [{"title": "Birthday dinner", "all_day": False, "described_as": None}]
+
+
+def test_the_sidecar_writes_the_condition_as_its_value_not_its_member_name(tmp_path: Path):
+    """The condition in the provenance record is the provider's word, "rain".
+
+    WeatherCondition is a StrEnum today, so json serialises it directly. Were it a
+    plain Enum, the write path's fallback would record "WeatherCondition.RAIN"
+    instead, and the record's provenance would silently change shape.
+    """
+    publish(tmp_path)
+
+    condition = provenance(tmp_path)["weather"]["condition"]
+    assert condition == "rain"
+    assert condition != "WeatherCondition.RAIN"
 
 
 def test_a_payload_filed_under_its_address_is_not_published(tmp_path: Path):
@@ -970,9 +991,9 @@ def test_a_dropped_artefacts_key_names_the_key_and_the_file(tmp_path: Path, key:
 
 
 def test_the_prompt_and_sidecar_names_are_literals_of_their_own_keys():
-    """The two dated names the panel's name does not decide, pinned to the file.
+    """The three dated names the panel's name does not decide, pinned to the file.
 
-    Both were once `.png` cut off the panel's name with a suffix glued on, which is a
+    They were once `.png` cut off the panel's name with a suffix glued on, which is a
     second answer that survives an edit of `prompt` or `private`: the whitelist nix
     renders from that file moves, the file the publish writes does not, and the page
     fetches the artefact into a 404 while the nightly exits 0.
@@ -980,7 +1001,8 @@ def test_the_prompt_and_sidecar_names_are_literals_of_their_own_keys():
     spec = json.loads(ARTEFACTS.read_text(encoding="utf-8"))
 
     assert prompt_name(DAY) == spec["prompt"].replace("{date}", DAY.isoformat())
-    assert provenance_name(DAY) == spec["private"][0].replace("{date}", DAY.isoformat())
+    assert provenance_name(DAY) == spec["provenance"].replace("{date}", DAY.isoformat())
+    assert weather_record_name(DAY) == spec["weather_record"].replace("{date}", DAY.isoformat())
 
 
 def test_a_renamed_prompt_or_private_key_moves_the_name_the_publish_writes(
@@ -996,31 +1018,113 @@ def test_a_renamed_prompt_or_private_key_moves_the_name_the_publish_writes(
     monkeypatch.setattr(
         publish_stage,
         "_PUBLISHED",
-        artefacts(tmp_path, prompt="words-{date}.json", private=("how-{date}.json",)),
+        artefacts(
+            tmp_path,
+            prompt="words-{date}.json",
+            provenance="how-{date}.json",
+            private=("how-{date}.json",),
+        ),
     )
 
     assert prompt_name(DAY) == "words-2026-03-08.json"
     assert provenance_name(DAY) == "how-2026-03-08.json"
 
 
-def test_a_second_private_artefact_is_refused_until_it_has_its_own_writer(
+def test_a_private_name_is_selected_by_its_key_however_long_the_list_grows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """One private file is written per day, however long the private list grows.
+    """The private list holds every private name, and each writer resolves its own key.
 
-    A second name there is a second artefact, and writing it under the sidecar's name
-    — or the sidecar under its — is a record that explains nothing about the picture
-    beside it; the refusal sends whoever adds one to the record it carries and the
-    step that writes it.
+    Selection by place in the list — or a refusal when the list grew past one —
+    made a second classified private artefact impossible to name; the weather
+    record was written under a name nothing classified because of it.
     """
     monkeypatch.setattr(
         publish_stage,
         "_PUBLISHED",
-        artefacts(tmp_path, private=("how-{date}.json", "where-{date}.json")),
+        artefacts(
+            tmp_path,
+            provenance="where-{date}.json",
+            weather_record="sky-{date}.json",
+            private=("where-{date}.json", "sky-{date}.json", "how-{date}.json"),
+        ),
     )
 
-    with pytest.raises(ValueError, match="lists 2 private artefacts"):
-        provenance_name(DAY)
+    assert provenance_name(DAY) == "where-2026-03-08.json"
+    assert weather_record_name(DAY) == "sky-2026-03-08.json"
+
+
+@pytest.mark.parametrize("key", ["provenance", "weather_record"])
+def test_a_private_writer_refuses_a_name_the_private_list_does_not_classify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+):
+    """A private artefact the file leaves out of `private` is refused at the name.
+
+    The list is what the chart renders the viewer's unserved names from, so a
+    private name absent from it is a file the whitelist serves — the omission that
+    let the weather record reach the published directory unclassified.
+    """
+    monkeypatch.setattr(
+        publish_stage, "_PUBLISHED", artefacts(tmp_path, private=())
+    )
+
+    with pytest.raises(ValueError, match=f"names {key!r}"):
+        if key == "provenance":
+            provenance_name(DAY)
+        else:
+            weather_record_name(DAY)
+
+
+@pytest.mark.parametrize("caller", [provenance_name, weather_record_name])
+def test_two_private_keys_naming_one_template_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller
+):
+    """A manifest that points both private keys at one name is refused at the write.
+
+    The two private writers stage onto their published names and rename over them,
+    so when `provenance` and `weather_record` name the same template both name
+    functions return the same path: an hourly refresh atomically replaces the
+    nightly provenance sidecar with its weather record, destroying the provenance
+    document with nothing failing anywhere. Either name is refused, so the writer
+    that runs first meets the collision before the first byte lands.
+    """
+    monkeypatch.setattr(
+        publish_stage,
+        "_PUBLISHED",
+        artefacts(
+            tmp_path,
+            provenance="sidecar-{date}.json",
+            weather_record="sidecar-{date}.json",
+            private=("sidecar-{date}.json",),
+        ),
+    )
+
+    with pytest.raises(
+        ValueError, match="names 'provenance' and 'weather_record' both as"
+    ):
+        caller(DAY)
+
+
+def test_a_duplicate_entry_in_the_private_list_is_refused(tmp_path: Path):
+    """A `private` list that names the same template twice is refused at the parse.
+
+    The chart blocks the deploy render with its own duplicate check, but the write
+    path is the first line and must reject the malformed manifest itself rather
+    than lean on a later gate. The check sits at the parse boundary, so it fires
+    when the artefacts file is read — before any name is resolved or a byte lands.
+    """
+    with pytest.raises(ValueError, match="names .* twice in its `private` list") as excinfo:
+        artefacts(
+            tmp_path,
+            private=(
+                "panel-{date}.provenance.json",
+                "panel-{date}-weather.json",
+                "panel-{date}.provenance.json",
+            ),
+        )
+    message = str(excinfo.value)
+    assert "malformed list" in message
+    assert "replaces the earlier" not in message
 
 
 def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
@@ -1040,6 +1144,122 @@ def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
     # A copy of the panel would satisfy the line above only if the pass were a
     # no-op, and a six-colour dither of a gradient is not one.
     assert raw_rgb(device) != raw_rgb(tmp_path / panel_name(DAY))
+
+
+def test_a_weather_card_publishes_beside_the_panel_and_becomes_what_is_dithered(
+    tmp_path: Path,
+):
+    """The card is the day's weather variant, and the device file is its dither.
+
+    The base render keeps the render's own bytes: the composite is published under
+    the weather variant's name, the device file is one pass over those bytes and
+    never over the panel's, and the gallery lists the variant because the file is
+    on the volume.
+    """
+    card = gradient_png(PANEL_PX[0], PANEL_PX[1])
+
+    publish(tmp_path, weather_card=card)
+
+    assert (tmp_path / weather_name(DAY)).read_bytes() == card
+    with Image.open(BytesIO(card)) as composite:
+        assert raw_rgb(tmp_path / device_file_name(DAY)) == recolor_image(
+            composite, SPECTRA6
+        ).tobytes()
+    # A copy of the panel would satisfy the line above only if the pass were a
+    # no-op, and a six-colour dither of a gradient is not one.
+    assert raw_rgb(tmp_path / device_file_name(DAY)) != raw_rgb(tmp_path / panel_name(DAY))
+    assert read_gallery(tmp_path)["days"][0]["variants"]["weather"] == weather_name(DAY)
+
+
+@pytest.mark.parametrize(
+    "failing_rename", ["weather card", "device file", "weather record", "gallery"]
+)
+def test_a_refresh_that_dies_between_the_renames_leaves_the_documented_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_rename: str
+):
+    """A killed refresh leaves the mixed generation its docstring names, and the next successful one rewrites all four.
+
+    The four replacements are not a transaction, so this test pins each documented
+    window as an on-disk assertion — every rename that already ran holds the second
+    generation, every one still to come holds the first — and proves the repair path
+    is real: a successful refresh after the failure recomposites the card, the
+    device file, the record and the gallery together again.
+    """
+    day = date(2026, 3, 7)
+    # The gallery lists only days whose panel is on the volume, so the day needs a
+    # base for the rebuilds to have something to enumerate.
+    (tmp_path / panel_name(day)).write_bytes(gradient_png(*PANEL_PX))
+
+    def card(fill: int) -> bytes:
+        buffer = BytesIO()
+        Image.new("RGB", PANEL_PX, (fill, 96, 160)).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def dither(composite: bytes) -> bytes:
+        with Image.open(BytesIO(composite)) as picture:
+            return recolor_image(picture, SPECTRA6).tobytes()
+
+    first_card, second_card = card(40), card(210)
+    first_record = {"for_day": day.isoformat(), "fetch": "first"}
+    second_record = {"for_day": day.isoformat(), "fetch": "second"}
+    # The two generations must be tellable apart in every artefact, or a window
+    # assertion would pass on a refresh that wrote nothing.
+    assert dither(first_card) != dither(second_card)
+
+    write_weather_renditions(day, tmp_path, composite=first_card, record=first_record)
+    gallery_before = read_gallery(tmp_path)
+
+    failing_target = {
+        "weather card": weather_name(day),
+        "device file": device_file_name(day),
+        "weather record": weather_record_name(day),
+        "gallery": GALLERY_NAME,
+    }[failing_rename]
+    real_replace = publish_stage.replace
+
+    def replace_that_dies(source: Path, target: Path) -> None:
+        if target.name == failing_target:
+            raise OSError(28, "No space left on device")
+        real_replace(source, target)
+
+    # What the window holds: each rename that already ran is on the second
+    # generation, each still to come on the first. The gallery's rename is the
+    # last replacement, so its window is the complete state and no artefact is
+    # listed in the expectation below.
+    card_new, device_new, record_new = {
+        "weather card": (False, False, False),
+        "device file": (True, False, False),
+        "weather record": (True, True, False),
+        "gallery": (True, True, True),
+    }[failing_rename]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish_stage, "replace", replace_that_dies)
+        with pytest.raises(OSError, match="No space left"):
+            write_weather_renditions(
+                day, tmp_path, composite=second_card, record=second_record
+            )
+
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert (tmp_path / weather_name(day)).read_bytes() == (
+        second_card if card_new else first_card
+    )
+    assert raw_rgb(tmp_path / device_file_name(day)) == (
+        dither(second_card) if device_new else dither(first_card)
+    )
+    assert json.loads((tmp_path / weather_record_name(day)).read_text()) == (
+        second_record if record_new else first_record
+    )
+    assert read_gallery(tmp_path) == gallery_before
+
+    write_weather_renditions(day, tmp_path, composite=second_card, record=second_record)
+
+    assert (tmp_path / weather_name(day)).read_bytes() == second_card
+    assert raw_rgb(tmp_path / device_file_name(day)) == dither(second_card)
+    assert json.loads((tmp_path / weather_record_name(day)).read_text()) == second_record
+    gallery_after = read_gallery(tmp_path)
+    assert gallery_after != gallery_before
+    assert gallery_after["days"][0]["variants"]["weather"] == weather_name(day)
 
 
 def test_a_second_device_variant_is_refused_rather_than_dithered_twice(
@@ -1278,6 +1498,69 @@ def test_a_gallery_that_cannot_be_renamed_keeps_the_previous_index(tmp_path, mon
     assert (tmp_path / panel_name(date(2026, 3, 8))).is_file()
     assert read_gallery(tmp_path) == before
     assert [entry["day"] for entry in before["days"]] == ["2026-03-07"]
+
+
+@pytest.mark.parametrize("writer", ["nightly", "refresh"])
+def test_each_gallery_writer_holds_the_lock_through_its_scan_and_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+):
+    """The two gallery writers may overlap, so the lock is what keeps them from losing each other's writes.
+
+    Each CronJob forbids only its own overlap, and a nightly that scanned the
+    volume before the refresh's weather rename and replaced the gallery after the
+    refresh's rebuild drops the weather variant from the day's entry until the
+    next rebuild. The probe descriptor below stands in for the other writer: its
+    non-blocking attempt must fail at both ends of the critical section — at the
+    scan, where a stale snapshot is taken, and at the replace, where a stale
+    snapshot would land — for both writers, on the same lockfile.
+    """
+    publish(tmp_path, day=date(2026, 3, 7))
+
+    probed: list[bool] = []
+
+    def probe_the_lock() -> None:
+        with (tmp_path / publish_stage._GALLERY_LOCK_NAME).open("a") as probe:
+            try:
+                flock(probe, LOCK_EX | LOCK_NB)
+            except BlockingIOError:
+                probed.append(True)
+            else:
+                probed.append(False)
+
+    real_retained_days = publish_stage.retained_days
+    real_write_json = publish_stage._write_json
+
+    def probe_at_the_scan(directory: Path):
+        probe_the_lock()
+        return real_retained_days(directory)
+
+    def probe_at_the_replace(path: Path, record: dict[str, object]) -> None:
+        if path.name == GALLERY_NAME:
+            probe_the_lock()
+        real_write_json(path, record)
+
+    monkeypatch.setattr(publish_stage, "retained_days", probe_at_the_scan)
+    monkeypatch.setattr(publish_stage, "_write_json", probe_at_the_replace)
+
+    if writer == "nightly":
+        publish(tmp_path, day=date(2026, 3, 8))
+    else:
+        write_weather_renditions(
+            date(2026, 3, 7),
+            tmp_path,
+            composite=gradient_png(64, 64),
+            record={"for_day": "2026-03-07", "source": "open-meteo"},
+        )
+
+    assert probed == [True, True]
+
+
+def test_the_gallery_lock_is_released_when_the_rebuild_ends(tmp_path: Path):
+    """The lock is held for one rebuild and no longer: a writer that ended must not wedge the other."""
+    publish(tmp_path)
+
+    with (tmp_path / publish_stage._GALLERY_LOCK_NAME).open("a") as probe:
+        flock(probe, LOCK_EX | LOCK_NB)  # must not raise: the rebuild that ran let go
 
 
 def test_the_prompt_artefact_is_the_public_half_of_the_sidecar(tmp_path: Path):

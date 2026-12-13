@@ -11,12 +11,15 @@ The thumbnail is the one rendition still derived, and it is derived from the
 panel's own bytes: the gallery tile is the panel smaller and never a second
 drawing of the scene, and never the dithered device file either.
 
-The device file is the other rendition written from the panel's bytes, and it is
-the panel one Spectra6 dither pass away. The panel is drawn at the device's own
-shape, so nothing but the dither lies between the picture the wall shows and the
-picture the panel drives its inks with. It takes its own name and the panel keeps
-the name the day is fetched by, so the surface a browser reads is the clean
-render and the dither is only ever what the hardware is fed.
+The device file is the other rendition written from the day's bytes, and it is
+one Spectra6 dither pass away from the picture the wall shows: the weather
+composite when the day carries one — the card composited onto the base render
+and published as the weather variant — and the panel's own bytes otherwise. The
+panel is drawn at the device's own shape, so nothing but the dither lies between
+the picture the wall shows and the picture the panel drives its inks with. It
+takes its own name and the panel keeps the name the day is fetched by, so the
+surface a browser reads is the clean render and the dither is only ever what the
+hardware is fed.
 
 The provenance sidecar is what makes a wrong picture explainable afterwards —
 which template, which seed, which weights, which reference photos, who invented
@@ -46,15 +49,18 @@ whitelist exists to refuse.
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
+from fcntl import LOCK_EX, LOCK_UN, flock
+from io import BytesIO
 from os import close, fchmod, replace
 from pathlib import Path
 from shutil import move
 from tempfile import mkstemp
-from typing import assert_never
+from typing import IO, assert_never
 
 from PIL import Image
 
@@ -82,6 +88,7 @@ __all__ = [
     "RETAINED_PANEL_DAYS",
     "THUMB_MAX_PX",
     "THUMB_VARIANT",
+    "WEATHER_VARIANT",
     "banner_name",
     "device_file_name",
     "existing_panel",
@@ -95,6 +102,9 @@ __all__ = [
     "retained_days",
     "thumb_name",
     "variant_names",
+    "weather_name",
+    "weather_record_name",
+    "write_weather_renditions",
 ]
 
 # The one part of a published name that moves from day to day.
@@ -120,6 +130,27 @@ def _required(spec: Mapping[str, object], key: str) -> object:
             "artefact nothing writes and a path a page fetches into a 404"
         )
     return spec[key]
+
+
+def _reject_duplicate_private(private: tuple[str, ...]) -> None:
+    """Refuse a `private` list that names the same template twice.
+
+    A duplicate entry cannot corrupt a file — the chart blocks the deploy render
+    with its own `$privateSeen` check — but the write path is the first line and
+    must reject the malformed manifest itself rather than lean on a later gate.
+    The check sits at the parse boundary so every entry point of the pipeline
+    meets it, including `--help`, before any name is resolved.
+    """
+    seen: set[str] = set()
+    for name in private:
+        if name in seen:
+            raise ValueError(
+                f"{_PUBLISHED_FILE} names {name!r} twice in its `private` list; "
+                "the private list is read as a set of distinct names, and an entry "
+                "entered twice is a malformed list — what a duplicate proves is the "
+                "malformed list and nothing more. Remove the duplicate entry"
+            )
+        seen.add(name)
 
 
 def _around_date(name: str) -> tuple[str, str]:
@@ -158,11 +189,15 @@ class _PublishedArtefacts:
     tile_variant: str
     device_variants: tuple[str, ...]
     prompt: str
+    weather_record: str
+    provenance: str
     private: tuple[str, ...]
 
     @classmethod
     def read(cls, path: Path) -> "_PublishedArtefacts":
         raw: Mapping[str, object] = json.loads(path.read_text(encoding="utf-8"))
+        private = tuple(_required(raw, "private"))
+        _reject_duplicate_private(private)
         return cls(
             manifest=_required(raw, "manifest"),
             freshness=_required(raw, "freshness"),
@@ -171,7 +206,9 @@ class _PublishedArtefacts:
             tile_variant=_required(raw, "tile_variant"),
             device_variants=tuple(_required(raw, "device_variants")),
             prompt=_required(raw, "prompt"),
-            private=tuple(_required(raw, "private")),
+            weather_record=_required(raw, "weather_record"),
+            provenance=_required(raw, "provenance"),
+            private=private,
         )
 
     def template(self, variant: str) -> str:
@@ -233,6 +270,12 @@ THUMB_MAX_PX = 512
 # under a name invented here.
 PANEL_VARIANT = _PUBLISHED.panel_variant
 THUMB_VARIANT = _PUBLISHED.tile_variant
+
+# The variant the weather composite is published under. A key of the artefacts
+# file's `variants` map rather than a name of this module's own: `_variant_file`
+# refuses a key the file no longer carries, so renaming the variant there is
+# refused here on the write instead of publishing under a stale name.
+WEATHER_VARIANT = "weather"
 
 # The variants written for a piece of hardware rather than for a reader, and so
 # the names a page must never draw: what a browser is shown is the clean render a
@@ -306,8 +349,33 @@ def thumb_name(day: date) -> str:
     return _variant_file(day, THUMB_VARIANT)
 
 
+def weather_name(day: date) -> str:
+    return _variant_file(day, WEATHER_VARIANT)
+
+
+def weather_record_name(day: date) -> str:
+    """The weather sidecar's name: the artefacts file's `weather_record`, stamped.
+
+    The record the hourly refresh writes beside the weather variant — which fetch
+    produced the served card, and what the source answered with. The name is the
+    file's and never a suffix cut off the variant's, for the same reason the
+    prompt artefact's is; and the record is the private half of the refresh the
+    way the provenance sidecar is of the night — the raw payload echoes the
+    queried place back, grid-snapped latitude, longitude and timezone — so the
+    name is classified in the file's `private` list, which is what the chart
+    renders the viewer's unserved names from, and a record the file does not
+    classify private is refused here at the write rather than published into a
+    served directory by omission.
+    """
+    _classified_private(_PUBLISHED.weather_record, "weather_record")
+    _distinct_private_names(
+        _PUBLISHED.provenance, "provenance", _PUBLISHED.weather_record, "weather_record"
+    )
+    return _stamp(_PUBLISHED.weather_record, day)
+
+
 def device_file_name(day: date) -> str:
-    """The device file's name: the panel's bytes one dither pass away.
+    """The device file's name: the day's picture one dither pass away.
 
     Named by its variant and not off the panel, because the file is what the
     hardware is fed and never the surface a browser reads. Which variant that is
@@ -338,19 +406,64 @@ def prompt_name(day: date) -> str:
 
 
 def provenance_name(day: date) -> str:
-    """The provenance sidecar's name: the one private artefact this module writes.
+    """The provenance sidecar's name: the artefacts file's `provenance`, stamped.
 
-    Read out of the private list for the same reason the prompt artefact is — the
-    panel's name decides neither, and that list is what the viewer refuses to serve.
+    Read out of its own key for the same reason the prompt artefact is — the
+    panel's name decides neither — and selected by that key rather than by a place
+    in the private list, which holds every private name the file classifies and
+    grows as artefacts are classified into it. The classification itself is the
+    check below: a provenance name the file does not carry in `private` is refused,
+    because that list is what the viewer renders its unserved names from and a
+    private file left out of it is a file the whitelist serves.
     """
-    if len(_PUBLISHED.private) != 1:
+    _classified_private(_PUBLISHED.provenance, "provenance")
+    _distinct_private_names(
+        _PUBLISHED.provenance, "provenance", _PUBLISHED.weather_record, "weather_record"
+    )
+    return _stamp(_PUBLISHED.provenance, day)
+
+
+def _classified_private(template: str, key: str) -> None:
+    """Refuse a private artefact the file does not classify in its `private` list.
+
+    The list is what the chart renders the viewer's unserved names from, and the
+    only thing standing between a private write and the served directory is that
+    the name is in it: a private name left out of the list is a file the whitelist
+    answers, and the record it carries — a feed payload, a report address, the
+    queried place — goes out with it. The check sits at the name, so every writer
+    of a private artefact meets it before the first byte lands.
+    """
+    if template not in _PUBLISHED.private:
         raise ValueError(
-            f"{_PUBLISHED_FILE} lists {len(_PUBLISHED.private)} private artefacts "
-            f"({', '.join(_PUBLISHED.private) or 'none'}) and this module writes one "
-            "private file per day beside the panel; a second is a second artefact, "
-            "which needs the record it carries and the step that writes it"
+            f"{_PUBLISHED_FILE} names {key!r} as {template!r} and its `private` list "
+            f"({', '.join(_PUBLISHED.private) or 'empty'}) does not carry that name; "
+            "the private list is what the chart renders the viewer's unserved names "
+            "from, so add the name to it or the write is refused rather than staging "
+            "a private file into a served directory"
         )
-    return _stamp(_PUBLISHED.private[0], day)
+
+
+def _distinct_private_names(
+    first: str, first_key: str, second: str, second_key: str
+) -> None:
+    """Refuse two private artefact keys that name the same template.
+
+    The two private writers — the nightly's provenance sidecar and the hourly
+    refresh's weather record — stage onto their published names and rename over
+    them. If both keys name the same template, both name functions return the same
+    path, the hourly refresh atomically replaces the provenance sidecar with its
+    weather record, and the provenance document is destroyed with nothing failing
+    anywhere. The check sits beside the classification, so a manifest typo that
+    points two keys at one name is refused before the first byte lands.
+    """
+    if first == second:
+        raise ValueError(
+            f"{_PUBLISHED_FILE} names {first_key!r} and {second_key!r} both as "
+            f"{first!r}; they are written by different artefacts onto one path, so an "
+            "hourly refresh would replace the nightly provenance sidecar with its "
+            "weather record and destroy the provenance document with nothing failing. "
+            "Give the two keys distinct names"
+        )
 
 
 def existing_panel(day: date, output_dir: Path) -> Path | None:
@@ -375,6 +488,7 @@ def publish_panel(
     scene_origin: SceneOrigin,
     output_dir: Path,
     report_address: str,
+    weather_card: bytes | None = None,
     published_at: datetime | None = None,
 ) -> Published | PipelineRefusal:
     """Write the day's renditions, their two records, and the gallery.
@@ -386,6 +500,11 @@ def publish_panel(
     the two disagree is refused here: every name below — the file written, the sidecar
     entry, the freshness record a page joins to the gallery on — is read off the
     `Rendered`, so the key is the call's order and never a second name for a picture.
+
+    `weather_card` is the weather composite — the base render with the card
+    composited onto it — or None when the day carries no card. With one, it is
+    published as the day's weather variant and the device file is dithered from
+    it; without one, the device file is dithered from the panel's own bytes.
 
     The panel is never one of those placeholders: see `_panel_of`. A rendition whose
     own bytes cannot be published is answered by `_publishable_renditions`, which
@@ -457,8 +576,9 @@ def publish_panel(
             },
             # No entry for the device file. This file is written before any of the
             # day's pictures exist, and the dither carries no fact of its own to
-            # record — the panel's bytes and one profile are the whole recipe — so an
-            # entry here would be a claim about a file this run had not yet written.
+            # record — the weather composite or the panel's bytes and one profile
+            # are the whole recipe — so an entry here would be a claim about a file
+            # this run had not yet written.
             # `gallery.json`, rebuilt from the files that are on the volume, is what
             # says a day holds one.
             "rendered_at": rendered_at.isoformat(),
@@ -468,8 +588,13 @@ def publish_panel(
         output_dir / prompt_name(context.for_day),
         _prompt_record(context, caption, renditions, scene),
     )
+    if weather_card is not None:
+        _write_staged(
+            output_dir / weather_name(context.for_day),
+            lambda scratch: scratch.write_bytes(weather_card),
+        )
     _write_thumb(panel, context.for_day, output_dir)
-    _write_device_file(panel, context.for_day, output_dir)
+    _write_device_file(panel, context.for_day, output_dir, weather_card=weather_card)
     _write_json(
         output_dir / FRESHNESS_NAME,
         {
@@ -506,6 +631,48 @@ def publish_panel(
         for_day=context.for_day,
         staleness=staleness,
     )
+
+
+def write_weather_renditions(
+    day: date,
+    output_dir: Path,
+    *,
+    composite: bytes,
+    record: dict[str, object],
+) -> tuple[Path, Path, Path]:
+    """Replace one day's weather renditions and rebuild the gallery.
+
+    The four destinations are replaced by four independent renames and the sequence
+    is not a transaction: a filesystem error or the CronJob's deadline after any one
+    of them leaves mixed generations on disk — a new browser card beside a device
+    file one fetch behind, or new images whose record describes the previous fetch.
+    That window is a consciously accepted residual risk for a wall-display artefact:
+    the safe commit (versioned generations behind one atomically replaced pointer)
+    would need the serving model to stop naming files fixedly out of `gallery.json`,
+    which is a separate project. The repair path is the next successful refresh,
+    which recomposites and rewrites all four; a refresh whose fetch fails returns
+    before any of this runs and leaves the wall as it stood, and a filesystem that
+    keeps failing here fails the hourly job where its alerting surface sees it.
+
+    Every destination is read out before the first write, so a manifest refusal
+    lands before the wall is split, and the dither runs before the first write too,
+    so a composite that cannot be dithered leaves the wall exactly as the last good
+    fetch composed it. The record is written last — it is the after-the-fact account
+    of which fetch produced the served card — and the gallery is rebuilt after the
+    renames, because it lists a variant only when its file is on the volume.
+    """
+    weather_path = output_dir / weather_name(day)
+    device_path = output_dir / device_file_name(day)
+    record_path = output_dir / weather_record_name(day)
+    buffer = BytesIO()
+    with Image.open(BytesIO(composite)) as picture:
+        _dither_to(picture, buffer)
+    device = buffer.getvalue()
+    _write_staged(weather_path, lambda scratch: scratch.write_bytes(composite))
+    _write_staged(device_path, lambda scratch: scratch.write_bytes(device))
+    _write_json(record_path, record)
+    _write_gallery(output_dir, generated_at=datetime.now(UTC))
+    return weather_path, device_path, record_path
 
 
 def _require_rendition_identity(rendered: Mapping[str, Rendered]) -> None:
@@ -914,33 +1081,75 @@ def _thumbnail(panel: Image.Image) -> Image.Image:
     return thumb
 
 
-def _write_device_file(source: Rendered, day: date, output_dir: Path) -> None:
-    """The day's Spectra6 device file, dithered from the panel's own bytes.
+def _write_device_file(
+    source: Rendered, day: date, output_dir: Path, *, weather_card: bytes | None
+) -> None:
+    """The day's Spectra6 device file, dithered from the picture the wall shows.
 
-    The dither and nothing else: the panel is drawn at the device's own shape, so a
-    crop or a resize here would answer a question the render stage had already
-    answered and would compound error Floyd-Steinberg has already committed.
+    The weather composite when the day carries one — the card composited onto the
+    base render is the picture the wall shows, and the dither of it is what the
+    hardware inks — and the panel's own bytes otherwise. The dither and nothing
+    else: the picture is drawn at the device's own shape, so a crop or a resize
+    here would answer a question the render stage had already answered and would
+    compound error Floyd-Steinberg has already committed.
 
-    Written from the panel's scratch bytes before the panel takes its published
-    name, so a dither that cannot be run leaves no half-published day behind.
+    Written before the panel takes its published name, so a dither that cannot be
+    run leaves no half-published day behind.
     """
 
     def dither(scratch: Path) -> None:
-        with Image.open(source.image_path) as panel:
-            recolor_image(panel, SPECTRA6).save(scratch, format="PNG")
+        picture = (
+            Image.open(BytesIO(weather_card))
+            if weather_card is not None
+            else Image.open(source.image_path)
+        )
+        with picture:
+            _dither_to(picture, scratch)
 
     _write_staged(output_dir / device_file_name(day), dither)
 
 
+def _dither_to(picture: Image.Image, destination: Path | IO[bytes]) -> None:
+    """The Spectra6 device dither written to `destination`: the palette, the format, and nothing else.
+
+    The one recipe the nightly's device file and the hourly refresh are dithered
+    with. No crop and no resize: the picture is drawn at the device's own shape, so
+    a crop or a resize here would answer a question the render stage had already
+    answered and would compound error Floyd-Steinberg has already committed.
+    """
+    recolor_image(picture, SPECTRA6).save(destination, format="PNG")
+
+
+# The lockfile both gallery writers take, on the volume the gallery describes.
+_GALLERY_LOCK_NAME = ".gallery.lock"
+
+
+@contextmanager
+def _gallery_lock(output_dir: Path) -> Iterator[None]:
+    """Hold the volume's gallery lock exclusively, for one gallery rebuild.
+
+    An `flock` on this lockfile makes the nightly's and the hourly refresh's
+    scan-and-replace mutually exclusive, so a snapshot computed before the other
+    writer's renames can never replace that writer's rebuild.
+    """
+    with (output_dir / _GALLERY_LOCK_NAME).open("a") as lockfile:
+        flock(lockfile, LOCK_EX)
+        try:
+            yield
+        finally:
+            flock(lockfile, LOCK_UN)
+
+
 def _write_gallery(output_dir: Path, *, generated_at: datetime) -> None:
-    _write_json(
-        output_dir / GALLERY_NAME,
-        {
-            "generated_at": generated_at.isoformat(),
-            "retained_days": RETAINED_PANEL_DAYS,
-            "days": [_day_record(day, output_dir) for day in retained_days(output_dir)],
-        },
-    )
+    with _gallery_lock(output_dir):
+        _write_json(
+            output_dir / GALLERY_NAME,
+            {
+                "generated_at": generated_at.isoformat(),
+                "retained_days": RETAINED_PANEL_DAYS,
+                "days": [_day_record(day, output_dir) for day in retained_days(output_dir)],
+            },
+        )
 
 
 def _day_record(day: date, output_dir: Path) -> dict[str, object]:

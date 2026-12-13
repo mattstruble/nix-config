@@ -392,12 +392,23 @@ the bigger to the smaller, which no manifest can measure.
 {{- $served = append $served (dict "name" $name "pattern" (include "forecats.publishedArtefactPattern" $item) "contentType" (include "forecats.publishedArtefactType" $name)) -}}
 {{- end -}}
 {{- $private := required "viewer.published.private: the names the publish step writes and the viewer never serves — the provenance sidecar among them, which carries the reference photo paths, the weight paths and the report address" $published.private -}}
+{{- /* The two private keys must name distinct templates: both writers stage onto their published names and rename over them, so one name shared by both is a provenance sidecar the hourly refresh overwrites with a weather record, with nothing failing. */ -}}
+{{- $provenanceName := required "viewer.published.provenance: the nightly provenance sidecar's name, which the chart's private list must carry so the viewer never serves it" $published.provenance -}}
+{{- $weatherRecordName := required "viewer.published.weather_record: the hourly weather record's name, which the chart's private list must carry so the viewer never serves it" $published.weather_record -}}
+{{- if eq $provenanceName $weatherRecordName -}}
+{{- fail (printf "viewer.published.provenance and viewer.published.weather_record both name %q: the two private writers stage onto that one path, so an hourly refresh would replace the nightly provenance sidecar with its weather record and destroy the provenance document with nothing failing anywhere. Give the two keys distinct names" $provenanceName) -}}
+{{- end -}}
 {{- $privateNames := list -}}
+{{- $privateSeen := dict -}}
 {{- range $entry := $private -}}
 {{- $name := include "forecats.publishedArtefactName" (dict "what" "viewer.published.private" "name" $entry "dated" true) -}}
 {{- if hasKey $seen $name -}}
 {{- fail (printf "viewer.published.private names %q and the same name is in the served list; the private artefacts are the ones the panel's privacy argument says are not published, and a whitelist that answers one is not a boundary" $name) -}}
 {{- end -}}
+{{- if hasKey $privateSeen $name -}}
+{{- fail (printf "viewer.published.private names %q twice: the private list is read as a set of distinct names, and an entry entered twice is a malformed list, refused here rather than read through. What a duplicate proves is the malformed list and nothing more — two private writers staging onto one path is provenance against weather_record, the collision the check above refuses — so the fix is to remove the duplicate entry" $name) -}}
+{{- end -}}
+{{- $_ := set $privateSeen $name true -}}
 {{- $privateNames = append $privateNames $name -}}
 {{- end -}}
 {{- dict "manifest" $published.manifest "freshness" $published.freshness "variants" $variants "served" $served "pictureVariants" $pictureVariants "deviceVariants" $deviceVariants "panelVariant" $panelVariant "tileVariant" $tileVariant "private" $privateNames | toYaml -}}

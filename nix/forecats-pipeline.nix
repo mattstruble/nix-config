@@ -158,6 +158,9 @@
           # path, and what it has to agree with is the declaration, not a copy of the
           # path written into a test.
           ${volumeExports}
+          # The suite reads the font at import, and only the wrapper and the devShell
+          # put it in the environment; without it the collection fails before a test runs.
+          FORECATS_PANEL_FONT='${panelFont}' \
           PYTHONPATH="$installed/forecats-day-context:$installed/forecats-pipeline" python3 -m pytest -q .
 
           # The suite above imports the package; it never runs a wrapper, and the
@@ -204,6 +207,7 @@
           # output directory, publishes a panel with no banner beside it, and the
           # wall is where that would surface.
           test -s "$panels/panel-$day-banner.png"
+          test -s "$panels/panel-$day-weather.png"
           test -s "$panels/panel-$day-thumb.png"
           test -s "$panels/panel-$day-eink.png"
           test -s "$panels/panel-$day.prompt.json"
@@ -224,7 +228,7 @@
           gallery = json.loads((panels / "gallery.json").read_text(encoding="utf-8"))
           (entry,) = gallery["days"]
           assert entry["day"] == os.environ["PANEL_DAY"], entry
-          assert sorted(entry["variants"]) == ["banner", "eink", "full", "thumb"], entry
+          assert sorted(entry["variants"]) == ["banner", "eink", "full", "thumb", "weather"], entry
           for name in entry["variants"].values():
               assert (panels / name).is_file(), name
 
@@ -236,21 +240,26 @@
           assert "/var/lib/" not in published, "the published prompt artefact carries a path"
           PY
 
-          # Existence is not the plate. The fake renderer's placeholder is one flat
-          # colour, so a published file carrying more than one is what says the
-          # overlay ran and opened the font it was handed: a panel published with
-          # its plate missing is otherwise a panel that looks published.
-          PANEL="$panels/panel-$day.png" BANNER="$panels/panel-$day-banner.png" python3 <<'PY'
+          # Existence is not the card. The fake renderer's panel is one flat colour,
+          # so the weather variant carrying more than one is what says the composite
+          # ran and opened the font it was handed, and the panel still being flat is
+          # what says the composite was derived from the base render and never
+          # written over it.
+          PANEL="$panels/panel-$day.png" WEATHER="$panels/panel-$day-weather.png" \
+          BANNER="$panels/panel-$day-banner.png" python3 <<'PY'
           import os
 
           from PIL import Image
 
           panel = Image.open(os.environ["PANEL"]).convert("RGB")
+          weather = Image.open(os.environ["WEATHER"]).convert("RGB")
           banner = Image.open(os.environ["BANNER"]).convert("RGB")
           # A w×h image holds at most w×h colours, so this is the one bound
           # `getcolors` cannot answer with None.
-          plate = panel.getcolors(maxcolors=panel.width * panel.height)
-          assert len(plate) > 1, f"{os.environ['PANEL']} is a flat field: no forecast plate"
+          card = weather.getcolors(maxcolors=weather.width * weather.height)
+          assert len(card) > 1, f"{os.environ['WEATHER']} is a flat field: no weather card"
+          base = panel.getcolors(maxcolors=panel.width * panel.height)
+          assert len(base) == 1, f"{os.environ['PANEL']} was written over: the composite must not touch the base render"
 
           # The two drawings are drawn and not derived: the wall's 5:3 and the
           # dashboard header's 3:1. Asserted as ratios, because the numbers belong to
@@ -261,12 +270,13 @@
           assert banner.width == banner.height * 3, banner.size
           PY
 
-          # Existence is not the dither. The device file is the published panel and
+          # Existence is not the dither. The device file is the weather variant and
           # this build's own pass over it, so re-running the pass here is what says
-          # the nightly wrote a dither rather than the panel under a second name. The
-          # import resolving at all is the other half: the e-ink tree has to have
-          # arrived in the closure the wrapper's PYTHONPATH names, and a build that
-          # shipped the publish stage without it fails here instead of on the nightly.
+          # the nightly wrote a dither of the composite rather than the panel under a
+          # second name. The import resolving at all is the other half: the e-ink tree
+          # has to have arrived in the closure the wrapper's PYTHONPATH names, and a
+          # build that shipped the publish stage without it fails here instead of on
+          # the nightly.
           PANELS="$panels" PANEL_DAY="$day" PYTHONPATH="$installed/forecats-eink" python3 <<'PY'
           import os
           from pathlib import Path
@@ -277,20 +287,21 @@
 
           panels = Path(os.environ["PANELS"])
           name = f"panel-{os.environ['PANEL_DAY']}"
-          with Image.open(panels / f"{name}.png") as panel:
-              panel_size = panel.size
-              expected = recolor_image(panel, SPECTRA6).tobytes()
+          with Image.open(panels / f"{name}-weather.png") as weather:
+              weather_size = weather.size
+              expected = recolor_image(weather, SPECTRA6).tobytes()
           with Image.open(panels / f"{name}-eink.png") as device:
               written = device.convert("RGB")
 
-          # The device file is the panel's shape because it is the panel: this line
-          # compares a dither against the bytes it was dithered from, so what a green
-          # run does not claim is that the shape is the one the glass has. The render
-          # stage's PANEL is built from image_processing.PANEL_SIZE, so the shape the
-          # nightly draws at and the shape the dither is written at are one value and
-          # nothing here can move one alone.
-          assert written.size == panel_size, (written.size, panel_size)
-          assert written.tobytes() == expected, f"{name}-eink.png is not the panel dithered"
+          # The device file is the composite's shape because it is the composite:
+          # this line compares a dither against the bytes it was dithered from, so
+          # what a green run does not claim is that the shape is the one the glass
+          # has. The render stage's PANEL is built from
+          # image_processing.PANEL_SIZE, so the shape the nightly draws at and the
+          # shape the dither is written at are one value and nothing here can move
+          # one alone.
+          assert written.size == weather_size, (written.size, weather_size)
+          assert written.tobytes() == expected, f"{name}-eink.png is not the weather variant dithered"
           PY
 
           # Existence is not the report address. The grant obliges the owner to keep a

@@ -16,9 +16,11 @@ from .weather import WeatherCondition, WeatherDay
 __all__ = ["HomeAssistantWeatherProvider"]
 
 
-# Home Assistant's `condition` attribute is one of a fixed set of strings the
-# WeatherEntity contract allows; anything else is an integration inventing a
-# value and becomes UNKNOWN rather than a guess.
+# Home Assistant carries the current condition in the entity's top-level
+# `state`, and a forecast entry's condition in its `condition` field; both use
+# one fixed set of strings the WeatherEntity contract allows, and anything
+# else is an integration inventing a value and becomes UNKNOWN rather than a
+# guess.
 _HA_CONDITIONS: dict[str, WeatherCondition] = {
     "clear": WeatherCondition.CLEAR,
     "cloudy": WeatherCondition.OVERCAST,
@@ -38,6 +40,7 @@ class _ForecastPresence(StrEnum):
     ABSENT = "absent"
     EMPTY = "empty"
     NOT_COVERED = "not-covered"
+    UNREADABLE_STAMP = "unreadable-stamp"
 
 
 class HomeAssistantWeatherProvider:
@@ -100,6 +103,12 @@ class HomeAssistantWeatherProvider:
                 FailureKind.NO_DATA,
                 f"{self._weather_entity}'s forecast does not reach {day.isoformat()}",
             )
+        if entry is _ForecastPresence.UNREADABLE_STAMP:
+            return as_malformed_failure(
+                self.name,
+                f"{self._weather_entity} publishes a forecast stamp that no date on this "
+                "host can represent",
+            )
 
         # A key that is absent means the integration did not answer it; a key
         # that is present and 0.0 means it answered "none". Home Assistant
@@ -109,27 +118,54 @@ class HomeAssistantWeatherProvider:
             value = entry.get(key)
             return float(value) if isinstance(value, (int, float)) else None
 
-        minimum = _first_number(entry, ("templow", "temperature_min", "temperature"))
-        maximum = _first_number(entry, ("temp_high", "temperature_max", "temperature"))
-        condition = entry.get("condition") or attributes.get("condition")
-        if minimum is None or maximum is None:
-            return ProviderFailure(
-                self.name,
-                FailureKind.NO_DATA,
-                f"{self._weather_entity} has no temperature range for {day.isoformat()}",
-            )
+        condition = entry.get("condition")
+        current_condition = payload.get("state")
 
-        report = WeatherDay(
-            day=day,
-            condition=_HA_CONDITIONS.get(condition, WeatherCondition.UNKNOWN)
-            if isinstance(condition, str)
-            else WeatherCondition.UNKNOWN,
-            temperature_min_c=minimum,
-            temperature_max_c=maximum,
-            precipitation_mm=number("precipitation"),
-            precipitation_probability_pct=_whole(entry.get("precipitation_probability")),
-            uv_index_max=number("uv_index"),
-        )
+        # A row that answers but cannot be read — a reversed temperature range,
+        # a temperature that is not a number, a magnitude beyond float's range —
+        # is a failed fetch, not an exception: a malformed answer that raised
+        # would abort the hourly refresh and the nightly rather than skip the
+        # sky. The conversions live inside the guard because a numeric literal
+        # beyond float's range raises OverflowError, not ValueError.
+        try:
+            minimum = _first_number(entry, ("templow", "temperature_min", "temperature"))
+            maximum = _first_number(entry, ("temp_high", "temperature_max", "temperature"))
+            if minimum is None or maximum is None:
+                return ProviderFailure(
+                    self.name,
+                    FailureKind.NO_DATA,
+                    f"{self._weather_entity} has no temperature range for {day.isoformat()}",
+                )
+            # The entity's own state is the reading of now; a weather entity
+            # without its `temperature` attribute has not answered what the
+            # sky is doing, and the card's big number would have nothing to draw.
+            current_temperature = _first_number(attributes, ("temperature",))
+            if current_temperature is None:
+                return ProviderFailure(
+                    self.name,
+                    FailureKind.NO_DATA,
+                    f"{self._weather_entity} publishes no current temperature, so the "
+                    "reading of now is not known",
+                )
+            report = WeatherDay(
+                day=day,
+                condition=_HA_CONDITIONS.get(condition, WeatherCondition.UNKNOWN)
+                if isinstance(condition, str)
+                else WeatherCondition.UNKNOWN,
+                temperature_min_c=minimum,
+                temperature_max_c=maximum,
+                current_temperature_c=current_temperature,
+                current_condition=_HA_CONDITIONS.get(current_condition, WeatherCondition.UNKNOWN)
+                if isinstance(current_condition, str)
+                else WeatherCondition.UNKNOWN,
+                precipitation_mm=number("precipitation"),
+                precipitation_probability_pct=_whole(entry.get("precipitation_probability")),
+                uv_index_max=number("uv_index"),
+            )
+        except (ValueError, OverflowError) as error:
+            return as_malformed_failure(
+                self.name, f"the {day.isoformat()} forecast entry cannot be read: {error}"
+            )
         return Fetched(report, self.name, datetime.now().astimezone())
 
     def _entry_for(
@@ -143,7 +179,16 @@ class HomeAssistantWeatherProvider:
             if not isinstance(entry, dict):
                 continue
             stamp = entry.get("datetime")
-            if isinstance(stamp, str) and _local_date(stamp, zone) == day:
+            if not isinstance(stamp, str):
+                continue
+            try:
+                local = _local_date(stamp, zone)
+            except OverflowError:
+                # A stamp that cannot be converted to the caller's zone names a
+                # day no clock here can represent; that is a value to report as
+                # unreadable, not a stamp to skip past.
+                return _ForecastPresence.UNREADABLE_STAMP
+            if local == day:
                 return entry
         return _ForecastPresence.NOT_COVERED
 

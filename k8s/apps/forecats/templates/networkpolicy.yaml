@@ -4,12 +4,21 @@ policy controller treats a pod that no NetworkPolicy selects as DEFAULT ALLOW, s
 a file that only ever *grants* leaves everything the file does not mention open,
 including the render pod's and the claimer's addresses.
 
-Egress is deliberately not in this file. The nightly is the only pod here that
-opens a connection out — the weather source and the household's calendar feed,
-both over 443 — and a policy that named them would have to name them by address,
+Egress is deliberately not in this file. The pods that open a connection out
+are the nightly — the weather source and the household's calendar feed, both
+over 443 — and the hourly weather refresh, whose pod fetches the weather source
+over 443, and a policy that named them would have to name them by address,
 which k3s' controller can only do as an /32 it resolved at render time. The wiki
 namespace pays for that shape (templates/networkpolicy.yaml there) because its
 egress peer is one VPS; a weather API is not.
+
+The hourly pod's egress is therefore unrestricted, and that is an accepted
+residual risk rather than an oversight: kube-router's policy controller on this
+cluster's stock Flannel has no FQDN-aware egress to offer, and what bounds the
+pod is what it carries rather than where it may reach — no API token
+(automountServiceAccountToken: false in templates/hourly-cronjob.yaml), three
+secretKeyRefs for the place's latitude, longitude and timezone, and a connection
+opened only to the weather source over 443.
 */ -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

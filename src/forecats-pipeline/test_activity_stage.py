@@ -4,6 +4,7 @@ import json
 from datetime import UTC, date, datetime
 
 import pytest
+from day_context import WeatherCondition
 from forecats_pipeline.activity_stage import ACTIVITY_INSTRUCTIONS, ActivityGenerator
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday
 from conftest import two_pets
@@ -61,7 +62,9 @@ def day(summary="snow", on=date(2026, 1, 14), occasions=()) -> DayContext:
         for_day=on,
         timezone="America/New_York",
         weather=WeatherToday(
-            summary=summary,
+            condition=WeatherCondition(summary),
+            current_temperature_c=-4.0,
+            current_condition=WeatherCondition(summary),
             temperature_high_c=-1.0,
             temperature_low_c=-7.0,
             precipitation_mm=6.0,

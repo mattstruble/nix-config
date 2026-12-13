@@ -41,7 +41,9 @@ def draft_caption(context, household, scene=None, **over):
 
 def weather(**over) -> WeatherToday:
     base = dict(
-        summary="rain",
+        condition=WeatherCondition.RAIN,
+        current_temperature_c=5.0,
+        current_condition=WeatherCondition.RAIN,
         temperature_high_c=7.5,
         temperature_low_c=1.5,
         precipitation_mm=12.0,
@@ -104,7 +106,9 @@ def test_the_decoration_is_bounded_so_a_crowded_calendar_does_not_become_the_sub
 
 def test_the_hash_names_the_words_and_not_the_day():
     rainy = draft_caption(context(), two_pets())
-    snowy = draft_caption(context(weather=weather(summary="snow", precipitation_mm=0.0)), two_pets())
+    snowy = draft_caption(
+        context(weather=weather(condition=WeatherCondition.SNOW, precipitation_mm=0.0)), two_pets()
+    )
 
     assert rainy.template_hash == snowy.template_hash == template_hash()
 
@@ -182,8 +186,9 @@ def test_the_e_ink_heuristics_govern_every_surface():
 
 def test_no_day_prompts_for_bare_ground():
     """The first panels were cats in a desert: the dry-day line described dust."""
-    for summary in ("clear", "overcast", "mainly-clear", "partly-cloudy"):
-        assert "dust" not in draft_caption(context(weather=weather(summary=summary)), two_pets()).text
+    for sky in ("clear", "overcast", "mainly-clear", "partly-cloudy"):
+        subject = weather(condition=WeatherCondition(sky))
+        assert "dust" not in draft_caption(context(weather=subject), two_pets()).text
 
 
 def test_an_unresearched_occasion_names_the_day_without_inventing_its_look():
@@ -212,7 +217,10 @@ def test_a_researched_occasion_puts_the_things_themselves_in_the_prompt():
 def test_a_clear_evening_is_not_asked_for_a_blue_sky():
     """Halloween is an evening; 'bright warm sunlight' contradicts the date."""
     evening = draft_caption(
-        context(weather=weather(summary="clear", is_daylight_at_panel_time=False)), two_pets()
+        context(
+            weather=weather(condition=WeatherCondition.CLEAR, is_daylight_at_panel_time=False)
+        ),
+        two_pets(),
     ).text
 
     assert "sunlight" not in evening
@@ -262,11 +270,11 @@ def test_the_same_date_always_asks_for_the_same_prop():
     assert first == again
 
 
-def scene(day, summary="clear", occasions=()):
+def scene(day, sky="clear", occasions=()):
     context = DayContext(
         for_day=day,
         timezone="America/New_York",
-        weather=weather(summary=summary),
+        weather=weather(condition=WeatherCondition(sky)),
         occasions=occasions,
     )
     return draft_caption(context, two_pets()).text
