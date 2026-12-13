@@ -1113,7 +1113,7 @@ def test_a_duplicate_entry_in_the_private_list_is_refused(tmp_path: Path):
     than lean on a later gate. The check sits at the parse boundary, so it fires
     when the artefacts file is read — before any name is resolved or a byte lands.
     """
-    with pytest.raises(ValueError, match="names .* twice in its `private` list"):
+    with pytest.raises(ValueError, match="names .* twice in its `private` list") as excinfo:
         artefacts(
             tmp_path,
             private=(
@@ -1122,6 +1122,9 @@ def test_a_duplicate_entry_in_the_private_list_is_refused(tmp_path: Path):
                 "panel-{date}.provenance.json",
             ),
         )
+    message = str(excinfo.value)
+    assert "malformed list" in message
+    assert "replaces the earlier" not in message
 
 
 def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):

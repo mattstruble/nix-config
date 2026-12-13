@@ -145,10 +145,10 @@ def _reject_duplicate_private(private: tuple[str, ...]) -> None:
     for name in private:
         if name in seen:
             raise ValueError(
-                f"{_PUBLISHED_FILE} names {name!r} twice in its `private` list; a "
-                "private name listed twice is one the publish step writes under two "
-                "keys onto one path, where the later write replaces the earlier and "
-                "nothing fails. Remove the duplicate"
+                f"{_PUBLISHED_FILE} names {name!r} twice in its `private` list; "
+                "the private list is read as a set of distinct names, and an entry "
+                "entered twice is a malformed list — what a duplicate proves is the "
+                "malformed list and nothing more. Remove the duplicate entry"
             )
         seen.add(name)
 
