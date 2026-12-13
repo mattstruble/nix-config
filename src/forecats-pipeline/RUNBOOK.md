@@ -135,7 +135,7 @@ can tell.
 Nothing in this repository deletes a published file: a day is named by its panel and
 every later run stops when it finds one, so the way back to a day is this sequence — a
 hand, on mjolnir, as root. The redraw below opens with it and the takedown at the end of
-this file consists of it; one command, one check, one reason, and both call sites route
+this file consists of it; three steps, each with its own check, and both call sites route
 here.
 
 It runs as root because the panels directory belongs to uid 982 at mode 0770 — the uid
@@ -154,6 +154,37 @@ left out turns `panel-<date>*` into `panel-*`, which is every panel this househo
 published. A value of digits and hyphens can neither widen a pattern nor split into
 words, so what makes the expansion safe is the check and not the quoting.
 
+Suspend the hourly refresh CronJob before touching the volume. Suspend stops new jobs
+from being scheduled; it does not stop one already running — the pod carries a 30-second
+termination grace, so a refresh that started before the suspend can still be completing
+when the `rm` runs, and its renames would land the weather variant, device file and
+record back onto the volume after the erasure, leaving the day's bytes on it.
+
+```sh
+sudo k3s kubectl -n forecats patch cronjob forecats-hourly -p '{"spec":{"suspend":true}}'
+```
+
+Check:
+
+```sh
+sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.suspend}'
+```
+
+answers `true`. Step 3 of the redraw re-enables the CronJob; the takedown at the end
+of this file leaves it suspended.
+
+Then wait out any refresh already in flight. A suspended CronJob names its jobs
+`forecats-hourly-<seconds>` and nothing else in the namespace creates that name, so
+the list of active jobs settles the question:
+
+```sh
+sudo k3s kubectl -n forecats get jobs -o jsonpath='{range .items[?(@.status.active)]}{.metadata.name}{"\n"}{end}'
+```
+
+Check: no line beginning `forecats-hourly-`. A line that is there is a refresh still
+running — the runs are sub-second, so wait a minute and run the command again; only
+when it names no hourly job may the `rm` follow.
+
 ```sh
 sudo sh -c 'd=$1; case $d in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) printf "erase: %s is not a YYYY-MM-DD date; refusing to touch the volume\n" "$d" >&2; exit 1 ;; esac; rm -v /var/lib/forecats/panels/panel-$d* /var/lib/forecats/panels/render-$d-*' _ <date>
 ```
@@ -170,9 +201,9 @@ A glob that matched nothing costs one `cannot remove` line from `rm` and is not 
 step; the `ls` is the check.
 
 Two globs because the day leaves its picture under two families of name.
-`panel-<date>*` is the published set — `panel-<date>.png`, its banner, its thumbnail,
-its device file, the provenance sidecar, the prompt artefact — together with the staged
-scratch a save killed by the pod deadline leaves of the very picture being taken down:
+`panel-<date>*` is the published set — every name `published-artefacts.json` stamps
+for the day — together with the staged scratch a save killed by the pod deadline leaves
+of the very picture being taken down:
 the published name, some characters nobody predicted, and `.tmp`, since a killed process
 runs no rollback. `render-<date>-*` is the bytes a rendition keeps under the scratch
 name the render drew them at: a run killed outright leaves them, and every refusal the
@@ -185,9 +216,10 @@ scratch copy until the reply is sent", because the record a report needs is the 
 not the file.
 
 `gallery.json` is rewritten by the next publish and by every successful hourly
-refresh, and lists only the days whose panel is still on the volume. Deleting the device file stops the next refresh and not the one
-already on the glass: e-ink holds a picture with no power, so the owner takes the
-display off the wall or pushes a blank over it.
+refresh, and lists only the days whose panel is still on the volume. Deleting the base
+render (`panel-<date>.png`) stops the next refresh and not the one already on the
+glass: e-ink holds a picture with no power, so the owner takes the display off the
+wall or pushes a blank over it.
 
 ## Redrawing a day
 
@@ -305,6 +337,20 @@ credential to use and every cluster command below is `sudo k3s kubectl`.
    `<date>`, and it refuses the whole batch, before it creates a Job for any of them, on
    an argument it cannot read as a date; it waits for each day and stops the batch when
    one fails.
+
+3. Re-enable the hourly refresh CronJob that step 1 suspended.
+
+   ```sh
+   sudo k3s kubectl -n forecats patch cronjob forecats-hourly -p '{"spec":{"suspend":false}}'
+   ```
+
+   Check:
+
+   ```sh
+   sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.suspend}'
+   ```
+
+   answers `false`.
 
 The seed is the date, so unless the caption or the reference photo changed, the
 redraw draws the picture that was there.
