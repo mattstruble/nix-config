@@ -1074,6 +1074,55 @@ def test_a_private_writer_refuses_a_name_the_private_list_does_not_classify(
             weather_record_name(DAY)
 
 
+@pytest.mark.parametrize("caller", [provenance_name, weather_record_name])
+def test_two_private_keys_naming_one_template_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller
+):
+    """A manifest that points both private keys at one name is refused at the write.
+
+    The two private writers stage onto their published names and rename over them,
+    so when `provenance` and `weather_record` name the same template both name
+    functions return the same path: an hourly refresh atomically replaces the
+    nightly provenance sidecar with its weather record, destroying the provenance
+    document with nothing failing anywhere. Either name is refused, so the writer
+    that runs first meets the collision before the first byte lands.
+    """
+    monkeypatch.setattr(
+        publish_stage,
+        "_PUBLISHED",
+        artefacts(
+            tmp_path,
+            provenance="sidecar-{date}.json",
+            weather_record="sidecar-{date}.json",
+            private=("sidecar-{date}.json",),
+        ),
+    )
+
+    with pytest.raises(
+        ValueError, match="names 'provenance' and 'weather_record' both as"
+    ):
+        caller(DAY)
+
+
+def test_a_duplicate_entry_in_the_private_list_is_refused(tmp_path: Path):
+    """A `private` list that names the same template twice is refused at the parse.
+
+    The chart blocks the deploy render with its own duplicate check, but the write
+    path is the first line and must reject the malformed manifest itself rather
+    than lean on a later gate. The check sits at the parse boundary, so it fires
+    when the artefacts file is read — before any name is resolved or a byte lands.
+    """
+    with pytest.raises(ValueError, match="names .* twice in its `private` list"):
+        artefacts(
+            tmp_path,
+            private=(
+                "panel-{date}.provenance.json",
+                "panel-{date}-weather.json",
+                "panel-{date}.provenance.json",
+            ),
+        )
+
+
 def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
     """Re-running the pass over the published panel reproduces the published device file.
 

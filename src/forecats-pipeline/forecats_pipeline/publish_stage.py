@@ -132,6 +132,27 @@ def _required(spec: Mapping[str, object], key: str) -> object:
     return spec[key]
 
 
+def _reject_duplicate_private(private: tuple[str, ...]) -> None:
+    """Refuse a `private` list that names the same template twice.
+
+    A duplicate entry cannot corrupt a file — the chart blocks the deploy render
+    with its own `$privateSeen` check — but the write path is the first line and
+    must reject the malformed manifest itself rather than lean on a later gate.
+    The check sits at the parse boundary so every entry point of the pipeline
+    meets it, including `--help`, before any name is resolved.
+    """
+    seen: set[str] = set()
+    for name in private:
+        if name in seen:
+            raise ValueError(
+                f"{_PUBLISHED_FILE} names {name!r} twice in its `private` list; a "
+                "private name listed twice is one the publish step writes under two "
+                "keys onto one path, where the later write replaces the earlier and "
+                "nothing fails. Remove the duplicate"
+            )
+        seen.add(name)
+
+
 def _around_date(name: str) -> tuple[str, str]:
     """The name split around the placeholder, as the nightly's run script and the chart's serve pattern split it.
 
@@ -175,6 +196,8 @@ class _PublishedArtefacts:
     @classmethod
     def read(cls, path: Path) -> "_PublishedArtefacts":
         raw: Mapping[str, object] = json.loads(path.read_text(encoding="utf-8"))
+        private = tuple(_required(raw, "private"))
+        _reject_duplicate_private(private)
         return cls(
             manifest=_required(raw, "manifest"),
             freshness=_required(raw, "freshness"),
@@ -185,7 +208,7 @@ class _PublishedArtefacts:
             prompt=_required(raw, "prompt"),
             weather_record=_required(raw, "weather_record"),
             provenance=_required(raw, "provenance"),
-            private=tuple(_required(raw, "private")),
+            private=private,
         )
 
     def template(self, variant: str) -> str:
@@ -345,6 +368,9 @@ def weather_record_name(day: date) -> str:
     served directory by omission.
     """
     _classified_private(_PUBLISHED.weather_record, "weather_record")
+    _distinct_private_names(
+        _PUBLISHED.provenance, "provenance", _PUBLISHED.weather_record, "weather_record"
+    )
     return _stamp(_PUBLISHED.weather_record, day)
 
 
@@ -391,6 +417,9 @@ def provenance_name(day: date) -> str:
     private file left out of it is a file the whitelist serves.
     """
     _classified_private(_PUBLISHED.provenance, "provenance")
+    _distinct_private_names(
+        _PUBLISHED.provenance, "provenance", _PUBLISHED.weather_record, "weather_record"
+    )
     return _stamp(_PUBLISHED.provenance, day)
 
 
@@ -411,6 +440,29 @@ def _classified_private(template: str, key: str) -> None:
             "the private list is what the chart renders the viewer's unserved names "
             "from, so add the name to it or the write is refused rather than staging "
             "a private file into a served directory"
+        )
+
+
+def _distinct_private_names(
+    first: str, first_key: str, second: str, second_key: str
+) -> None:
+    """Refuse two private artefact keys that name the same template.
+
+    The two private writers — the nightly's provenance sidecar and the hourly
+    refresh's weather record — stage onto their published names and rename over
+    them. If both keys name the same template, both name functions return the same
+    path, the hourly refresh atomically replaces the provenance sidecar with its
+    weather record, and the provenance document is destroyed with nothing failing
+    anywhere. The check sits beside the classification, so a manifest typo that
+    points two keys at one name is refused before the first byte lands.
+    """
+    if first == second:
+        raise ValueError(
+            f"{_PUBLISHED_FILE} names {first_key!r} and {second_key!r} both as "
+            f"{first!r}; they are written by different artefacts onto one path, so an "
+            "hourly refresh would replace the nightly provenance sidecar with its "
+            "weather record and destroy the provenance document with nothing failing. "
+            "Give the two keys distinct names"
         )
 
 
