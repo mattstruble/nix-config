@@ -184,8 +184,8 @@ the household keeps, so erasure wins and the takedown retains nothing — no "ke
 scratch copy until the reply is sent", because the record a report needs is the reply,
 not the file.
 
-`gallery.json` is rewritten by the next publish and lists only the days whose panel is
-still on the volume. Deleting the device file stops the next refresh and not the one
+`gallery.json` is rewritten by the next publish and by every successful hourly
+refresh, and lists only the days whose panel is still on the volume. Deleting the device file stops the next refresh and not the one
 already on the glass: e-ink holds a picture with no power, so the owner takes the
 display off the wall or pushes a blank over it.
 

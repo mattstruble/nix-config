@@ -53,6 +53,7 @@ from forecats_pipeline.occasion_research import OccasionResearcher
 from forecats_pipeline.overlay_stage import overlay_forecast
 from forecats_pipeline.publish_stage import (
     FRESHNESS_NAME,
+    _write_gallery,
     _write_json,
     _write_staged,
     device_file_name,
@@ -398,7 +399,9 @@ def refresh_weather_card(
 
     Nothing here draws, claims a card or reads a model file: the refresh is the
     one path that needs no GPU, and the whole of it is a fetch, a composite, a
-    dither and three renames.
+    dither, three renames and the gallery rebuilt from the volume — without the
+    rebuild a card the fetch just landed is invisible to the viewer until the
+    next nightly, whose publish lists it.
     """
     base = output_dir / panel_name(day)
     if not base.is_file():
@@ -446,6 +449,10 @@ def refresh_weather_card(
             "payloads": payloads.bodies() if payloads else {},
         },
     )
+    # Rebuilt after the renames, not before: the gallery lists a variant only
+    # when its file is on the volume, so this is what makes a weather variant
+    # the nightly could not publish visible without waiting for the next one.
+    _write_gallery(output_dir, generated_at=datetime.now(UTC))
     return WeatherRefreshed(
         for_day=day,
         weather_path=str(output_dir / weather_name(day)),

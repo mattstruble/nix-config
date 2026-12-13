@@ -1548,12 +1548,14 @@ def test_a_refresh_whose_fetch_failed_exits_zero(tmp_path: Path, monkeypatch, ca
 def test_a_successful_refresh_replaces_the_weather_variant_the_device_file_and_the_record(
     tmp_path: Path, monkeypatch
 ):
-    """The refresh's whole output: two renditions and the record, and nothing else.
+    """The refresh's whole output: two renditions, the record and the gallery, and nothing else.
 
     The base render keeps the night's picture, the records beside it are the
     night's records, and the three files the refresh owns carry the fetch that
     just answered — the composite, its dither, and the account of which fetch
-    produced them, at the mode the viewer's uid reads.
+    produced them, at the mode the viewer's uid reads. The gallery is rebuilt
+    from the volume, so the day's entry carries the weather variant the moment
+    the file lands rather than at the next nightly's publish.
     """
     publish_with_card(tmp_path, monkeypatch)
     before = snapshot(tmp_path)
@@ -1589,13 +1591,47 @@ def test_a_successful_refresh_replaces_the_weather_variant_the_device_file_and_t
         "payloads": {"api.open-meteo.com": {"daily": {"time": [DAY.isoformat()]}}},
     }
 
-    replaced = (weather_name(DAY), device_file_name(DAY), weather_record_name(DAY))
+    replaced = (weather_name(DAY), device_file_name(DAY), weather_record_name(DAY), GALLERY_NAME)
     for name in replaced:
         assert (tmp_path / name).stat().st_mode & 0o777 == 0o644, name
+    assert "weather" in read_gallery(tmp_path)["days"][0]["variants"]
     kept = {name: body for name, body in before.items() if name not in replaced}
     assert {
         name: body for name, body in snapshot(tmp_path).items() if name not in replaced
     } == kept
+
+
+def test_a_refresh_makes_a_card_the_nightly_could_not_publish_visible_in_the_gallery(
+    tmp_path: Path, monkeypatch
+):
+    """The gallery the refresh leaves behind is the reason the card shows up at all.
+
+    A day published with no weather variant on the volume has a gallery entry
+    that does not list one, and the viewer builds an `<img>` only for a variant
+    the entry carries. The refresh that lands the card rebuilds the gallery from
+    the volume, so the entry gains the variant the hour's fetch produced instead
+    of waiting for the next nightly.
+    """
+    outcome = run(tmp_path)
+    assert isinstance(outcome, Published)
+    assert not (tmp_path / weather_name(DAY)).exists()
+    assert "weather" not in read_gallery(tmp_path)["days"][0]["variants"]
+
+    new_card = solid_png(800, 480, (30, 200, 30))
+    monkeypatch.setattr(
+        "forecats_pipeline.pipeline.overlay_forecast", lambda *args, **kwargs: new_card
+    )
+
+    refreshed = refresh_weather_card(
+        DAY,
+        place(),
+        weather_providers=[StubWeatherProvider("open-meteo", _rain())],
+        output_dir=tmp_path,
+        overlay_font=Path("/nonexistent"),
+    )
+
+    assert isinstance(refreshed, WeatherRefreshed)
+    assert "weather" in read_gallery(tmp_path)["days"][0]["variants"]
 
 
 def test_the_entry_point_refreshes_without_a_renderer_or_a_weights_directory(
