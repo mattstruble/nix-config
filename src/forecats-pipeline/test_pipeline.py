@@ -1548,21 +1548,30 @@ def test_a_refresh_whose_fetch_failed_exits_zero(tmp_path: Path, monkeypatch, ca
 
 
 @pytest.mark.parametrize(
-    "malformed",
+    "malformed, defect",
     [
-        pytest.param({"sunrise": ["not-a-time"]}, id="invalid-sunrise"),
-        pytest.param({"temperature_2m_min": [float("nan")]}, id="nan-temperature"),
+        pytest.param({"sunrise": ["not-a-time"]}, "not-a-time", id="invalid-sunrise"),
+        pytest.param(
+            {"temperature_2m_min": [float("nan")]}, "temperature_min_c", id="nan-temperature"
+        ),
     ],
 )
 def test_a_refresh_whose_response_is_malformed_exits_zero(
-    tmp_path: Path, monkeypatch, capsys, malformed
+    tmp_path: Path, monkeypatch, capsys, malformed, defect
 ):
     """A successful HTTP answer whose row cannot be read is a failed fetch, not
     a crash: the hour exits 0 with every published file byte-identical, the same
-    as an outage."""
+    as an outage.
+
+    The payload carries a valid `current` block, because the provider reads it
+    before any daily value: without one, every case would be refused as a
+    missing `current` block and this test would assert nothing about the daily
+    defect it is named for. The printed refusal must therefore name the defect.
+    """
 
     class MalformedFetcher:
         payload = {
+            "current": {"temperature_2m": 8.7, "weather_code": 3},
             "daily": {
                 "time": [DAY.isoformat()],
                 "temperature_2m_min": [2.0],
@@ -1591,6 +1600,8 @@ def test_a_refresh_whose_response_is_malformed_exits_zero(
     printed = capsys.readouterr().out
     assert exit_code == 0, printed
     assert "changed nothing" in printed
+    assert defect in printed, printed
+    assert "no `current` block" not in printed, printed
     assert snapshot(tmp_path) == before
 
 

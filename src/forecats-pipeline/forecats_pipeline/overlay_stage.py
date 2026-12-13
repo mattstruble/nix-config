@@ -13,6 +13,12 @@ reason: a model that can render `16°` can render `86°`, and a wrong temperatur
 on a wall nobody is watching is a wrong temperature forever, with no log that
 says so. The render supplies the art; the numbers come from the forecast.
 
+The live reading is always "now", never the card's day: the redraw/backfill
+path (`FORECATS_FOR_DAY` in the RUNBOOK) re-runs the nightly for an earlier
+date, so a redrawn past day's card carries the redraw moment's temperature
+beside that day's Hi/Lo, with nothing recording which moment the reading
+belongs to.
+
 The composite is a pure function of the base render and the forecast, and the
 base render's bytes are never written over: the pipeline composites the card
 onto the render as drawn, publishes the result as the day's weather variant,
