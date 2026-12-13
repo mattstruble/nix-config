@@ -48,10 +48,23 @@ def test_the_documented_entity_shape_reads_as_one_day(provider, new_york):
 def test_the_entities_own_state_is_the_reading_of_now(provider, new_york):
     day = report(provider, new_york)
 
-    # The fixture's entity state carries temperature 8.4 and condition "cloudy";
-    # the forecast entry's own condition is the day's, the attributes' is now's.
+    # The documented shape carries the current condition in the entity's
+    # top-level `state`, not in the attributes; the forecast entry's own
+    # condition is the day's.
     assert day.current_temperature_c == 8.4
     assert day.current_condition is WeatherCondition.OVERCAST
+
+
+def test_a_sunny_entity_state_reads_as_clear_now(stub_fetcher, fixture_json, new_york):
+    provider = HomeAssistantWeatherProvider(
+        stub_fetcher(payload=fixture_json("home-assistant-weather-sunny.json")),
+        base_url="http://homeassistant.local:8123",
+        token="a-token",
+    )
+
+    day = report(provider, new_york)
+
+    assert day.current_condition is WeatherCondition.CLEAR
 
 
 def test_an_entity_without_a_current_temperature_fails_rather_than_answering_half(

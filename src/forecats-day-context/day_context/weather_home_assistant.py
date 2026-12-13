@@ -16,9 +16,11 @@ from .weather import WeatherCondition, WeatherDay
 __all__ = ["HomeAssistantWeatherProvider"]
 
 
-# Home Assistant's `condition` attribute is one of a fixed set of strings the
-# WeatherEntity contract allows; anything else is an integration inventing a
-# value and becomes UNKNOWN rather than a guess.
+# Home Assistant carries the current condition in the entity's top-level
+# `state`, and a forecast entry's condition in its `condition` field; both use
+# one fixed set of strings the WeatherEntity contract allows, and anything
+# else is an integration inventing a value and becomes UNKNOWN rather than a
+# guess.
 _HA_CONDITIONS: dict[str, WeatherCondition] = {
     "clear": WeatherCondition.CLEAR,
     "cloudy": WeatherCondition.OVERCAST,
@@ -116,8 +118,8 @@ class HomeAssistantWeatherProvider:
             value = entry.get(key)
             return float(value) if isinstance(value, (int, float)) else None
 
-        condition = entry.get("condition") or attributes.get("condition")
-        current_condition = attributes.get("condition")
+        condition = entry.get("condition")
+        current_condition = payload.get("state")
 
         # A row that answers but cannot be read — a reversed temperature range,
         # a temperature that is not a number, a magnitude beyond float's range —
