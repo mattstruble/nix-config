@@ -158,6 +158,9 @@
           # path, and what it has to agree with is the declaration, not a copy of the
           # path written into a test.
           ${volumeExports}
+          # The suite reads the font at import, and only the wrapper and the devShell
+          # put it in the environment; without it the collection fails before a test runs.
+          FORECATS_PANEL_FONT='${panelFont}' \
           PYTHONPATH="$installed/forecats-day-context:$installed/forecats-pipeline" python3 -m pytest -q .
 
           # The suite above imports the package; it never runs a wrapper, and the
