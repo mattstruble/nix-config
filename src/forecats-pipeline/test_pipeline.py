@@ -1694,3 +1694,34 @@ def test_the_weather_record_is_named_by_the_artefacts_file(
 
     assert isinstance(outcome, WeatherRefreshed)
     assert (tmp_path / "sky-2026-03-08.json").is_file()
+
+
+def test_a_refresh_whose_device_name_cannot_be_resolved_replaces_nothing(
+    tmp_path: Path, monkeypatch
+):
+    """A refresh whose destination names cannot all be read leaves every file alone.
+
+    The refresh writes three files with one staged write each, and a name resolved as
+    a write's argument would be resolved after the card had already landed — the wall
+    split, and the refusal naming neither half of it. A manifest classifying a second
+    device variant is the refusal `device_file_name` answers with, so the test is that
+    one and the assertion is the directory unchanged.
+    """
+    publish_with_card(tmp_path, monkeypatch)
+    before = snapshot(tmp_path)
+    monkeypatch.setattr(publish_stage, "DEVICE_VARIANTS", ("eink", "spectra6-card"))
+    monkeypatch.setattr(
+        "forecats_pipeline.pipeline.overlay_forecast",
+        lambda *args, **kwargs: solid_png(800, 480, (9, 9, 9)),
+    )
+
+    with pytest.raises(ValueError, match="classifies 2 device variants"):
+        refresh_weather_card(
+            DAY,
+            place(),
+            weather_providers=[StubWeatherProvider("open-meteo", _rain())],
+            output_dir=tmp_path,
+            overlay_font=Path("/nonexistent"),
+        )
+
+    assert snapshot(tmp_path) == before

@@ -424,24 +424,34 @@ def refresh_weather_card(
             ),
         )
 
-    # Every byte is in memory before the first replacement: a dither that cannot
-    # be run leaves the wall exactly as the last good fetch composed it, rather
-    # than a replaced weather variant beside a device file one fetch behind.
+    # Every byte is in memory before the first replacement, so a dither that cannot
+    # be run leaves the wall exactly as the last good fetch composed it.
     composite = overlay_forecast(base, weather, font_path=overlay_font)
     with Image.open(BytesIO(composite)) as picture:
         buffer = BytesIO()
         recolor_image(picture, SPECTRA6).save(buffer, format="PNG")
         device = buffer.getvalue()
 
-    _write_staged(output_dir / weather_name(day), lambda scratch: scratch.write_bytes(composite))
-    _write_staged(
-        output_dir / device_file_name(day), lambda scratch: scratch.write_bytes(device)
-    )
+    # Every destination is read out before the first replacement, as `publish_panel` reads
+    # its rendition files out: `device_file_name` refuses a manifest classifying a second
+    # device variant, and a refusal raised as an argument after the card landed would leave
+    # the wall split and nothing naming the split.
+    weather_path = output_dir / weather_name(day)
+    device_path = output_dir / device_file_name(day)
+    record_path = output_dir / weather_record_name(day)
+
+    # Two renames, each whole on its own and the pair not a transaction: a write failing
+    # between them leaves the new card beside a device file one fetch behind, and no
+    # rollback here reaches back over a rename that already succeeded. Only a later refresh
+    # of the same day recomposites both; a nightly stops at the panel that is already
+    # published, so it does not republish this day.
+    _write_staged(weather_path, lambda scratch: scratch.write_bytes(composite))
+    _write_staged(device_path, lambda scratch: scratch.write_bytes(device))
     # The record is written last: it is the after-the-fact account of which fetch
     # produced the served card, and a record that landed before the files it
     # names would be a claim about a replacement that may not have happened.
     _write_json(
-        output_dir / weather_record_name(day),
+        record_path,
         {
             "for_day": day.isoformat(),
             "source": weather.source,
@@ -455,9 +465,9 @@ def refresh_weather_card(
     _write_gallery(output_dir, generated_at=datetime.now(UTC))
     return WeatherRefreshed(
         for_day=day,
-        weather_path=str(output_dir / weather_name(day)),
-        device_path=str(output_dir / device_file_name(day)),
-        record_path=str(output_dir / weather_record_name(day)),
+        weather_path=str(weather_path),
+        device_path=str(device_path),
+        record_path=str(record_path),
     )
 
 
