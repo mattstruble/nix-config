@@ -340,6 +340,20 @@ def test_the_sidecar_holds_the_payloads_the_sources_actually_sent(tmp_path: Path
     assert record["occasions"] == [{"title": "Birthday dinner", "all_day": False, "described_as": None}]
 
 
+def test_the_sidecar_writes_the_condition_as_its_value_not_its_member_name(tmp_path: Path):
+    """The condition in the provenance record is the provider's word, "rain".
+
+    WeatherCondition is a StrEnum today, so json serialises it directly. Were it a
+    plain Enum, the write path's fallback would record "WeatherCondition.RAIN"
+    instead, and the record's provenance would silently change shape.
+    """
+    publish(tmp_path)
+
+    condition = provenance(tmp_path)["weather"]["condition"]
+    assert condition == "rain"
+    assert condition != "WeatherCondition.RAIN"
+
+
 def test_a_payload_filed_under_its_address_is_not_published(tmp_path: Path):
     """The sidecar is served to whoever can see the panel, so the write refuses.
 
