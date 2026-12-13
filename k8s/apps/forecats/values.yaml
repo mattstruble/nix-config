@@ -288,11 +288,6 @@ viewer:
   # which a published variant is in neither, and refuses this order unless its first
   # name is viewer.published.panel_variant and its last viewer.published.tile_variant.
   #
-  # `weather` is listed ahead of the file it names: no stage writes
-  # panel-{date}-weather.png yet, and the page makes an <img> only for a name the
-  # day's gallery entry carries — a gallery entry lists the files on the volume —
-  # so every day page, the archived ones included, reads "no weather published for
-  # this day" beside its pictures until a producer lands.
   pictureVariants: [full, banner, weather, thumb]
   resources:
     requests:
