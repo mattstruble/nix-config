@@ -44,7 +44,7 @@ server:
   # ghcr publishes version tags (1.2.0 is the latest stable at the time of
   # pinning); a versioned tag is what lets Renovate's regex manager read and
   # bump the pin. The digest is the index digest (scripts/resolve-digest.sh).
-  image: ghcr.io/python-roborock/local_roborock_server:1.2.0@sha256:3441a7cbde8119388d49392aac5e8c21523b25f71e226fbaf637a505d1ac8b6e
+  image: ghcr.io/python-roborock/local_roborock_server:1.3.0@sha256:bf620b8799973f3666328fb22fc518597694e7663a04dab22bfc310394cdfccc
 
   # The ports are nix's (roborockStorage): the config skeleton's listener
   # ports and these containerPort/hostPort values are one fact, and a hostPort
