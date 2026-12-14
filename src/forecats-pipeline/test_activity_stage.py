@@ -7,6 +7,7 @@ import pytest
 from day_context import WeatherCondition
 from forecats_pipeline.activity_stage import (
     ACTIVITY_INSTRUCTIONS,
+    SCENE_CALLS_PER_NIGHTLY,
     ActivityGenerator,
     _classify_setting,
     _line_setting,
@@ -526,7 +527,7 @@ def test_a_second_repeat_falls_back_to_the_table(tmp_path, monkeypatch):
     scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
 
     assert scene is None
-    assert gateway.calls == 2
+    assert gateway.calls == SCENE_CALLS_PER_NIGHTLY
 
 
 # The same picture with one word grown into the Activity and a different
