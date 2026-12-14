@@ -53,6 +53,10 @@
                       printf 'password=%s\n' "$(cat ${osConfig.sops.secrets."users/${user}/github-token".path})"
                     fi
                   '');
+                # PATs only authenticate HTTPS; an ssh:// remote bypasses the
+                # helper above and uses the box's own SSH key. Rewriting to
+                # HTTPS makes every clone push through the helper.
+                url."https://github.com/".insteadOf = "git@github.com:";
               };
             };
 
