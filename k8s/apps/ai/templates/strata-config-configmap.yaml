@@ -40,6 +40,18 @@ Two things to know before changing anything here:
 {{- $args = append $args (replace "@BUNDLE@" $bundle $a) }}
 {{- end }}
 {{- $_ := set $cfg "args" $args }}
+{{- /* the picture reader lives in the bundle too: @BUNDLE@ in vision.exe,
+     and the server needs exe + mmproj + model: has_vision_block refuses to
+     start pictures without the first two, and reader_args reads all three -
+     a missing model is a KeyError outside the startup handler's
+     RuntimeError/OSError catch, so it exits the server instead of the
+     text-only degrade a reader failure gets. */}}
+{{- if $cfg.vision }}
+{{- if not (and $cfg.vision.exe $cfg.vision.mmproj $cfg.vision.model) }}
+{{- fail (printf "strata model %q: a vision section must name the reader exe, the picture file (mmproj) and the text model - the server starts --vision from that triple" $name) }}
+{{- end }}
+{{- $_ := set $cfg "vision" (set $cfg.vision "exe" (replace "@BUNDLE@" $bundle (toString $cfg.vision.exe))) }}
+{{- end }}
 {{- $_ := set $cfg "exe" (printf "%s/bin/strata" $bundle) }}
 {{- /* cwd is the ENGINE's working directory. The flash-next engine wanted the
      bundle itself; the q4lite engine reads absolute paths from args and is

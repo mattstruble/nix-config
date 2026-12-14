@@ -81,6 +81,15 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   buildPhase = ''
     runHook preBuild
     cmake --build . --target strata -j $NIX_BUILD_CORES
+    # -S is $src-relative: the vision project includes engine/cmake from the
+    # repo root, so the unpacked tree cannot be relied on. CPU only
+    # (STRATA_VISION_CUDA stays off): the endpoints run the reader resident
+    # in RAM, so no VRAM competes with the KV.
+    cmake -S "$src/terminal/tools/vision" -B build-vision -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF
+    # The 0.2.25 own-tower reader, not the 0.1.59 binary: that one fails on
+    # this model's qwen4 tokenizer, so it ships from the engine's own rev.
+    cmake --build build-vision --target strata-vision -j $NIX_BUILD_CORES
     runHook postBuild
   '';
 
@@ -88,6 +97,7 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
     runHook preInstall
     mkdir -p $out/bin
     install -m755 strata $out/bin/strata
+    install -m755 build-vision/bin/strata-vision $out/bin/strata-vision
     # pythonEnv's interpreter is a nix-wrapped binary whose package
     # resolution (numpy/jinja2/regex/pyyaml/requests/psutil/zstandard) is
     # baked into the binary itself, so the bundle symlink is all the
