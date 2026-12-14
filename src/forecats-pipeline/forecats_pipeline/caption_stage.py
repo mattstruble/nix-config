@@ -115,7 +115,7 @@ You are an AI artist creating a daily weather illustration of {n_pets} pet cats,
 The pets:
 {identities}
 
-You are given {n_pets} input images: {photo_names}. Use them only as a reference for each cat's face, coat and markings. The pose, the camera and the setting belong to today, not to the photos.
+You are given {n_pets} input images, one for each cat above. Use them only as a reference for each cat's face, coat and markings. The pose, the camera and the setting belong to today, not to the photos.
 {consistency}
 Today is {date}, at {location}. The forecast: {weather}.
 {occasion}The scene they are in:
@@ -437,7 +437,6 @@ def draft_caption(
         action_lead=action_lead,
         n_pets=len(household.pets),
         identities=_identities(household, context.for_day),
-        photo_names=_photo_names(household, context.for_day),
         consistency=_consistency(household),
         weather_is_outside=WEATHER_IS_OUTSIDE,
         composition=composition,
@@ -505,30 +504,22 @@ def _day_pets(household: Household, for_day: date) -> tuple:
 
 
 def _identities(household: Household, for_day: date) -> str:
-    """Each name, its kind, how it looks, and who it is.
+    """One affirmative line per cat, binding its photo, its name and its markings.
 
-    The personality was already in `household.yaml` and never reached the model:
-    the identity block carried only the visual description, so the render knew
-    the markings and not the character — the owner asked for the personalities
-    the household had written, and upstream's own examples do the same thing
-    (each description blends the look with the likes). The looks stay first:
-    identity is what stops the brothers merging, and character is what the
-    activity brief does not say about who does what.
+    The renderer obeys nouns, not prohibitions: the 2026-11-26 panels carried
+    the negative "never give Mochi Milo's white markings" rule and still drew
+    both cats with Milo's white, because no line positively said which photo was
+    which cat. So each line states the binding as presence — the contrast the
+    negative consistency rules back up, not the other way round. The personality
+    rides along because the activity brief does not say who does what.
     """
     lines = []
     for pet in _day_pets(household, for_day):
-        line = f"- {pet.name}, {pet.kind}: {pet.visual_description.strip()}"
+        line = f"- {pet.reference_photo.name} is {pet.name}: {pet.visual_description.strip()}"
         if pet.personality and pet.personality.strip():
             line += f" {pet.name} is {pet.personality.strip()}"
         lines.append(line)
     return "\n".join(lines)
-
-
-def _photo_names(household: Household, for_day: date) -> str:
-    """The reference files, named, so a photo can be bound to a name."""
-    return ", ".join(
-        f"{pet.reference_photo.name} is {pet.name}" for pet in _day_pets(household, for_day)
-    )
 
 
 def _consistency(household: Household) -> str:

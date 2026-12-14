@@ -685,7 +685,33 @@ def test_the_identity_order_rotates_so_neither_cat_owns_the_left():
         caption = _draft_caption(
             context(for_day=day), household, table_scene(context(for_day=day), household)
         )
-        first = caption.text.split("- ", 2)[1].split(",")[0]
-        orders.add(first)
-        assert f"{first} is" in caption.text  # photo line follows the same order
+        first_line = caption.text.split("The pets:\n", 1)[1].splitlines()[0]
+        orders.add(re.match(r"- \S+ is (\w+):", first_line).group(1))
     assert orders == {"Milo", "Mochi"}
+
+
+def test_each_cat_carries_one_contrast_line_binding_its_photo_name_and_markings():
+    """The renderer obeys nouns, not prohibitions.
+
+    The 2026-11-26 panels carried the negative "never give Mochi Milo's white
+    markings" rule and still drew both cats with Milo's white, because nothing
+    positively bound a photo to a cat's markings. Each cat now carries one
+    affirmative line doing that binding: the photo filename, the name, and the
+    markings stated as presence. The name-to-photo binding stays explicit per
+    line, so the per-day order rotation cannot untether a photo from its cat.
+    """
+    household = load_household(HOUSEHOLD_FILE)
+    text = draft_caption(context(), household).text
+    block = text.split("The pets:\n", 1)[1].split("\n\n", 1)[0]
+    lines = [line for line in block.splitlines() if line.startswith("- ")]
+
+    assert len(lines) == len(household.pets), "one contrast line per cat"
+    for pet in household.pets:
+        bound = [
+            line
+            for line in lines
+            if line.startswith(f"- {pet.reference_photo.name} is {pet.name}:")
+        ]
+        assert len(bound) == 1, f"{pet.name} is bound to its photo on {len(bound)} lines"
+        assert pet.visual_description.strip() in bound[0], "the line carries the markings"
+
