@@ -5,7 +5,12 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from day_context import WeatherCondition
-from forecats_pipeline.activity_stage import ACTIVITY_INSTRUCTIONS, ActivityGenerator
+from forecats_pipeline.activity_stage import (
+    ACTIVITY_INSTRUCTIONS,
+    ActivityGenerator,
+    _classify_setting,
+)
+from forecats_pipeline.caption_stage import _background_for
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday
 from conftest import two_pets
 
@@ -404,6 +409,61 @@ def test_an_unparseable_setting_is_classified_not_refused(tmp_path, monkeypatch)
 
     assert scene is not None
     assert scene.setting == "outdoors"
+
+
+@pytest.mark.parametrize(
+    "background",
+    [
+        "a sparkling clean kitchen with two mugs on the sill",
+        "the counter dusted with frosting after the cake",
+        "the mudroom by the back door with the boots in a row",
+    ],
+    ids=["sparkling", "frosting", "mudroom"],
+)
+def test_an_indoor_word_containing_an_outdoor_place_is_indoors(background):
+    """The classifier matched bare substrings, so the "park" in "sparkling",
+    the "frost" in "frosting" and the "mud" in "mudroom" placed the scene
+    outdoors — a sparkling-clean kitchen on a rainy day was handed the
+    ground-wet sky table and skewed the outdoor share."""
+    assert _classify_setting(background) == "indoors"
+
+
+@pytest.mark.parametrize(
+    "background",
+    [
+        "the community gardens in full bloom",
+        "three parks and a plaza",
+        "lawns drying in the sun",
+        "the streets after the parade",
+        "on the beaches",
+        "gardens and planters",
+    ],
+    ids=["gardens", "parks", "lawns", "streets", "beaches", "planters"],
+)
+def test_an_inflected_outdoor_place_is_still_outdoors(background):
+    """Whole-word matching must not become exact-form matching: the substring
+    code it replaced matched "garden" inside "gardens", and a bare
+    \bgarden\b would drop every plural back indoors — an outdoor day handed
+    the indoor sky table and the share depressed against it."""
+    assert _classify_setting(background) == "outdoors"
+
+
+def test_a_garden_named_as_the_place_is_still_outdoors():
+    """Word boundaries fix the substrings, not the word: a Background that names
+    the garden as its place is outdoors, and an outdoor place past the comma
+    still places the scene when the opening clause names no room."""
+    assert _classify_setting("a snow-covered front garden with a picket fence") == "outdoors"
+    assert _classify_setting("on the lawn, raking leaves into a pile") == "outdoors"
+    assert (
+        _classify_setting("the puddles after the rain, the street shining") == "outdoors"
+    )
+
+
+def test_the_thunderstorm_fallback_background_classifies_indoors():
+    """The shipped fallback is a room seen through the window: "garden" there
+    survives whole-word matching, and it is the view, not the place — the
+    opening clause names the room and the scene is indoors."""
+    assert _classify_setting(_background_for("thunderstorm", "winter")) == "indoors"
 
 
 def test_a_repeated_scene_is_asked_once_more_and_a_new_answer_is_taken(tmp_path, monkeypatch):

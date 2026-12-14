@@ -161,6 +161,29 @@ _OUTDOOR_WORDS = (
     "snow-dusted", "mud", "frost",
 )
 
+# Rooms that place a Background indoors when the opening clause names one: the
+# garden in the shipped thunderstorm fallback ("a room lit by a flash through
+# the window, the garden beyond it silver and bending") is the view through the
+# glass, not the place.
+_INDOOR_WORDS = (
+    "room", "kitchen", "living-room", "bedroom", "bathroom", "dining-room",
+    "sunroom", "conservatory", "study", "attic", "basement", "cellar",
+    "mudroom", "playroom", "hallway", "loft", "office", "library",
+)
+
+
+def _place_pattern(words: tuple[str, ...]) -> re.Pattern[str]:
+    """A whole-word alternation with an optional plural ending: "park" in
+    "sparkling", "frost" in "frosting" and "mud" in "mudroom" are not the
+    places they contain, but "gardens", "parks" and "beaches" are."""
+    return re.compile(
+        r"\b(?:" + "|".join(re.escape(word) + r"(?:es|s)?" for word in words) + r")\b"
+    )
+
+
+_OUTDOOR_PLACE = _place_pattern(_OUTDOOR_WORDS)
+_INDOOR_PLACE = _place_pattern(_INDOOR_WORDS)
+
 _SETTINGS = ("indoors", "outdoors")
 
 # How far below an even split the outdoor share of the history window may fall
@@ -195,7 +218,13 @@ def _outdoor_share(history: list[str]) -> float | None:
 
 def _classify_setting(background: str) -> str:
     lowered = background.casefold()
-    return "outdoors" if any(word in lowered for word in _OUTDOOR_WORDS) else "indoors"
+    head = lowered.split(",", 1)[0]
+    # A room in the opening clause makes the scene indoors even when a later
+    # clause names a garden; the clause must name no outdoor place itself, so
+    # "the kitchen garden in spring" is not overridden.
+    if _INDOOR_PLACE.search(head) and not _OUTDOOR_PLACE.search(head):
+        return "indoors"
+    return "outdoors" if _OUTDOOR_PLACE.search(lowered) else "indoors"
 
 
 # The words a field is compared on without: articles, conjunctions and the
