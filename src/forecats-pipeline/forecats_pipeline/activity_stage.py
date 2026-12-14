@@ -35,7 +35,12 @@ from forecats_pipeline.gateway import (
     post_completion,
 )
 
-__all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
+__all__ = [
+    "ActivityGenerator",
+    "ACTIVITY_INSTRUCTIONS",
+    "BRIEF_OCCASIONS",
+    "SCENE_CALLS_PER_NIGHTLY",
+]
 
 # How many of the day's occasions a prompt is written to hold. The research loop
 # caps itself on this number (`pipeline.run_nightly`), because one research call
