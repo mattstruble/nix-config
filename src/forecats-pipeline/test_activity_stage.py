@@ -437,9 +437,9 @@ GROWN_PARAPHRASE = ANSWER.replace("Building a snow cat", "Building a large snow 
 
 
 def test_a_paraphrase_that_grows_a_word_is_still_a_repeat(tmp_path, monkeypatch):
-    """The repeat check is one-directional substring: a new Activity longer than
-    the old one contains no match, so "Building a large snow cat" slipped past
-    "Building a snow cat" and drew the same picture a second night running."""
+    """Bidirectional content-word subset matching catches a paraphrase that grows
+    a word: "Building a large snow cat" is a superset of "Building a snow cat", so
+    the check still recognises it as the same picture a second night running."""
     seed_history(tmp_path, REPEATED_HISTORY_LINE)
     gateway = SequencedGateway([GROWN_PARAPHRASE, ANSWER_TWO])
 
