@@ -65,7 +65,7 @@ nightly:
   # was retried by the next line, and a render that failed was left failed
   # because the next line would try again. Both moved inside the run
   # (`run:` below, executed by templates/nightly-run-configmap.yaml), because at
-  # one line a day "the next line" is tomorrow and a transient failure at 03:00
+  # one line a day "the next line" is tomorrow and a transient failure at 01:00
   # would leave the wall showing yesterday's picture for a day.
   #
   # Nothing restates the interval this implies. templates/_helpers.tpl reads it
@@ -73,8 +73,13 @@ nightly:
   # ForecatsPanelNotDrawn threshold are asserted against it, so a schedule that
   # stops being one fixed minute of one fixed hour fails the render instead of
   # silently moving the goalposts of an alert.
-  schedule: "0 3 * * *"
-  # The zone that 03:00 is in; nix supplies it and a bare `helm template` fails
+  # One fixed minute of one fixed hour, 01:00 — two hours earlier than the
+  # original 03:00 so the wall's picture is fresh by 04:50 instead of 06:50:
+  # the e-ink frame's fetch clears this schedule's worst case, so moving the
+  # nightly is what buys the household an earlier morning, not moving the
+  # frame's wake into the nightly's window.
+  schedule: "0 1 * * *"
+  # The zone that 01:00 is in; nix supplies it and a bare `helm template` fails
   # the `required` in templates/nightly-cronjob.yaml rather than rendering one.
   # Not decoration: with no `timeZone` the schedule is read in the control plane's
   # own zone, which is a fact about where the server happens to be rather than
@@ -102,8 +107,8 @@ nightly:
   run:
     # The wall-clock bound on one run: every attempt plus every gap between them.
     # The claimer refuses to start an attempt it cannot finish inside what is
-    # left, so this is also "how late can today's panel be drawn" — 05:40 at the
-    # latest, with 03:00 as the normal answer.
+    # left, so this is also "how late can today's panel be drawn" — 04:40 at the
+    # latest, with 01:00 as the normal answer.
     #
     # It must hold two attempts and the gap between them, and clear them by
     # enough to buy the retry: a deadline that clears the sum by minutes leaves a
@@ -311,6 +316,71 @@ ingress:
   # Ingress object (nix/services/k3s.nix); that generation is wiki-specific and
   # this host is not in it yet, so the browser warning stays until it is.
   tlsSecret: ""
+  # The client networks that may ask for the panel, enforced by the Middleware
+  # templates/middleware.yaml attaches to this Ingress. Traefik's ipAllowList
+  # denies every range not named: the household LAN is here because the frame,
+  # the household's own devices and the node itself are in it; the cluster
+  # CIDR is here because the panel probe connects from a pod, whose packets
+  # arrive at the edge with the pod's cluster address preserved through the
+  # hostPort DNAT — services.k3s.clusterCidr owns that value and this is its
+  # only other reader; the guest LAN (10.0.20.0/24) is here because the
+  # household chose, 2026-12-14, to show the panel to guest devices —
+  # deleting that line is how they are kept out again, and it is a decision
+  # about the household's walls, not an accident of the list. The tailnet
+  # range is here because the node is reachable over the tailnet and a
+  # tailnet client's source address is its 100.x address, not its LAN one.
+  # This is network segmentation, not authentication: a credential is still
+  # not in the path, and the grant's wording in templates/ingress.yaml is
+  # unchanged by it.
+  allowSourceRanges:
+    - 10.0.0.0/24
+    - 10.0.20.0/24
+    - 100.64.0.0/10
+    - 10.42.0.0/16
+
+probe:
+  # The panel's read path, walked on a schedule. ForecatsPanelNotDrawn watches
+  # the nightly's own success; it cannot see the path between the panel and the
+  # wall — the household resolver, the traefik edge, the ingress Host routing,
+  # the viewer, the file itself — and a break there freezes the frame while the
+  # nightly keeps succeeding and every nightly metric stays green. This
+  # CronJob fetches today's device file the way the e-ink frame does, once an
+  # hour, and its failed Jobs are what ForecatsPanelPathProbeFailed reads.
+  name: forecats-panel-probe
+  # How long a healthy probe is silent: one interval plus one Job's whole
+  # lifetime, with headroom. templates/probe-alerts.yaml refuses a threshold
+  # that does not clear both, because one that sits inside them fires every
+  # hour — the same silence as an alert that never fires. This is what pages
+  # when the CronJob itself stops scheduling or a Job is killed by its
+  # activeDeadlineSeconds before kube-state-metrics records a failed pod:
+  # both produce silence, and silence reads as health.
+  staleAfterSeconds: 7200
+  # Every hour, on the hour. At 01:00–04:40 the newest day is yesterday and
+  # that is still a healthy answer, so no window around the nightly is needed.
+  schedule: "0 * * * *"
+  # The pinned digest every other pod in this chart runs.
+  image: python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+  # The port traefik's web entrypoint is hostPort'd on, which is where the
+  # device's request enters the cluster. The Host header does the routing, so
+  # the probe never needs the household resolver to be right about anything
+  # except its own DNS step.
+  edgePort: 80
+  # The resolver the device itself asks for the `.mjolnir` zone — the same
+  # `dig @10.0.0.1` the ingress values above name as the check for the record.
+  resolverIp: 10.0.0.1
+  # One failed Job is kept on the books until the next hour's run replaces it,
+  # so the failure series never resolves on the deletion of its own proof
+  # (the argument templates/nightly-alerts.yaml makes at length about the
+  # nightly's history limits).
+  ttlSecondsAfterFinished: 3600
+  failedJobsHistoryLimit: 1
+  successfulJobsHistoryLimit: 1
+  resources:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 64Mi
 
 notice:
   # The grant's flow-down obligation, in the words a viewer sees. The panel

@@ -1,0 +1,392 @@
+# ESPHome firmware for the Seeed reTerminal E1002 (Spectra 6, 800x480) that draws
+# the forecats wall: it wakes, syncs its clock, fetches that day's device file
+# from the household's own viewer, inks it, and goes back to sleep until the
+# next morning.
+#
+# What the device deliberately does not do:
+# - No recolouring. The pipeline's nightly publishes panel-<date>-eink.png
+#   already dithered to the Spectra 6 reference palette; the display draws those
+#   bytes as they arrive, so a second quantizer here would fight the one the
+#   pipeline tested (src/forecats-eink).
+# - No Home Assistant. This household's forecats runs off HA (k8s/apps/forecats):
+#   the clock comes from SNTP and the picture from plain HTTP, so nothing here
+#   needs the native API peer to be alive for the panel to update.
+# - No HTTPS. The viewer's ingress is plain HTTP inside the household's own
+#   `.mjolnir` zone; if a tlsSecret is ever minted for forecats.mjolnir, this
+#   URL and http_request's verify_ssl must change with it.
+#
+# The fetch times are chosen against the nightly's own worst case: the CronJob
+# fires at 01:00 America/New_York and its run may hold the panel until
+# 01:00 + run.deadlineSeconds (13200 s) = 04:40, so the device fetches at 04:50
+# and again at 05:00 (a failed first attempt gets one retry inside the window),
+# clearing the worst case by ten minutes. Move the fetch times only with that
+# value (k8s/apps/forecats/values.yaml), not by preference. What the other
+# wake paths do — the past-window sync, the 27-minute bound, the unsynced
+# clock's refusal — is told once, in eink/README.md's "The day" section, next
+# to the reasons; the YAML only adds what the config alone can say.
+
+esphome:
+  name: forecats-frame
+  friendly_name: forecats frame
+  on_boot:
+    then:
+      - light.turn_on: onboard_led
+      - script.execute: update_battery_status
+      # The hard bound on any wake: whatever happens — SNTP unreachable so no
+      # on_time trigger ever fires, both fetches failed, someone left it awake
+      # with the buttons — the device is back in deep sleep 27 minutes after
+      # boot. The scheduled morning would already be asleep (05:02) by then;
+      # this is what bounds a manual or degenerate wake.
+      - script.execute: sleep_bound
+
+globals:
+  # True once today's panel has downloaded successfully. Not restored across
+  # deep sleep: each wake is a fresh decision about whether a fetch is needed,
+  # and the only persistent state the device has is the e-paper itself.
+  - id: panel_fetched
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG
+  # Explicit, not default: the ESP-IDF build on the ESP32-S3 defaults its
+  # console to the chip's native USB-Serial-JTAG, which this board does not
+  # wire to the host — the only UART the Mac sees is the USB-UART bridge on
+  # GPIO43/44 (cu.usbserial). The ROM prints on both interfaces, so the
+  # symptom of the default was ROM boot lines followed by app silence: the
+  # app ran fine (WiFi, mDNS) with every log line going nowhere. UART0 is
+  # the bridge; everything above keeps DEBUG for field diagnosis.
+  hardware_uart: UART0
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+api:
+  # Kept only so `esphome logs` over WiFi can watch the device; no client is
+  # required for anything above, and 0s turns off the default reboot when no
+  # API client connects — without it a standalone device would reboot every
+  # 15 minutes between 04:45 and 05:02 and again every boot after.
+  reboot_timeout: 0s
+  encryption:
+    # The value is an ESPHome indirection to the gitignored secrets file, not
+    # a secret value; the pragma marks the key-name false positive.
+    key: !secret api_key # pragma: allowlist secret
+
+ota:
+  - platform: esphome
+    # A bare encryption block, no legacy per-device secret: with an api: key
+    # set, the OTA uses that key — one key per device, and nothing else to
+    # manage. The legacy option beside an api: key triggers a validation
+    # warning, and the plaintext upload it allows is removed in ESPHome
+    # 2027.3.0. The device gets its first firmware over USB with this already
+    # in it, so the legacy migration dance never applies here.
+    encryption:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # The device resolves `.mjolnir` through the DHCP-provided resolver, which is
+  # the one thing that answers the household's zone. If the logs ever show a
+  # DNS failure a laptop does not have (split-DNS or a hosts entry are the ways
+  # a browser still works while the device fails), give this block a manual_ip
+  # with `dns1: 10.0.0.1` — a static ip/gateway/subnet and the reservation to
+  # match, which is why it is not set by default.
+  on_connect:
+    then:
+      - logger.log: "WiFi connected successfully"
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "Forecats Frame Fallback Hotspot"
+    password: !secret ap_password
+
+captive_portal:
+
+spi:
+  clk_pin: GPIO7
+  mosi_pin: GPIO9
+
+display:
+  - platform: epaper_spi
+    id: epaper_display
+    model: Seeed-reTerminal-E1002
+    update_interval: never
+    lambda: |-
+      it.image(0, 0, id(forecats_image));
+
+http_request:
+  timeout: 20s
+  watchdog_timeout: 25s
+
+image:
+  # `online_image` moved under the image component (2026.x); the top-level
+  # block was deprecated and is removed in 2027.1.0.
+  - platform: online_image
+    id: forecats_image
+    format: PNG
+    type: RGB
+    buffer_size: 65536
+    # A placeholder the boot never fetches: every fetch below sets the real
+    # date-suffixed URL first, and an online_image without a URL to set would
+    # have to know the day's name at flash time.
+    url: http://forecats.mjolnir/
+    on_download_finished:
+      - component.update: epaper_display
+      - globals.set:
+          id: panel_fetched
+          value: 'true'
+      # A wake that landed past the scheduled window (a slow RTC plus a forward
+      # SNTP correction, or a mid-day manual wake — on_time_sync fires the
+      # fetch for both): draw, then sleep once the e-paper refresh has had
+      # time to finish. Spectra 6 full refreshes run ~15-25 s (the driver's
+      # busy-wait tolerates 120 s), so both sleep-after-draw delays use 90 s:
+      # the same ~3x margin in both paths, so neither can race a slow refresh
+      # the other would have survived.
+      - if:
+          condition:
+            lambda: |-
+              auto now = id(ntp_time).now();
+              return now.hour >= 5;
+          then:
+            - delay: 90s
+            - logger.log: "Fetch landed past the scheduled window; sleeping until 04:45"
+            - script.execute: sleep_until_morning
+
+time:
+  - platform: sntp
+    id: ntp_time
+    timezone: America/New_York
+    # The public pool, and nothing local: measured 2026-12-14 from the frame's
+    # own subnet — the gateway serves no NTP on either of its faces (10.0.20.1
+    # and 10.0.0.1 both time out) while UDP 123 egress to the internet is open
+    # and the pool answers in ~20 ms. What the fetch path needs from the
+    # household is DNS and TCP 80, both of which work from here; the clock was
+    # the only LAN service this config asked the gateway for.
+    on_time_sync:
+      # The schedule's clock is only trustworthy from here on: a sync that
+      # lands at or past 05:00 means the on_time triggers below have either
+      # already fired on a valid clock or will never fire at all (a first valid
+      # check never retro-fires a CronTrigger), so the window's remaining
+      # chance is this. Fetch and let on_download_finished sleep the device.
+      # 05:00 rather than 05:02 closes the two-minute hole a slow first sync
+      # landing between the two would otherwise leave undrawn for the day.
+      - logger.log: "Clock synchronized"
+      - if:
+          condition:
+            lambda: |-
+              auto now = id(ntp_time).now();
+              return now.hour >= 5;
+          then:
+            - script.execute: scheduled_fetch
+    on_time:
+      # The panel is published at most by 04:40 (the nightly's worst case, see
+      # the header); 04:50 gives the SNTP sync a few minutes after the RTC
+      # wake — the ESP32-S3's RTC drifts tens of seconds an hour, so the
+      # on_time triggers must run on a clock the network has already corrected.
+      # 05:00 is the one retry inside the window, for a nightly that ran to
+      # its bound or a first fetch that failed.
+      - seconds: 0
+        minutes: 50
+        hours: 4
+        then:
+          - script.execute: scheduled_fetch
+      - seconds: 0
+        minutes: 0
+        hours: 5
+        then:
+          - script.execute: scheduled_fetch
+      - seconds: 0
+        minutes: 2
+        hours: 5
+        then:
+          # Sleep only on a fetched panel; a failed morning waits for the
+          # sleep_bound boot timer rather than closing the window under the
+          # 05:00 attempt. The 90 s delay clears any e-paper refresh the last
+          # download may still be running.
+          - if:
+              condition:
+                lambda: 'return id(panel_fetched);'
+              then:
+                - delay: 90s
+                - script.execute: sleep_until_morning
+
+script:
+  - id: update_battery_status
+    mode: single
+    then:
+      - output.turn_on: bsp_battery_enable
+      - delay: 50ms
+      - component.update: battery_voltage
+      - component.update: battery_level
+      - output.turn_off: bsp_battery_enable
+
+  # The day's device file is named by the date the (already corrected) clock
+  # reads, because the viewer publishes one panel per day under its own name and
+  # offers no stable alias to fetch. A manual press before the SNTP sync would
+  # otherwise build panel-1970-01-01 at best, so an unsynced clock refuses.
+  - id: fetch_todays_panel
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return id(ntp_time).now().is_valid();'
+          then:
+            # set_url's own `update` defaults to true — it renders an
+            # update_if(true) in the generated C++, so the download starts
+            # there, and an extra component.update on top would be a second
+            # start racing it.
+            - online_image.set_url:
+                id: forecats_image
+                url: !lambda |-
+                  char buf[80];
+                  id(ntp_time).now().strftime(buf, sizeof(buf),
+                      "http://forecats.mjolnir/panel-%Y-%m-%d-eink.png");
+                  return std::string(buf);
+
+  # The scheduled path skips a day the panel already fetched — the 04:50 and
+  # 05:00 triggers and on_time_sync all land here, so one good download means
+  # the rest of the window's triggers are no-ops.
+  - id: scheduled_fetch
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(panel_fetched);'
+          then:
+            - script.execute: fetch_todays_panel
+
+  # The deep-sleep tail every wake ends with, with one home: the 04:45 target
+  # is stated once here and the button list in the README agrees, so a change
+  # to either is one edit.
+  - id: sleep_until_morning
+    mode: single
+    then:
+      - light.turn_off: onboard_led
+      # The 27-minute invariant must not rest on how one ESPHome release
+      # computes `until` against a clock that has never synced: with a synced
+      # clock the sleep targets 04:45; with an invalid one it sleeps without
+      # a target (woken by the green button only), which is the stronger
+      # reclaim and the same stale day.
+      - if:
+          condition:
+            lambda: 'return id(ntp_time).now().is_valid();'
+          then:
+            - deep_sleep.enter:
+                id: deep_sleep_ctrl
+                time_id: ntp_time
+                until: "04:45:00"
+          else:
+            - logger.log: "Clock never synced; sleeping until the button wakes it"
+            - deep_sleep.enter:
+                id: deep_sleep_ctrl
+
+  # Boot + 27 minutes is the hard bound on any wake; see the on_boot comment.
+  - id: sleep_bound
+    mode: single
+    then:
+      - delay: 27min
+      - logger.log: "27-minute wake bound reached"
+      - script.execute: sleep_until_morning
+
+# BUTTON LOGIC
+# Green button is deep sleep wakeup
+# Right white button is manual update image
+# Left white button is sleep until 04:45
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: GPIO4 # Right white button
+      mode: INPUT_PULLUP
+    name: "Manual Update Button"
+    filters:
+      - delayed_on: 50ms
+    on_press:
+      then:
+        - logger.log: "Manual Update Button Pressed"
+        - script.execute: fetch_todays_panel
+  - platform: gpio
+    pin:
+      number: GPIO5 # Left white button
+      mode: INPUT_PULLUP
+    name: "Sleep Until 04:45 Button"
+    internal: true
+    filters:
+      - delayed_on: 50ms
+    on_press:
+      then:
+        - logger.log: "Sleep Until 04:45 Button Pressed"
+        - delay: 10s
+        # deep_sleep's `until` against a clock that has never synced is
+        # version-dependent behaviour, so an unsynced clock refuses — the
+        # wake bound reclaims the device 27 minutes after boot either way.
+        - if:
+            condition:
+              lambda: 'return id(ntp_time).now().is_valid();'
+            then:
+              - script.execute: sleep_until_morning
+            else:
+              - logger.log: "Clock never synced; staying awake until the wake bound"
+
+deep_sleep:
+  id: deep_sleep_ctrl # Green button
+  wakeup_pin: GPIO3
+  wakeup_pin_mode: INVERT_WAKEUP
+
+output:
+  - platform: gpio
+    pin: GPIO6
+    id: led_output
+    inverted: true
+  - platform: gpio
+    pin: GPIO21
+    id: bsp_battery_enable
+
+light:
+  - platform: binary
+    name: "Onboard LED"
+    internal: true
+    output: led_output
+    id: onboard_led
+
+sensor:
+  - platform: adc
+    pin: GPIO1
+    name: "Battery Voltage"
+    id: battery_voltage
+    internal: true
+    update_interval: never
+    attenuation: 12db
+    filters:
+      - multiply: 2.0
+  - platform: template
+    name: "Battery Level"
+    id: battery_level
+    unit_of_measurement: "%"
+    icon: "mdi:battery"
+    device_class: battery
+    state_class: measurement
+    lambda: 'return id(battery_voltage).state;'
+    update_interval: never
+    filters:
+      - calibrate_linear:
+          - 4.15 -> 100.0
+          - 3.96 -> 90.0
+          - 3.91 -> 80.0
+          - 3.85 -> 70.0
+          - 3.80 -> 60.0
+          - 3.75 -> 50.0
+          - 3.68 -> 40.0
+          - 3.58 -> 30.0
+          - 3.49 -> 20.0
+          - 3.41 -> 10.0
+          - 3.30 -> 5.0
+          - 3.27 -> 0.0
+      - clamp:
+          min_value: 0
+          max_value: 100

@@ -24,6 +24,13 @@ metadata:
   labels:
     {{- include "forecats.labels" . | nindent 4 }}
     app.kubernetes.io/component: viewer
+  annotations:
+    # The client allowlist: templates/middleware.yaml owns the ranges and the
+    # grant's wording; this annotation is only the wiring, and the
+    # `<namespace>-<name>@kubernetescrd` shape is how traefik reads a
+    # Middleware from the same namespace the Ingress is applied into (the
+    # apply's -n; .Release.Namespace renders "default" and is not the name).
+    traefik.ingress.kubernetes.io/router.middlewares: {{ include "forecats.namespace" . }}-{{ include "forecats.panelAllowlistName" . }}@kubernetescrd
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   {{- with .Values.ingress.tlsSecret }}

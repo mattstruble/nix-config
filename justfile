@@ -61,3 +61,20 @@ k8s-render:
 # it in sops, print it. Requires the gateway deployed (just deploy mjolnir).
 mint-key name:
 	@bash scripts/mint-litellm-key.sh "{{name}}"
+
+# The e-ink frame's firmware credentials. Edit through sops, then write the
+# plaintext working copy ESPHome reads (eink/secrets.yaml, gitignored). The
+# decrypt line redirects into that file, so no secret value ever appears in
+# this recipe's printed output.
+eink-secrets-edit:
+	sops eink/secrets.sops.yaml
+
+eink-secrets:
+	# umask 077: the file holds the WiFi passphrase and the api key in
+	# cleartext, and it is the one plaintext copy on any disk. The temp file
+	# lives inside eink/ so the final move is always a same-filesystem rename
+	# (an interrupted cross-device copy is the original truncation hazard back
+	# again), and the trap removes it on failure — a failed decrypt must
+	# leave neither a zero-byte secrets file nor a partial one lying around.
+	tmp=$(mktemp eink/.secrets.XXXXXX) && trap 'rm -f "$tmp"' EXIT && umask 077 && sops -d eink/secrets.sops.yaml > "$tmp" && mv "$tmp" eink/secrets.yaml
+	@echo "wrote eink/secrets.yaml (0600)"
