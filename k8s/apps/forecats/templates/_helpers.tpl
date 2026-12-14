@@ -55,6 +55,19 @@ shapes rather than trusting it to have been written correctly.
 {{- required "nightly.name: the CronJob's name, which kube_cronjob_status_last_successful_time carries as cronjob and which the Jobs that carry kube_job_status_failed are named from" .Values.nightly.name -}}
 {{- end -}}
 
+{{- define "forecats.probeName" -}}
+{{- required "probe.name: the probe CronJob's name, which kube_job_status_failed carries on the Jobs the CronJob controller makes from it, and which the probe's alert selector is built from" .Values.probe.name -}}
+{{- end -}}
+
+{{- define "forecats.panelAllowlistName" -}}
+{{- /* Not a value: the name is chart-internal, and its one fact is that two
+sites must agree — the Middleware object and the Ingress annotation that
+references it. Traefik silently ignores a middleware reference it cannot
+resolve, so a rename that moves one end without the other degrades to no
+allowlist; this helper is the single spelling both read. */ -}}
+panel-allowlist
+{{- end -}}
+
 {{- define "forecats.renderJobGenerateName" -}}
 {{- required "nightly.render.jobGenerateName: the generateName prefix of the Job a claim creates; kube_job_status_failed carries that Job's own name, so the failure alert selects on this prefix" .Values.nightly.render.jobGenerateName -}}
 {{- end -}}
