@@ -219,13 +219,12 @@ def _repeat_words(text: str) -> frozenset[str]:
 def _repeats(history: list[str], scene: Scene) -> bool:
     """True when the answer's Activity or Background repeats one in the window.
 
-    The check is substring, not equality: the repeats this exists for (Dec 3 and
-    5, Nov 24 to Dec 13) came back near-verbatim, and a paraphrase that drops or
-    grows a word should still read as the same picture. It reads only the
-    Activity and Background fields of each line — a short Activity that happens
-    to appear as wording inside an older night's Foreground is not that older
-    night's picture — and either field may be the subset, so a paraphrase that
-    grows or drops a word is caught in both directions.
+    The check is content-word-set subset matching over the parsed Activity and
+    Background fields: either field may be the subset of the other, so a
+    paraphrase that drops or grows a word is caught in both directions. It reads
+    only those two fields of each line — a short Activity that happens to appear
+    as wording inside an older night's Foreground is not that older night's
+    picture.
     """
     needles = [
         words
