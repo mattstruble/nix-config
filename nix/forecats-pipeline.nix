@@ -90,6 +90,14 @@
           # reasons of packaging rather than of code.
           cp -r forecats-pipeline forecats-day-context forecats-eink "$out/src/"
 
+          # The configmap guard test reads the template by its repo-relative
+          # path, so the file is in the closure at that path: absent it, every
+          # guard test fails on a missing file instead of on the guard. It is
+          # interpolated rather than listed in srcs because the unpacker takes
+          # directories and archives only.
+          install -Dm444 ${../k8s/apps/forecats/templates/nightly-run-configmap.yaml} \
+            "$out/k8s/apps/forecats/templates/nightly-run-configmap.yaml"
+
           # No diffusion CLI in this closure, and the install check below is what
           # keeps that a decision rather than an oversight. The render host
           # supplies the CLI and names it with `--sd-cli-binary`, or puts it first
@@ -151,6 +159,9 @@
           # layout, because that is what the fixtures are resolved against.
           installed="$PWD/src"
           cp -r "${placeholder "out"}/src" "$installed"
+          # The guard test resolves the configmap template against the copy's own
+          # repo root, so the template rides along beside src/.
+          cp -r "${placeholder "out"}/k8s" "$PWD/k8s"
           chmod -R u+w "$installed"
           cd "$installed/forecats-pipeline"
           # The suite reads the two volume directories out of the environment, the
