@@ -26,7 +26,7 @@ jobs:
   extracts-every-pin:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Catches malformed options and misspelled keys. It does not validate that a
       # datasourceTemplate names a datasource that exists - a bogus one still
