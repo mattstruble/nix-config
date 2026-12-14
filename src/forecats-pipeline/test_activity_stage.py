@@ -420,6 +420,58 @@ def test_a_second_repeat_falls_back_to_the_table(tmp_path, monkeypatch):
     assert gateway.calls == 2
 
 
+# The same picture with one word grown into the Activity and a different
+# Background, so only the Activity comparison can refuse it.
+GROWN_PARAPHRASE = ANSWER.replace("Building a snow cat", "Building a large snow cat").replace(
+    "a snow-covered front garden with a picket fence and bare birch trees",
+    "a kitchen table under a window with rain on the glass",
+)
+
+
+def test_a_paraphrase_that_grows_a_word_is_still_a_repeat(tmp_path, monkeypatch):
+    """The repeat check is one-directional substring: a new Activity longer than
+    the old one contains no match, so "Building a large snow cat" slipped past
+    "Building a snow cat" and drew the same picture a second night running."""
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([GROWN_PARAPHRASE, ANSWER_TWO])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 2
+    assert scene is not None and scene.activity == "Mending a torn mitten"
+
+
+# A night whose Foreground — a field the check does not read — happens to carry
+# the wording ACTIVITY_INSTRUCTIONS offers as a fine answer.
+FOREGROUND_ECHO_LINE = (
+    "2026-01-10 Activity: Raking wet leaves, "
+    "Foreground: both cats sprawled on the cushion watching the rain from a "
+    "window ledge behind them, "
+    "Background: a muddy back garden under a grey sky"
+)
+
+WINDOW_LEDGE_ANSWER = (
+    "Activity: Watching the rain from a window ledge, "
+    "Foreground: Milo lies flat on the cushion while Mochi sits upright beside "
+    "him with his tail over his paws, "
+    "Background: a warm kitchen with fogged glass and two mugs on the sill"
+)
+
+
+def test_a_short_activity_echoed_in_an_older_foreground_is_not_a_repeat(tmp_path, monkeypatch):
+    """The old check matched the needle against the whole history line, so an
+    Activity whose words appeared anywhere in an older night's Foreground or
+    Background was refused as the same picture. The check reads Activity and
+    Background fields only."""
+    seed_history(tmp_path, FOREGROUND_ECHO_LINE)
+    gateway = Gateway(WINDOW_LEDGE_ANSWER)
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 1
+    assert scene is not None and scene.activity == "Watching the rain from a window ledge"
+
+
 def test_a_second_answer_that_cannot_be_parsed_falls_back_to_the_table(tmp_path, monkeypatch):
     seed_history(tmp_path, REPEATED_HISTORY_LINE)
     gateway = SequencedGateway([ANSWER, "Activity: Napping, Background: a sunny windowsill"])

@@ -166,6 +166,7 @@ _OUTDOOR_SHARE_FLOOR = 0.4
 # field is.
 _SETTING_IN_LINE = re.compile(r"Setting:\s*(indoors|outdoors)")
 _BACKGROUND_IN_LINE = re.compile(r"Background:\s*(.*?)(?:,\s*(?:Composition|Pose):|$)")
+_ACTIVITY_IN_LINE = re.compile(r"Activity:\s*(.*?)(?:,\s*Foreground:|$)")
 
 
 def _line_setting(line: str) -> str:
@@ -189,19 +190,59 @@ def _classify_setting(background: str) -> str:
     return "outdoors" if any(word in lowered for word in _OUTDOOR_WORDS) else "indoors"
 
 
+# The words a field is compared on without: articles, conjunctions and the
+# like are what two different sentences about different pictures share.
+_REPEAT_STOPWORDS = frozenset(
+    "a an the and or of in on at to from with by for into onto over under while "
+    "is are was were be been being it its this that there here their his her "
+    "both all some any than then as".split()
+)
+
+# A field with fewer content words than this is not compared: "Napping" on its
+# own is not a repeat of any night that napped somewhere, and a one-word needle
+# has no boundary worth matching.
+_MIN_REPEAT_WORDS = 2
+
+
+def _repeat_words(text: str) -> frozenset[str]:
+    """The comparable words of a field; tokens are whole words by construction."""
+    return frozenset(
+        word
+        for word in re.findall(r"[a-z0-9']+", text.casefold())
+        if len(word) > 2 and word not in _REPEAT_STOPWORDS
+    )
+
+
 def _repeats(history: list[str], scene: Scene) -> bool:
-    """True when the answer's Activity or Background repeats a line in the window.
+    """True when the answer's Activity or Background repeats one in the window.
 
     The check is substring, not equality: the repeats this exists for (Dec 3 and
     5, Nov 24 to Dec 13) came back near-verbatim, and a paraphrase that drops or
-    grows a word should still read as the same picture.
+    grows a word should still read as the same picture. It reads only the
+    Activity and Background fields of each line — a short Activity that happens
+    to appear as wording inside an older night's Foreground is not that older
+    night's picture — and either field may be the subset, so a paraphrase that
+    grows or drops a word is caught in both directions.
     """
-    needles = (scene.activity.casefold(), scene.background.casefold())
-    return any(
-        needle and needle in line.casefold()
-        for line in history
-        for needle in needles
-    )
+    needles = [
+        words
+        for words in (_repeat_words(scene.activity), _repeat_words(scene.background))
+        if len(words) >= _MIN_REPEAT_WORDS
+    ]
+    if not needles:
+        return False
+    for line in history:
+        haystacks = []
+        for pattern in (_ACTIVITY_IN_LINE, _BACKGROUND_IN_LINE):
+            named = pattern.search(line)
+            if named:
+                words = _repeat_words(named.group(1))
+                if len(words) >= _MIN_REPEAT_WORDS:
+                    haystacks.append(words)
+        for haystack in haystacks:
+            if any(needle <= haystack or haystack <= needle for needle in needles):
+                return True
+    return False
 
 
 class ActivityGenerator:
