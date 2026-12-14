@@ -285,7 +285,6 @@ script:
             - logger.log: "Clock never synced; sleeping until the button wakes it"
             - deep_sleep.enter:
                 id: deep_sleep_ctrl
-                time_id: ntp_time
 
   # Boot + 27 minutes is the hard bound on any wake; see the on_boot comment.
   - id: sleep_bound
