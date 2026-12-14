@@ -752,6 +752,33 @@ def test_an_unplaceable_answer_leaves_no_indoors_stamp_in_history(tmp_path, monk
     assert _line_setting(lines[-1]) is None
 
 
+def test_explicit_indoors_at_an_unlisted_place_keeps_its_history_stamp(tmp_path, monkeypatch):
+    """A model-explicit "Setting: indoors" at a place no word list knows is knowledge.
+
+    The classifier-fallback stamp is suppressed because it is a rendering guess,
+    not because the night was not indoors. When the model itself answers
+    "Setting: indoors" over a Background the word lists cannot place, the stamp
+    is real knowledge: suppressing it would let the night leave the share
+    entirely, and _outdoors_required would never fire for exactly the
+    genuinely-indoors windows it exists to catch.
+    """
+    explicit_harbour = (
+        "Setting: indoors, Activity: Watching the ferries turn, "
+        "Foreground: both cats sit squarely, tails wrapped, "
+        "Background: the harbour at dusk, gulls wheeling above the boats"
+    )
+
+    scene = generator(tmp_path, Gateway(explicit_harbour), monkeypatch).scene_for(
+        day(), two_pets()
+    )
+
+    assert scene is not None
+    assert scene.setting == "indoors"
+    lines = json.loads((tmp_path / "activity-history.json").read_text())
+    assert "Setting: indoors" in lines[-1]
+    assert _line_setting(lines[-1]) == "indoors"
+
+
 def test_the_instructions_still_offer_person_shaped_days():
     """The chores bias went, not the variety it sat in: pet-only weeks were the narrowness."""
     assert "Most days the pets do activities a person would recognise" in ACTIVITY_INSTRUCTIONS

@@ -429,12 +429,15 @@ class ActivityGenerator:
         # too: a week of distinct activities around one repeated pose is still
         # a week of the same picture. The Setting rides with it so the outdoor
         # share is read off what the night answered, not re-guessed. An
-        # "indoors" whose Background no word list can place stays off the
-        # line: read back, the stamp is knowledge forever and depresses the
-        # share of nights that were never placed; unstamped, the night simply
-        # leaves the share.
+        # "indoors" that the classifier guessed rather than the model named stays
+        # off the line: read back, the stamp is knowledge forever and depresses
+        # the share of nights that were never placed; unstamped, the night simply
+        # leaves the share. A model-explicit "indoors" at an unlisted place is
+        # knowledge and keeps its stamp.
         guessed_indoors = (
-            scene.setting == "indoors" and _classify_setting(scene.background) is None
+            scene.setting == "indoors"
+            and not scene.setting_explicit
+            and _classify_setting(scene.background) is None
         )
         line = (
             f"{for_day.isoformat()} "
@@ -526,7 +529,8 @@ def _parse(answer: str) -> Scene | None:
     # Background's own words place the scene. Never a refusal: a picture of where
     # they are does not need the model to have repeated the label back.
     setting = (parts.get("setting") or "").casefold()
-    if setting not in _SETTINGS:
+    setting_explicit = setting in _SETTINGS
+    if not setting_explicit:
         # The caption keys its sky table off the Setting, so a Background the
         # word lists cannot place still answers "indoors" here — the caption
         # default this stage has always given. It is a rendering fallback, not
@@ -534,7 +538,8 @@ def _parse(answer: str) -> Scene | None:
         # never enters the outdoor share.
         setting = _classify_setting(parts["background"]) or "indoors"
     parts["setting"] = setting
-    fields = ("activity", "foreground", "background", "composition", "pose", "setting")
+    parts["setting_explicit"] = setting_explicit
+    fields = ("activity", "foreground", "background", "composition", "pose", "setting", "setting_explicit")
     return Scene(**{k: v for k, v in parts.items() if k in fields})
 
 

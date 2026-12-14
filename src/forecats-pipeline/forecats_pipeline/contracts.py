@@ -354,6 +354,11 @@ class Scene:
     # for (the table's, or a cache written before the field existed) carries
     # the empty string and the caption falls back to the background alone.
     setting: str = ""
+    # True when the model's answer named the Setting. False when the classifier
+    # or the default assigned it. _remember suppresses the history stamp only
+    # for the classifier guess: a model-explicit "indoors" at an unlisted place
+    # is knowledge, not a rendering fallback.
+    setting_explicit: bool = False
 
     def __post_init__(self) -> None:
         # These fields are a model's answer whenever the activity stage ran, and
