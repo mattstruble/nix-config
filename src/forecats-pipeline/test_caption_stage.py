@@ -772,4 +772,3 @@ def test_each_cat_carries_one_contrast_line_binding_its_photo_name_and_markings(
         ]
         assert len(bound) == 1, f"{pet.name} is bound to its photo on {len(bound)} lines"
         assert pet.visual_description.strip() in bound[0], "the line carries the markings"
-
