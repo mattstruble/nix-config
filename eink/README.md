@@ -40,8 +40,12 @@ unreachable NTP server costs a stale day, not a drained battery.
 Buttons: the green button wakes the device from deep sleep (and, past the
 morning window, fetches the day's panel and sleeps again once it is drawn);
 the right white button forces a fetch; the left white button puts it back to
-sleep. For an extended debugging session past 27 minutes, comment the
-`sleep_bound` line in `on_boot` and the past-window sleep block under
+sleep. Two documented costs of the left button: pressed inside the morning
+window it ends the day silently — both alerts stay green, since the nightly
+succeeded and the probe only tests the path — and pressed before the clock
+has ever synced it is refused (the wake bound reclaims the device either
+way). For an extended debugging session past 27 minutes, comment the
+`sleep_bound` line in `on_boot` and the past-window sleep branch under
 `on_download_finished`.
 
 One consequence for OTA: a mid-day wake is shorter than the seventeen-minute

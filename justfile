@@ -70,5 +70,11 @@ eink-secrets-edit:
 	sops eink/secrets.sops.yaml
 
 eink-secrets:
-	sops -d eink/secrets.sops.yaml > eink/secrets.yaml
-	@echo "wrote eink/secrets.yaml"
+	# umask 077: the file holds the WiFi passphrase and the api key in
+	# cleartext, and it is the one plaintext copy on any disk. Decrypt to a
+	# temp file and move only on success: a redirect truncates the target
+	# before sops runs, so a failed decrypt would leave a zero-byte secrets
+	# file whose empty-values error at the next flash points nowhere near the
+	# real cause.
+	umask 077 && sops -d eink/secrets.sops.yaml > /tmp/eink-secrets.yaml && mv /tmp/eink-secrets.yaml eink/secrets.yaml
+	@echo "wrote eink/secrets.yaml (0600)"

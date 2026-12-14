@@ -3,15 +3,16 @@ The alert on the probe: the panel's read path is broken while the panel itself
 may be perfectly fresh. ForecatsPanelNotDrawn watches the nightly's success and
 cannot see this — the household resolver, the traefik edge, the ingress Host
 routing, the Middleware allowlist, the viewer, the file — so a break there
-freezes the frame with every nightly metric green. The probe's failed Jobs are
-the series this reads; nothing is scraped that kube-state-metrics does not
-already publish.
+freezes the frame with every nightly metric green. Two rules read two shapes
+of probe failure — failed Jobs, and the probe's own silence — and nothing is
+scraped that kube-state-metrics does not already publish.
 
-One breakage it cannot see, said here rather than nowhere: the probe asks from
-the node's own IP, so an allowlist that names the node's LAN but wrongly drops
-the frame's own address fails the frame and passes this probe. That asymmetry
-is the reason the alert's check-list below ends at the allowlist with the
-frame's own address.
+One breakage it cannot see, said here rather than nowhere: the probe connects
+from a pod, so its packets arrive at the edge with the cluster CIDR as their
+source, while the frame arrives from the guest LAN. An allowlist that names
+the cluster CIDR but drops the frame's range fails the frame and passes this
+probe — the two sources are different facts, and only the household's own
+check (a browser on the frame's network) covers the frame's half of it.
 */ -}}
 {{- $ns := include "forecats.namespace" . -}}
 {{- $probe := include "forecats.probeName" . -}}
@@ -19,6 +20,38 @@ frame's own address.
 {{- $published := (fromYaml (include "forecats.publishedArtefacts" .)) -}}
 {{- $ruleRelease := required "prometheus.ruleReleaseLabel: the helm release whose Prometheus CR selects rules (spec.ruleSelector); nix supplies it from the release name the activation script renders kube-prometheus-stack with, because a rule the operator does not select can never fire" .Values.prometheus.ruleReleaseLabel -}}
 {{- $freshnessUrl := printf "http://%s/%s" (required "ingress.host" .Values.ingress.host) $published.freshness -}}
+{{- /* How long a healthy probe may be silent before this rule pages: one
+schedule interval plus one Job's whole lifetime, asserted below — a threshold
+inside that fires every hour on a healthy probe, which is the same silence as
+an alert that never fires. It is the coverage for the two failure shapes the
+failed-Job metric does not see: a CronJob that stops scheduling entirely, and
+a Job killed by its own activeDeadlineSeconds, whose pods die Running and
+leave kube_job_status_failed counting zero failed pods. */ -}}
+{{- $staleness := int (required "probe.staleAfterSeconds: the bound on how long a silent probe may read as healthy" .Values.probe.staleAfterSeconds) -}}
+{{- $deadline := 120 -}}
+{{- $schedule := trim (required "probe.schedule" .Values.probe.schedule) -}}
+{{- $fields := splitList " " (trimAll " " (replace "\t" " " $schedule)) -}}
+{{- $fields = without $fields "" -}}
+{{- $interval := eq (index $fields 1) "*" | ternary 3600 86400 -}}
+{{- if le $staleness (add $interval $deadline) -}}
+{{- fail (printf "probe.staleAfterSeconds is %d s, which does not clear one schedule interval (%d s) plus one Job's activeDeadlineSeconds (%d s) = %d s — a healthy probe is silent for up to that long, so the staleness rule would fire on the schedule. Raise probe.staleAfterSeconds above %d." $staleness $interval $deadline (add $interval $deadline) (add $interval $deadline)) -}}
+{{- end -}}
+{{- /* The staleness expression's selectors, and the labels the pinned
+kube-state-metrics collector puts on kube_cronjob_* series — asserted the way
+nightly-alerts.yaml asserts its own, because a selector written against a
+label the collector does not carry matches nothing and the alert reads as
+coverage while selecting silence. */ -}}
+{{- $lastSuccessSelector := printf "kube_cronjob_status_last_successful_time{namespace=\"%s\",cronjob=\"%s\"}" $ns $probe -}}
+{{- $createdSelector := printf "kube_cronjob_created{namespace=\"%s\",cronjob=\"%s\"}" $ns $probe -}}
+{{- $cronjobMetricLabels := list "cronjob" "namespace" -}}
+{{- range $selector := list $lastSuccessSelector $createdSelector -}}
+{{- range $matcher := regexFindAll "[a-zA-Z_][a-zA-Z0-9_]*=" $selector -1 -}}
+{{- $label := trimSuffix "=" $matcher -}}
+{{- if not (has $label $cronjobMetricLabels) -}}
+{{- fail (printf "the kube_cronjob_* selector %q matches on %q, which the pinned kube-state-metrics collector does not carry on CronJob series — it would select nothing and the staleness rule would read as coverage while reporting silence." $selector $label) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- /*
 The selector is built from the CronJob's own name and then tested against the
 names Kubernetes actually generates and the names this chart must never page
@@ -80,9 +113,50 @@ spec:
               `.mjolnir` zone (the probe's nslookup step, against the same
               resolver the frame asks), the traefik edge on the node's port 80,
               the ingress Host routing, the Middleware allowlist — including
-              the one case this probe cannot see, a range list that names the
-              node's own network but drops the frame's — the viewer pod and its
-              service, and only then the file itself (a fresh
+              the one case this probe cannot see, a range list that admits the
+              cluster CIDR but drops the frame's own range — the viewer pod and
+              its service, and only then the file itself (a fresh
               {{ $freshnessUrl }} with a failing probe is a path problem, not a
               nightly one). The nightly's own health is what
               ForecatsPanelNotDrawn answers.
+
+        - alert: ForecatsPanelProbeSilent
+          # The probe's own silence, rather than its failure: a CronJob that
+          # stops scheduling, and a Job killed by its activeDeadlineSeconds
+          # (its pods die Running, so kube_job_status_failed counts zero),
+          # both read as health on the rule above. This measures the CronJob's
+          # last success the way ForecatsPanelNotDrawn measures the nightly's,
+          # with the same two fallbacks for a probe that has never succeeded
+          # (measured from creation, so a fresh install is not paged before
+          # its first hour) and for a probe deleted outright.
+          expr: |
+            (
+              time()
+              - (
+                  max({{ $lastSuccessSelector }})
+                  or max({{ $createdSelector }})
+                  or vector(0)
+                )
+            ) > {{ $staleness }}
+          for: 10m
+          labels:
+            severity: warning
+            forecats_namespace: {{ $ns | quote }}
+            forecats_probe: {{ $probe | quote }}
+          annotations:
+            summary: "the forecats panel-path probe has stopped answering"
+            description: >-
+              The {{ $probe }} CronJob has not recorded a successful run for
+              {{`{{ $value | humanizeDuration }}`}}, against a threshold of
+              {{ $staleness }} s — one schedule interval plus one Job's
+              lifetime. Two shapes produce this without any failed Job:
+              the CronJob stopped scheduling (suspended, renamed, deleted —
+              the same absences ForecatsPanelNotDrawn names for the nightly)
+              and a Job killed by its own {{ $deadline }} s
+              activeDeadlineSeconds before any pod could fail, which is the
+              cold-pull path: a pinned digest that takes longer than the
+              deadline to fetch dies this way. Check the CronJob's schedule
+              and suspension, then the image pull (a registry throttle is the
+              usual cause of a deadline kill), then kube-state-metrics. The
+              failure-path detail, when Jobs do run and fail, is what
+              ForecatsPanelPathProbeFailed answers.

@@ -56,12 +56,17 @@ data:
 
 
     def fetch(path, timeout=20):
-        """GET <path> on the edge, routed by the Host header, like the frame."""
+        """GET <path> on the edge, routed by the Host header, like the frame.
+
+        Returns the body bytes; urlopen raises HTTPError on any non-2xx, so a
+        status check after the call would be dead code — failure is always an
+        exception here, and every exception is a probe failure.
+        """
         url = "http://%s:%s%s" % (NODE_IP, EDGE_PORT, path)
         request = urllib.request.Request(url, headers={"Host": HOST})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.status, response.read()
+                return response.read()
         except Exception as problem:
             fail("GET %s (Host: %s) from the edge: %s: %s" %
                  (path, HOST, type(problem).__name__, problem))
@@ -82,7 +87,7 @@ data:
             fail("nslookup is not in the image; the DNS step cannot run")
         except subprocess.TimeoutExpired:
             fail("nslookup %s %s timed out" % (HOST, RESOLVER))
-        addresses = re.findall(r"(?:Address(?: \d+)?|Address):\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})",
+        addresses = re.findall(r"Address(?: \d+)?:\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})",
                                lookup.stdout)
         candidates = [address for address in addresses if address != RESOLVER]
         if not candidates:
@@ -93,9 +98,7 @@ data:
 
     addresses = resolver_answers()
 
-    status, body = fetch("/%s" % GALLERY_NAME)
-    if status != 200:
-        fail("the gallery manifest answered HTTP %d" % status)
+    body = fetch("/%s" % GALLERY_NAME)
     try:
         gallery = json.loads(body)
         days = gallery["days"]
@@ -107,11 +110,9 @@ data:
             raise KeyError("unrecognised shape")
     except (ValueError, KeyError, IndexError, TypeError):
         fail("the gallery manifest is not the shape the viewer publishes "
-             "(status %d, %.120r)" % (status, body))
+             "(%.120r)" % (body,))
 
-    status, body = fetch("/%s" % eink_file)
-    if status != 200:
-        fail("the device file %s answered HTTP %d" % (eink_file, status))
+    body = fetch("/%s" % eink_file)
     if not body.startswith(PNG_MAGIC):
         fail("the device file %s is not a PNG (starts %.16r)" % (eink_file, body))
     if len(body) < MIN_EINK_BYTES:

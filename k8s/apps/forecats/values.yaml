@@ -319,20 +319,24 @@ ingress:
   # The client networks that may ask for the panel, enforced by the Middleware
   # templates/middleware.yaml attaches to this Ingress. Traefik's ipAllowList
   # denies every range not named: the household LAN is here because the frame,
-  # the household's own devices and the node itself (which the panel probe
-  # asks through, from its own host IP) are in it; the guest LAN
-  # (10.0.20.0/24) is here because the household chose, 2026-12-14, to show
-  # the panel to guest devices — deleting that line is how they are kept out
-  # again, and it is a decision about the household's walls, not an accident
-  # of the list. The tailnet range is here because the node is reachable over
-  # the tailnet and a tailnet client's source address is its 100.x address,
-  # not its LAN one. This is network segmentation, not authentication: a
-  # credential is still not in the path, and the grant's wording in
-  # templates/ingress.yaml is unchanged by it.
+  # the household's own devices and the node itself are in it; the cluster
+  # CIDR is here because the panel probe connects from a pod, whose packets
+  # arrive at the edge with the pod's cluster address preserved through the
+  # hostPort DNAT — services.k3s.clusterCidr owns that value and this is its
+  # only other reader; the guest LAN (10.0.20.0/24) is here because the
+  # household chose, 2026-12-14, to show the panel to guest devices —
+  # deleting that line is how they are kept out again, and it is a decision
+  # about the household's walls, not an accident of the list. The tailnet
+  # range is here because the node is reachable over the tailnet and a
+  # tailnet client's source address is its 100.x address, not its LAN one.
+  # This is network segmentation, not authentication: a credential is still
+  # not in the path, and the grant's wording in templates/ingress.yaml is
+  # unchanged by it.
   allowSourceRanges:
     - 10.0.0.0/24
     - 10.0.20.0/24
     - 100.64.0.0/10
+    - 10.42.0.0/16
 
 probe:
   # The panel's read path, walked on a schedule. ForecatsPanelNotDrawn watches
@@ -343,6 +347,14 @@ probe:
   # CronJob fetches today's device file the way the e-ink frame does, once an
   # hour, and its failed Jobs are what ForecatsPanelPathProbeFailed reads.
   name: forecats-panel-probe
+  # How long a healthy probe is silent: one interval plus one Job's whole
+  # lifetime, with headroom. templates/probe-alerts.yaml refuses a threshold
+  # that does not clear both, because one that sits inside them fires every
+  # hour — the same silence as an alert that never fires. This is what pages
+  # when the CronJob itself stops scheduling or a Job is killed by its
+  # activeDeadlineSeconds before kube-state-metrics records a failed pod:
+  # both produce silence, and silence reads as health.
+  staleAfterSeconds: 7200
   # Every hour, on the hour. At 01:00–04:40 the newest day is yesterday and
   # that is still a healthy answer, so no window around the nightly is needed.
   schedule: "0 * * * *"

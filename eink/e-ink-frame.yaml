@@ -20,16 +20,10 @@
 # 01:00 + run.deadlineSeconds (13200 s) = 04:40, so the device fetches at 04:50
 # and again at 05:00 (a failed first attempt gets one retry inside the window),
 # clearing the worst case by ten minutes. Move the fetch times only with that
-# value (k8s/apps/forecats/values.yaml), not by preference. Two bounds close
-# every other path the day can go down: an SNTP sync landing past 05:02 (a slow
-# RTC wake plus a forward correction, or a mid-day manual wake) fetches and then
-# sleeps about a minute after the draw, and a boot that stays awake for 27
-# minutes sleeps regardless — the device is never awake longer than that, so a
-# skipped schedule or an unreach-able NTP server costs a stale day, not a
-# drained battery. A failed fetch leaves the previous picture on the panel,
-# which is the right failure: the nightly's own alerting
-# (ForecatsPanelNotDrawn) is what tells the household the wall stopped
-# updating.
+# value (k8s/apps/forecats/values.yaml), not by preference. What the other
+# wake paths do — the past-window sync, the 27-minute bound, the unsynced
+# clock's refusal — is told once, in eink/README.md's "The day" section, next
+# to the reasons; the YAML only adds what the config alone can say.
 
 esphome:
   name: forecats-frame
@@ -162,11 +156,7 @@ image:
           then:
             - delay: 90s
             - logger.log: "Fetch landed past the scheduled window; sleeping until 04:45"
-            - light.turn_off: onboard_led
-            - deep_sleep.enter:
-                id: deep_sleep_ctrl
-                time_id: ntp_time
-                until: "04:45:00"
+            - script.execute: sleep_until_morning
 
 time:
   - platform: sntp
@@ -224,12 +214,7 @@ time:
                 lambda: 'return id(panel_fetched);'
               then:
                 - delay: 90s
-                - logger.log: "Entering deep sleep until 04:45"
-                - light.turn_off: onboard_led
-                - deep_sleep.enter:
-                    id: deep_sleep_ctrl
-                    time_id: ntp_time
-                    until: "04:45:00"
+                - script.execute: sleep_until_morning
 
 script:
   - id: update_battery_status
@@ -252,9 +237,10 @@ script:
           condition:
             lambda: 'return id(ntp_time).now().is_valid();'
           then:
-            # set_url's own `update` defaults to true: it starts the download,
-            # and an extra component.update on top would be a second start
-            # racing it (the reviewer verified the generated update_if(true)).
+            # set_url's own `update` defaults to true — it renders an
+            # update_if(true) in the generated C++, so the download starts
+            # there, and an extra component.update on top would be a second
+            # start racing it.
             - online_image.set_url:
                 id: forecats_image
                 url: !lambda |-
@@ -275,17 +261,25 @@ script:
           then:
             - script.execute: fetch_todays_panel
 
-  # Boot + 27 minutes is the hard bound on any wake; see the on_boot comment.
-  - id: sleep_bound
+  # The deep-sleep tail every wake ends with, with one home: the 04:45 target
+  # is stated once here and the button list in the README agrees, so a change
+  # to either is one edit.
+  - id: sleep_until_morning
     mode: single
     then:
-      - delay: 27min
-      - logger.log: "27-minute wake bound reached; entering deep sleep"
       - light.turn_off: onboard_led
       - deep_sleep.enter:
           id: deep_sleep_ctrl
           time_id: ntp_time
           until: "04:45:00"
+
+  # Boot + 27 minutes is the hard bound on any wake; see the on_boot comment.
+  - id: sleep_bound
+    mode: single
+    then:
+      - delay: 27min
+      - logger.log: "27-minute wake bound reached"
+      - script.execute: sleep_until_morning
 
 # BUTTON LOGIC
 # Green button is deep sleep wakeup
@@ -315,11 +309,16 @@ binary_sensor:
       then:
         - logger.log: "Sleep Until 04:45 Button Pressed"
         - delay: 10s
-        - light.turn_off: onboard_led
-        - deep_sleep.enter:
-            id: deep_sleep_ctrl
-            time_id: ntp_time
-            until: "04:45:00"
+        # deep_sleep's `until` against a clock that has never synced is
+        # version-dependent behaviour, so an unsynced clock refuses — the
+        # wake bound reclaims the device 27 minutes after boot either way.
+        - if:
+            condition:
+              lambda: 'return id(ntp_time).now().is_valid();'
+            then:
+              - script.execute: sleep_until_morning
+            else:
+              - logger.log: "Clock never synced; staying awake until the wake bound"
 
 deep_sleep:
   id: deep_sleep_ctrl # Green button
