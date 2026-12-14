@@ -8,6 +8,8 @@ from datetime import UTC, date, datetime
 import pytest
 from forecats_pipeline import caption_stage
 from forecats_pipeline.caption_stage import (
+    _INDOOR_NIGHT_SKY_LIGHT,
+    _INDOOR_SKY_LIGHT,
     _NIGHT_SKY_LIGHT,
     _PLAYS,
     _BACKGROUNDS,
@@ -232,6 +234,62 @@ def test_a_clear_evening_is_not_asked_for_a_blue_sky():
 def test_every_day_sky_has_a_night_counterpart():
     """A summary missing from the night table would silently render as daytime."""
     assert _SKY_LIGHT.keys() == _NIGHT_SKY_LIGHT.keys()
+    assert _INDOOR_SKY_LIGHT.keys() == _NIGHT_SKY_LIGHT.keys()
+    assert _INDOOR_NIGHT_SKY_LIGHT.keys() == _SKY_LIGHT.keys()
+
+
+# The nouns that put the weather on the floor: a ground-wet noun in an indoor
+# caption is what the renderer read as a floor feature, and the reason the whole
+# sky came indoors on days like Dec 3.
+GROUND_WET_NOUNS = ("puddle", "glossy", "wet surface", "blanketing the ground", "glazing everything")
+
+
+def indoor_scene(**over):
+    """A scene whose Setting places it inside, with the dry floor the brief must name."""
+    from forecats_pipeline.contracts import Scene
+
+    base = dict(
+        activity="batting raindrops off the window",
+        foreground="both on hind legs at the glass",
+        background="a living room, a rag rug over dry wooden boards",
+        setting="indoors",
+    )
+    return Scene(**{**base, **over})
+
+
+def test_an_indoor_rainy_day_reads_the_weather_through_the_window():
+    """The forecast is keyed by the Setting: indoors gets the glass, never the ground."""
+    day = context()
+    outdoor = _draft_caption(day, two_pets(), table_scene(day, two_pets())).text
+    indoor = _draft_caption(day, two_pets(), indoor_scene()).text
+
+    forecast = [line for line in indoor.splitlines() if "The forecast:" in line][0]
+    assert "window" in forecast or "glass" in forecast
+    assert not any(noun in indoor.casefold() for noun in GROUND_WET_NOUNS), indoor
+    # The outdoor caption keeps the phrasing where the weather is.
+    assert "rippled puddles" in outdoor
+
+
+def test_an_indoor_night_rainy_day_also_reads_through_the_window():
+    """Night changes the light, not the medium: indoors after dark is still the glass."""
+    day = context(weather=weather(condition=WeatherCondition.RAIN, is_daylight_at_panel_time=False))
+
+    indoor = _draft_caption(day, two_pets(), indoor_scene()).text
+
+    forecast = [line for line in indoor.splitlines() if "The forecast:" in line][0]
+    assert "window" in forecast or "glass" in forecast
+    assert not any(noun in indoor.casefold() for noun in GROUND_WET_NOUNS), indoor
+
+
+def test_an_indoor_caption_of_any_sky_never_names_wet_ground():
+    """Every sky's indoor phrasing is the window's, so no condition can leak the ground in."""
+    spellings = {condition.value for condition in WeatherCondition}
+
+    assert spellings <= set(_INDOOR_SKY_LIGHT), spellings - set(_INDOOR_SKY_LIGHT)
+    assert spellings <= set(_INDOOR_NIGHT_SKY_LIGHT), spellings - set(_INDOOR_NIGHT_SKY_LIGHT)
+    for table in (_INDOOR_SKY_LIGHT, _INDOOR_NIGHT_SKY_LIGHT):
+        for sky, phrase in table.items():
+            assert not any(noun in phrase.casefold() for noun in GROUND_WET_NOUNS), f"{sky}: {phrase}"
 
 
 def test_two_festivals_one_day_do_not_list_the_same_lamp_twice():

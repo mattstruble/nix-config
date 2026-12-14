@@ -351,6 +351,14 @@ def test_the_instructions_keep_bodies_grounded_and_briefs_single_frame():
     assert "Write one frozen moment" in ACTIVITY_INSTRUCTIONS
 
 
+def test_the_instructions_require_a_dry_floor_material_for_an_indoor_setting():
+    """The renderer follows nouns: a named dry floor holds where a prohibition does not."""
+    assert "dry floor material" in ACTIVITY_INSTRUCTIONS
+    assert "wooden boards" in ACTIVITY_INSTRUCTIONS
+    assert "a rag rug" in ACTIVITY_INSTRUCTIONS
+    assert "tiles" in ACTIVITY_INSTRUCTIONS
+
+
 def test_the_answer_form_names_the_setting_first():
     """Setting is the sixth field and the first word of the answer."""
     assert "Setting: <indoors or outdoors" in ACTIVITY_INSTRUCTIONS

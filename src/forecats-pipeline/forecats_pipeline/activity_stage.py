@@ -111,6 +111,9 @@ ACTIVITY_INSTRUCTIONS = (
     "while the same brief buried under the identities kept them sitting.\n"
     "- A quiet day is allowed: watching the rain from a window ledge is a fine "
     "answer. Most days, though, have something in their paws.\n"
+    "- When the Setting is indoors, the Background names the dry floor material "
+    "the cats are on — wooden boards, a rag rug, tiles — as a noun: the renderer "
+    "follows nouns, and a named dry floor holds where a prohibition does not.\n"
 
     "- Half the days are mundane (waiting, shopping, commuting, tidying) and half "
     "are exciting (snowball fights, festivals, games).\n"

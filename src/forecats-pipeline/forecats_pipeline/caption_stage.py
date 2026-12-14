@@ -159,6 +159,24 @@ _SKY_LIGHT = {
     "unknown": "ambiguous light, the sky half seen through cloud",
 }
 
+# The same weather read from indoors: the forecast describes it through the
+# glass, because the ground-wet nouns above were read as floor features — an
+# indoor rainy-day caption said "rippled puddles" and the renderer put the
+# ripples on the floor. The keys are the same conditions as the tables below.
+_INDOOR_SKY_LIGHT = {
+    "clear": "bright warm sunlight streaming through the window",
+    "mainly-clear": "soft warm sunlight under a mostly clear sky seen through the window",
+    "partly-cloudy": "dappled sunlight moving across the room as cloud drifts past the window",
+    "overcast": "cool even light through the window under a heavy grey sky",
+    "fog": "the world beyond the window gone soft and hazy with mist",
+    "drizzle": "fine rain streaking the window",
+    "rain": "steady rain streaking the window, the gutters running beyond the glass",
+    "freezing-precipitation": "sleet ticking against the window and icing the glass",
+    "snow": "falling snow beyond the window, hushing the world outside",
+    "thunderstorm": "a flash of lightning beyond the window and a dark electric sky",
+    "unknown": "ambiguous light, the sky half seen through cloud beyond the window",
+}
+
 # The same weather after dark. A separate table rather than a suffix, because
 # night changes what the light is without changing what falls from the sky.
 _NIGHT_SKY_LIGHT = {
@@ -173,6 +191,20 @@ _NIGHT_SKY_LIGHT = {
     "snow": "snow falling quietly through the glow of a porch light",
     "thunderstorm": "lightning splitting a black sky",
     "unknown": "the sky half seen through night cloud",
+}
+
+_INDOOR_NIGHT_SKY_LIGHT = {
+    "clear": "cool moonlight through the window and a deep blue sky scattered with stars",
+    "mainly-clear": "moonlight thinning through high cloud beyond the window",
+    "partly-cloudy": "moonlight at the window opening and closing behind drifting cloud",
+    "overcast": "flat dim light through the window under a low grey night sky",
+    "fog": "mist beyond the window, the far shapes gone soft in the dark",
+    "drizzle": "fine rain streaking the window, glinting in the lamplight outside",
+    "rain": "rain running down the window through pools of lamplight beyond the glass",
+    "freezing-precipitation": "sleet ticking against the window under a streetlight outside",
+    "snow": "snow falling beyond the window through the glow of a porch light",
+    "thunderstorm": "lightning splitting a black sky beyond the window",
+    "unknown": "the sky half seen through night cloud beyond the window",
 }
 
 # Where the day happens, per sky. Written out because the model is otherwise
@@ -443,7 +475,7 @@ def draft_caption(
         composition_clause=composition_clause,
         date=context.for_day.strftime("%-d %B %Y"),
         location=location,
-        weather=_forecast(weather),
+        weather=_forecast(weather, scene.setting),
         occasion=_occasion(context.occasions),
         background=(
             f"{scene.setting} — {scene.background}" if scene.setting else scene.background
@@ -534,8 +566,16 @@ def _consistency(household: Household) -> str:
     return "Rules about who is who:\n" + "\n".join(f"- {rule}" for rule in negatives) + "\n"
 
 
-def _forecast(weather: WeatherToday) -> str:
-    table = _SKY_LIGHT if weather.is_daylight_at_panel_time else _NIGHT_SKY_LIGHT
+def _forecast(weather: WeatherToday, setting: str) -> str:
+    # Keyed by the scene's Setting: an indoor scene is told the weather through
+    # the window, and never the ground-wet nouns, whose ripple and sheen the
+    # renderer reads as floor features.
+    if setting.casefold() == "indoors":
+        table = (
+            _INDOOR_SKY_LIGHT if weather.is_daylight_at_panel_time else _INDOOR_NIGHT_SKY_LIGHT
+        )
+    else:
+        table = _SKY_LIGHT if weather.is_daylight_at_panel_time else _NIGHT_SKY_LIGHT
     light = table.get(weather.summary.casefold(), table["unknown"])
     return f"{weather.summary.replace('-', ' ')}, {light}"
 
