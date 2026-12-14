@@ -446,7 +446,9 @@ def draft_caption(
         location=location,
         weather=_forecast(weather),
         occasion=_occasion(context.occasions),
-        background=scene.background,
+        background=(
+            f"{scene.setting} — {scene.background}" if scene.setting else scene.background
+        ),
         style=style,
     )
     return Caption(text=text, template_hash=template_hash(), style=style)

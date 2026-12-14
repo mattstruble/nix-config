@@ -652,6 +652,31 @@ def test_the_household_pins_amber_eyes_and_two_cats():
     )
 
 
+def test_the_setting_line_reflects_scene_setting_when_present():
+    """scene.setting is prefixed to the background in the Setting: line."""
+    from forecats_pipeline.contracts import Scene
+
+    invented = Scene(
+        activity="Building a snow cat",
+        foreground="The two of them wearing red knit scarves",
+        background="a snow-covered front garden with a picket fence",
+        setting="outdoors",
+    )
+    caption = _draft_caption(context(), two_pets(), invented)
+
+    assert "Setting: outdoors — a snow-covered front garden" in caption.text
+
+
+def test_the_setting_line_falls_back_to_background_when_setting_is_empty():
+    """A table scene carries no setting; the background alone fills the Setting: line."""
+    caption = draft_caption(context(), two_pets())  # table_scene has no setting
+    setting_line = caption.text.split("Setting: ")[1].split("\n")[0]
+
+    assert not setting_line.startswith("indoors")
+    assert not setting_line.startswith("outdoors")
+    assert "garden" in setting_line or "yard" in setting_line or "pavement" in setting_line
+
+
 def test_the_identity_order_rotates_so_neither_cat_owns_the_left():
     """First-mentioned goes left: Milo was first in every list and owned the left half of a week."""
     household = load_household(HOUSEHOLD_FILE)

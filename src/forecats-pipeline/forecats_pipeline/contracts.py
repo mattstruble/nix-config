@@ -348,10 +348,11 @@ class Scene:
     # cat. Chosen per day by whoever invents the scene; the caption's default
     # is for the table scene, which has nobody to ask.
     composition: str = ""
-    # Where the scene takes place, `indoors` or `outdoors`. The generator's
-    # answer names it first so it frames the rest of the brief; a scene the
-    # generator did not answer for (the table's, or a cache written before the
-    # field existed) carries the empty string.
+    # Where the scene takes place, `indoors` or `outdoors`. The caption stage
+    # reads this when non-empty and prefixes it to the background in the
+    # Setting: line of the artist prompt; a scene the generator did not answer
+    # for (the table's, or a cache written before the field existed) carries
+    # the empty string and the caption falls back to the background alone.
     setting: str = ""
 
     def __post_init__(self) -> None:
