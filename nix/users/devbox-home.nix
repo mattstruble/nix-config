@@ -102,6 +102,31 @@
                     contextWindow = 262144;
                   }
                   {
+                    id = "qwen4-35b";
+                    reasoning = true;
+                    contextWindow = 262144;
+                    compat.supportsReasoningEffort = true;
+                    # The reviewer tier's server config carries a vision
+                    # section (the strata-vision reader, PR #325); without
+                    # this, pi replaces every image with a text placeholder
+                    # before it reaches the gateway.
+                    input = [ "text" "image" ];
+                  }
+                  {
+                    id = "qwen4-35b-512k";
+                    reasoning = true;
+                    contextWindow = 524288;
+                    compat.supportsReasoningEffort = true;
+                    input = [ "text" "image" ];
+                  }
+                  {
+                    id = "qwen4-35b-1m";
+                    reasoning = true;
+                    contextWindow = 1048576;
+                    compat.supportsReasoningEffort = true;
+                    input = [ "text" "image" ];
+                  }
+                  {
                     id = "gemma-4-26b-a4b";
                     reasoning = false;
                     contextWindow = 131072;
