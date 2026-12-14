@@ -9,6 +9,8 @@ from forecats_pipeline.activity_stage import (
     ACTIVITY_INSTRUCTIONS,
     ActivityGenerator,
     _classify_setting,
+    _line_setting,
+    _outdoor_share,
 )
 from forecats_pipeline.caption_stage import _background_for
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday
@@ -164,6 +166,16 @@ def old_outdoor_line(offset: int) -> str:
         f"{night} Activity: Stacking snow on the fence rail {offset}, "
         "Foreground: both cats mid-stride in fresh snow, "
         "Background: a snow-covered front garden with a picket fence"
+    )
+
+
+def old_unplaced_line(offset: int) -> str:
+    """One night answered at a place no word list knows: not evidence either way."""
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Activity: Watching the ferries turn {offset}, "
+        "Foreground: both cats sit squarely, tails wrapped, "
+        "Background: the harbour at dusk, gulls wheeling above the boats"
     )
 
 
@@ -415,7 +427,7 @@ def test_an_unparseable_setting_is_classified_not_refused(tmp_path, monkeypatch)
     "background",
     [
         "a sparkling clean kitchen with two mugs on the sill",
-        "the counter dusted with frosting after the cake",
+        "the kitchen counter dusted with frosting after the cake",
         "the mudroom by the back door with the boots in a row",
     ],
     ids=["sparkling", "frosting", "mudroom"],
@@ -464,6 +476,35 @@ def test_the_thunderstorm_fallback_background_classifies_indoors():
     survives whole-word matching, and it is the view, not the place — the
     opening clause names the room and the scene is indoors."""
     assert _classify_setting(_background_for("thunderstorm", "winter")) == "indoors"
+
+
+def test_an_unplaced_background_is_neither_indoors_nor_outdoors():
+    """The word lists will always miss places the model invents — a harbour, a
+    station, a cinema. An unplaced Background is unclassified, not a default:
+    it leaves both sides of the share instead of counting as indoors."""
+    assert _classify_setting("the harbour at dusk, gulls wheeling above the boats") is None
+    assert _outdoor_share([old_outdoor_line(0), old_unplaced_line(1)]) == 1.0
+    assert _outdoor_share([old_unplaced_line(1), old_unplaced_line(2)]) is None
+
+
+def test_unplaced_nights_do_not_drag_the_window_below_the_floor(tmp_path, monkeypatch):
+    """A window of one garden day and three harbour nights was never indoors.
+
+    Counted as indoors they depressed the share past the floor and handed the
+    hard-outdoors brief to that window, and the correction was
+    self-reinforcing: the new night was another unlisted place, counted indoors
+    again. The unplaced nights leave the share, so it reads 1.0 and stays quiet.
+    """
+    seed_lines(
+        tmp_path,
+        [old_outdoor_line(0)] + [old_unplaced_line(offset) for offset in range(1, 4)],
+    )
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "Hard requirement" not in brief
 
 
 def test_a_repeated_scene_is_asked_once_more_and_a_new_answer_is_taken(tmp_path, monkeypatch):
@@ -681,6 +722,33 @@ def test_the_history_line_now_names_the_setting(tmp_path, monkeypatch):
 
     lines = json.loads((tmp_path / "activity-history.json").read_text())
     assert "Setting: outdoors" in lines[-1]
+
+
+def test_an_unplaceable_answer_leaves_no_indoors_stamp_in_history(tmp_path, monkeypatch):
+    """The share fix has to hold on the write side, not only the read side.
+
+    A night whose Background names a place no word list knows is remembered
+    without a Setting stamp: stamped "indoors", the line reads back as indoors
+    to _line_setting forever and the exclusion in _outdoor_share never sees the
+    night — the self-reinforcing loop the read-side fix alone would leave open.
+    The scene keeps the classifier's setting for its caption, so the sky table
+    it is drawn under is the one it always had; the guess does not become
+    history.
+    """
+    harbour_answer = (
+        "Activity: Watching the ferries turn, Foreground: both cats sit squarely, "
+        "tails wrapped, Background: the harbour at dusk, gulls wheeling above the boats"
+    )
+
+    scene = generator(tmp_path, Gateway(harbour_answer), monkeypatch).scene_for(
+        day(), two_pets()
+    )
+
+    assert scene is not None
+    assert scene.setting == "indoors"
+    lines = json.loads((tmp_path / "activity-history.json").read_text())
+    assert "Setting:" not in lines[-1]
+    assert _line_setting(lines[-1]) is None
 
 
 def test_the_instructions_still_offer_person_shaped_days():

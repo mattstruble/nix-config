@@ -200,7 +200,7 @@ _BACKGROUND_IN_LINE = re.compile(r"Background:\s*(.*?)(?:,\s*(?:Composition|Pose
 _ACTIVITY_IN_LINE = re.compile(r"Activity:\s*(.*?)(?:,\s*Foreground:|$)")
 
 
-def _line_setting(line: str) -> str:
+def _line_setting(line: str) -> str | None:
     named = _SETTING_IN_LINE.search(line)
     if named:
         return named.group(1)
@@ -209,14 +209,23 @@ def _line_setting(line: str) -> str:
 
 
 def _outdoor_share(history: list[str]) -> float | None:
-    """The outdoor share of the history window, or None when it holds no lines."""
-    settings = [_line_setting(line) for line in history]
+    """The outdoor share of the history window, or None when no line in it is
+    placed.
+
+    An unplaced Background — no word either list knows — leaves both sides of
+    the share: the word lists will always miss places the model invents, and
+    counting those lines indoors depresses the share and can hand the
+    hard-outdoors brief to a window that was never indoors.
+    """
+    settings = [setting for line in history if (setting := _line_setting(line))]
     if not settings:
         return None
     return sum(setting == "outdoors" for setting in settings) / len(settings)
 
 
-def _classify_setting(background: str) -> str:
+def _classify_setting(background: str) -> str | None:
+    """Where a Background places the scene, or None when it names no place
+    either word list knows — unclassified, not a third answer of its own."""
     lowered = background.casefold()
     head = lowered.split(",", 1)[0]
     # A room in the opening clause makes the scene indoors even when a later
@@ -224,7 +233,9 @@ def _classify_setting(background: str) -> str:
     # "the kitchen garden in spring" is not overridden.
     if _INDOOR_PLACE.search(head) and not _OUTDOOR_PLACE.search(head):
         return "indoors"
-    return "outdoors" if _OUTDOOR_PLACE.search(lowered) else "indoors"
+    if _OUTDOOR_PLACE.search(lowered):
+        return "outdoors"
+    return None
 
 
 # The words a field is compared on without: articles, conjunctions and the
@@ -417,10 +428,21 @@ class ActivityGenerator:
         # The pose rides in the history line so the no-repeat window covers it
         # too: a week of distinct activities around one repeated pose is still
         # a week of the same picture. The Setting rides with it so the outdoor
-        # share is read off what the night answered, not re-guessed.
+        # share is read off what the night answered, not re-guessed. An
+        # "indoors" whose Background no word list can place stays off the
+        # line: read back, the stamp is knowledge forever and depresses the
+        # share of nights that were never placed; unstamped, the night simply
+        # leaves the share.
+        guessed_indoors = (
+            scene.setting == "indoors" and _classify_setting(scene.background) is None
+        )
         line = (
             f"{for_day.isoformat()} "
-            + (f"Setting: {scene.setting}, " if scene.setting else "")
+            + (
+                ""
+                if guessed_indoors or not scene.setting
+                else f"Setting: {scene.setting}, "
+            )
             + f"Activity: {scene.activity}, "
             f"Foreground: {scene.foreground}, Background: {scene.background}"
             + (f", Composition: {scene.composition}" if scene.composition else "")
@@ -505,7 +527,12 @@ def _parse(answer: str) -> Scene | None:
     # they are does not need the model to have repeated the label back.
     setting = (parts.get("setting") or "").casefold()
     if setting not in _SETTINGS:
-        setting = _classify_setting(parts["background"])
+        # The caption keys its sky table off the Setting, so a Background the
+        # word lists cannot place still answers "indoors" here — the caption
+        # default this stage has always given. It is a rendering fallback, not
+        # knowledge: _remember keeps the guess out of the history line, so it
+        # never enters the outdoor share.
+        setting = _classify_setting(parts["background"]) or "indoors"
     parts["setting"] = setting
     fields = ("activity", "foreground", "background", "composition", "pose", "setting")
     return Scene(**{k: v for k, v in parts.items() if k in fields})
