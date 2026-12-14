@@ -63,6 +63,26 @@ models:
         - "--kv-grow"
         - "--max-context"
         - "1048576"
+      vision:
+        # CPU-resident reader: no VRAM next to the KV and the expert arena
+        # the decode benchmarks are measured against; a picture encode is
+        # seconds on this host's 64 threads, and resident means no unload
+        # between pictures.
+        exe: "@BUNDLE@/bin/strata-vision"
+        # A pre-staged PVC file, not bundle content: absent, the server
+        # strips --vision and comes up Ready as text-only (/health says
+        # images: false) - a rollout check must assert images: true.
+        mmproj: /data/qwen4-35b/mmproj-BF16.gguf
+        # unused by the own-tower reader, but the server's reader_args
+        # requires the key (a missing one exits the server).
+        model: /data/qwen4-35b/UD-Q4_K_XL/q4kxl-trunk40.gguf
+        gpu: false
+        threads: 32
+        # 1024 = the engine's own --vision-max-pixels default budget
+        # (1,048,576 px, ~1024x1024): the CPU default of 300 would clamp a
+        # screenshot to ~554x554. A 0 would mean no limit - #3690 saw one
+        # picture become 93,700 image tokens through an unclamped config.
+        max_tokens: 1024
       cwd: /data/qwen4-35b/UD-Q4_K_XL
       tokenizer: /data/qwen4-35b/UD-Q4_K_XL/pack-q4kxl/tokenizer
       model_name: qwen4-35b-1m

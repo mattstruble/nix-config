@@ -117,6 +117,17 @@ spec:
             # value must match the mountPath below.
             - name: STRATA_Q4_CONFIG
               value: /strata-config/strata-{{ $tag }}.json
+            {{- if $.m.strataConfig.vision }}
+            # v0.2.29 starts the reader BEFORE the engine (it waits for the
+            # reader's READY line first), so a wedged reader eats into the
+            # same wake the swapper's coldStartSeconds budgets. The 300s
+            # default is a whole wake budget by itself; the own-tower load of
+            # the 0.9 GB mmproj measured ~1s, so 20s leaves the engine's share
+            # of the 240s budget intact and turns a wedged reader into the
+            # server's text-only degrade instead of a wake timeout.
+            - name: STRATA_VISION_READY_S
+              value: "20"
+            {{- end }}
             {{- else }}
             # Upstream's entrypoint execs setup.py, which then stays PID 1 with no
             # SIGTERM handler: every rollout SIGKILLs the engine mid-generation
