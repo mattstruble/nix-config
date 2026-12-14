@@ -12,6 +12,7 @@ from forecats_pipeline.caption_stage import (
     _PLAYS,
     _BACKGROUNDS,
     _SKY_LIGHT,
+    _background_for,
     COMPOSITION_BY_RENDITION,
     PANEL_STYLE,
     draft_caption as _draft_caption,
@@ -19,7 +20,7 @@ from forecats_pipeline.caption_stage import (
     template_hash,
 )
 from conftest import two_pets
-from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, _classify_setting
 from forecats_pipeline.contracts import Household, Pet
 from forecats_pipeline.contracts import BANNER, PANEL, RENDITIONS, Rendition
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday, day_seed
@@ -555,11 +556,58 @@ def test_a_surface_this_stage_has_no_frame_for_is_refused():
 
 def test_the_weather_is_told_where_it_happens():
     """Rain that lands on the living-room floor is the model reading the sky's
-    phrase as interior decor: the caption states the boundary."""
+    phrase as interior decor: the caption states the boundary.
+
+    The boundary is where the weather is, not where the cats are: the old
+    wording made indoors the default in every caption and the sky the far side
+    of glass, and 21 of 23 panels came out indoors.
+    """
     caption = draft_caption(context(), two_pets())
 
     assert "The weather happens outside" in caption.text
-    assert "never indoors" in caption.text
+    assert "indoors unless" not in caption.text
+    assert "may be set indoors or" in caption.text
+
+
+def test_the_fallback_backgrounds_can_still_take_the_cats_out():
+    """A fallback night has no brief to force it out, so the table itself must be
+    able to reach the half-outdoor target: no sky's default is a room with a
+    window. The thunderstorm is the exception the pipeline's exemption shares —
+    its day may stay indoors.
+    """
+    for sky in _BACKGROUNDS:
+        if sky == "thunderstorm":
+            continue
+        for season in ("winter", "spring", "summer", "autumn", "any"):
+            background = _background_for(sky, season)
+            assert _classify_setting(background) == "outdoors", f"{sky}/{season}: {background}"
+
+
+# The furniture a fallback play must not name on a sky whose background is
+# outdoors: the caption puts the Setting and the foreground in one prompt, so a
+# room noun beside a garden background sends the model two places at once. The
+# list is words, not a classifier — a play may name a prop the list misses and
+# still be indoors, which is why the sky it guards is the whole table's.
+INDOOR_NOUNS = (
+    "sofa", "windowsill", "window ledge", "radiator", "bookshelf", "by the fire",
+    "blanket fort", "cushion", "armchair", "best chair", "laundry", "warm room",
+    "living room", "up the wall", "the rug",
+)
+
+
+def test_no_fallback_play_on_an_outdoor_sky_is_indoor():
+    """A background moved outdoors drags its plays with it.
+
+    "In a snow-covered yard" beside "from a warm room" is the contradiction the
+    reworded defaults exist to end. The thunderstorm is the exempt sky: its
+    brief never carries the outdoors requirement and its plays stay indoors.
+    """
+    for sky, by_season in _PLAYS.items():
+        if sky == "thunderstorm":
+            continue
+        for play in (p for group in by_season.values() for p in group):
+            named = [noun for noun in INDOOR_NOUNS if noun in play.casefold()]
+            assert not named, f"{sky} play names {named}: {play}"
 
 
 def test_the_identities_carry_who_the_cats_are():

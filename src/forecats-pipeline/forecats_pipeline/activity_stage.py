@@ -51,8 +51,11 @@ SCENE_CALLS_PER_NIGHTLY = 2
 
 
 # Upstream's heuristics, kept because they are the part that produces variety
-# rather than merely producing text. The indoor/outdoor split by season and the
-# mundane/exciting split are what stop every day becoming a greeting card.
+# rather than merely producing text. The mundane/exciting split and the outdoor
+# heuristics are what stop every day becoming a greeting card; the indoor/outdoor
+# balance itself is not asked of the model here — the pipeline computes the
+# outdoor share of the history and puts the hard requirement in the brief when
+# the window has run too far indoors.
 ACTIVITY_INSTRUCTIONS = (
     "You are writing the composition brief for one panel of a daily illustrated "
     "weather card starring the pets named below. Choose one thing they do together.\n"
@@ -74,10 +77,13 @@ ACTIVITY_INSTRUCTIONS = (
     "stands, who crouches, which paw works what>\n"
     "\n"
     "Heuristics:\n"
-    "- Most days the pets do human-like activities — shopping, cooking, "
-    "decorating, working at a desk, playing board games, tending plants. "
-    "Pet-like ones are fine occasionally, but a week of only pet activities "
-    "is too narrow.\n"
+    "- Bad weather does not force the cats indoors. Rain boots and puddles, "
+    "snow shovelling, the porch under an umbrella, a summer sprinkler and "
+    "raking leaves are answers on any day of the year.\n"
+    "- Most days the pets do activities a person would recognise — shopping, "
+    "cooking, decorating, working at a desk, playing board games — but "
+    "pet-like days and outdoor days belong too: a week of any one kind is "
+    "too narrow.\n"
     "- The activity must involve all of them at once, not each on their own.\n"
     "- Prefer hands-on: carrying, building, pulling, digging, wearing, stealing, "
     "chasing. Name what they are holding or wearing, because props are what make "
@@ -148,6 +154,34 @@ _OUTDOOR_WORDS = (
 )
 
 _SETTINGS = ("indoors", "outdoors")
+
+# How far below an even split the outdoor share of the history window may fall
+# before today's brief carries the hard outdoors requirement. Half is the
+# target; the floor is where the correction starts, not where it ends.
+_OUTDOOR_SHARE_FLOOR = 0.4
+
+# The Setting a history line names, and the Background it places the scene by.
+# Lines written since the Setting field landed answer the first directly; older
+# lines are placed from their Background the same way an answer without the
+# field is.
+_SETTING_IN_LINE = re.compile(r"Setting:\s*(indoors|outdoors)")
+_BACKGROUND_IN_LINE = re.compile(r"Background:\s*(.*?)(?:,\s*(?:Composition|Pose):|$)")
+
+
+def _line_setting(line: str) -> str:
+    named = _SETTING_IN_LINE.search(line)
+    if named:
+        return named.group(1)
+    background = _BACKGROUND_IN_LINE.search(line)
+    return _classify_setting(background.group(1) if background else line)
+
+
+def _outdoor_share(history: list[str]) -> float | None:
+    """The outdoor share of the history window, or None when it holds no lines."""
+    settings = [_line_setting(line) for line in history]
+    if not settings:
+        return None
+    return sum(setting == "outdoors" for setting in settings) / len(settings)
 
 
 def _classify_setting(background: str) -> str:
@@ -221,8 +255,9 @@ class ActivityGenerator:
             return Scene(**self._cache[key])
 
         scene: Scene | None = None
+        outdoors_required = self._outdoors_required(context)
         for _attempt in range(SCENE_CALLS_PER_NIGHTLY):
-            scene = self._ask(context, household, upcoming)
+            scene = self._ask(context, household, upcoming, outdoors_required)
             # A parse failure ends the night here: there is no parsed scene to
             # check against the history, and the table is the fallback.
             if scene is None:
@@ -236,15 +271,27 @@ class ActivityGenerator:
         self._remember(context.for_day, scene)
         return scene
 
+    def _outdoors_required(self, context: DayContext) -> bool:
+        """True when the history window has run too far indoors for today.
+
+        A thunderstorm day is exempt: the sky itself is the reason to be in,
+        and forcing the cats out into it is a worse picture than the fort.
+        """
+        if context.weather is not None and context.weather.summary == "thunderstorm":
+            return False
+        share = _outdoor_share(self._history[-self._history_length :])
+        return share is not None and share < _OUTDOOR_SHARE_FLOOR
+
     def _ask(
         self,
         context: DayContext,
         household: Household,
         upcoming: tuple[str, ...],
+        outdoors_required: bool = False,
     ) -> Scene | None:
         weather = context.weather
         request = (
-            f"{_brief(context, household, weather, upcoming)}\n\n"
+            f"{_brief(context, household, weather, upcoming, outdoors_required)}\n\n"
             f"Already used:\n{self._recent()}"
         )
         body = {
@@ -292,9 +339,12 @@ class ActivityGenerator:
     def _remember(self, for_day: date, scene: Scene) -> None:
         # The pose rides in the history line so the no-repeat window covers it
         # too: a week of distinct activities around one repeated pose is still
-        # a week of the same picture.
+        # a week of the same picture. The Setting rides with it so the outdoor
+        # share is read off what the night answered, not re-guessed.
         line = (
-            f"{for_day.isoformat()} Activity: {scene.activity}, "
+            f"{for_day.isoformat()} "
+            + (f"Setting: {scene.setting}, " if scene.setting else "")
+            + f"Activity: {scene.activity}, "
             f"Foreground: {scene.foreground}, Background: {scene.background}"
             + (f", Composition: {scene.composition}" if scene.composition else "")
             + (f", Pose: {scene.pose}" if scene.pose else "")
@@ -319,6 +369,7 @@ def _brief(
     household: Household,
     weather,
     upcoming: tuple[str, ...] = (),
+    outdoors_required: bool = False,
 ) -> str:
     lines = [
         f"The pets are: {', '.join(f'{pet.name} ({pet.kind})' for pet in household.pets)}.",
@@ -326,6 +377,12 @@ def _brief(
     ]
     if weather is not None:
         lines.append(f"The forecast is: {weather.summary.replace('-', ' ')}.")
+    if outdoors_required:
+        lines.append(
+            "Hard requirement: the recent history has run too far indoors. "
+            "The Setting for today is outdoors and the scene must take place "
+            "outside; bad weather is not a reason to stay in."
+        )
     occasions = ", ".join(
         occasion.title for occasion in context.occasions[:BRIEF_OCCASIONS]
     )

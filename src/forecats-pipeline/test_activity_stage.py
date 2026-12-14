@@ -1,7 +1,7 @@
 """A model invents the day's pose; a table cannot, and the owner saw the difference."""
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from day_context import WeatherCondition
@@ -127,6 +127,39 @@ def generator(tmp_path, gateway, monkeypatch) -> ActivityGenerator:
 def seed_history(tmp_path, line: str) -> None:
     """A history file as if an earlier night had already answered it."""
     (tmp_path / "activity-history.json").write_text(json.dumps([line]), encoding="utf-8")
+
+
+def seed_lines(tmp_path, lines: list[str]) -> None:
+    (tmp_path / "activity-history.json").write_text(json.dumps(lines), encoding="utf-8")
+
+
+def indoor_line(offset: int) -> str:
+    """One night answered indoors, in the shape `_remember` writes now."""
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Setting: indoors, Activity: Mending a torn mitten number {offset}, "
+        "Foreground: Milo holds a ball of yarn while Mochi balances a mitten on one paw, "
+        "Background: a kitchen table under a window with rain on the glass"
+    )
+
+
+def old_indoor_line(offset: int) -> str:
+    """One night answered indoors, in the pre-Setting shape: no field to read."""
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Activity: Mending a torn mitten number {offset}, "
+        "Foreground: Milo holds a ball of yarn, "
+        "Background: a kitchen table under a window with rain on the glass"
+    )
+
+
+def old_outdoor_line(offset: int) -> str:
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Activity: Stacking snow on the fence rail {offset}, "
+        "Foreground: both cats mid-stride in fresh snow, "
+        "Background: a snow-covered front garden with a picket fence"
+    )
 
 
 def test_the_three_part_answer_becomes_a_scene(tmp_path, monkeypatch):
@@ -442,9 +475,98 @@ def test_the_instructions_demand_prop_interaction_and_building():
     assert "building a pillow fort" in ACTIVITY_INSTRUCTIONS
 
 
-def test_the_instructions_lean_human():
-    """A week of chasing yarn and dust motes was the narrowness the owner read."""
-    assert "Most days the pets do human-like activities" in ACTIVITY_INSTRUCTIONS
+def test_the_instructions_name_outdoor_answers_and_refuse_the_indoor_default():
+    """Bad weather read as "go inside" and December was grey all month.
+
+    The outdoors heuristics name the year-round answers so the model does not
+    have to invent one under a hard requirement.
+    """
+    assert "Bad weather does not force the cats indoors" in ACTIVITY_INSTRUCTIONS
+    for answer in (
+        "Rain boots and puddles",
+        "snow shovelling",
+        "porch under an umbrella",
+        "summer sprinkler",
+        "raking leaves",
+    ):
+        assert answer in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_instructions_do_not_lean_on_household_chores():
+    """The old human-like-activities line named no activity the weather owns."""
+    assert "shopping, cooking, decorating, working at a desk, playing board games" in (
+        ACTIVITY_INSTRUCTIONS
+    )
+    assert "Pet-like ones are fine occasionally" not in ACTIVITY_INSTRUCTIONS
+    assert "human-like activities" not in ACTIVITY_INSTRUCTIONS
+
+
+def test_five_indoor_days_carry_the_hard_outdoors_requirement(tmp_path, monkeypatch):
+    """The balance is code-owned: a window that ran entirely indoors forces today out."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "Hard requirement" in brief
+    assert "Setting for today is outdoors" in brief
+
+
+def test_a_thunderstorm_day_is_exempt_from_the_outdoors_requirement(tmp_path, monkeypatch):
+    """The sky itself is the reason to be in; forcing the cats out is worse."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day("thunderstorm"), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "Hard requirement" not in brief
+
+
+def test_old_history_lines_are_classified_by_their_background(tmp_path, monkeypatch):
+    """Lines written before the Setting field carried no field: the words place them."""
+    seed_lines(
+        tmp_path,
+        [old_indoor_line(offset) for offset in range(1, 4)]
+        + [old_outdoor_line(offset) for offset in range(4, 6)],
+    )
+    gateway = Gateway()
+
+    # 2 of 5 outdoors is exactly the floor, so the correction does not fire.
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(on=date(2026, 1, 15)), two_pets())
+    assert "Hard requirement" not in gateway.bodies[-1]["messages"][-1]["content"]
+
+    seed_lines(
+        tmp_path,
+        [old_indoor_line(offset) for offset in range(1, 5)] + [old_outdoor_line(5)],
+    )
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(on=date(2026, 1, 16)), two_pets())
+    assert "Hard requirement" in gateway.bodies[-1]["messages"][-1]["content"]
+
+
+def test_an_empty_history_carries_no_requirement(tmp_path, monkeypatch):
+    """There is no share to correct on the first night."""
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert "Hard requirement" not in gateway.bodies[-1]["messages"][-1]["content"]
+
+
+def test_the_history_line_now_names_the_setting(tmp_path, monkeypatch):
+    """The share is read off what the night answered, not re-guessed from prose."""
+    generator(tmp_path, Gateway(ANSWER), monkeypatch).scene_for(day(), two_pets())
+
+    lines = json.loads((tmp_path / "activity-history.json").read_text())
+    assert "Setting: outdoors" in lines[-1]
+
+
+def test_the_instructions_still_offer_person_shaped_days():
+    """The chores bias went, not the variety it sat in: pet-only weeks were the narrowness."""
+    assert "Most days the pets do activities a person would recognise" in ACTIVITY_INSTRUCTIONS
+    assert "a week of any one kind is too narrow" in ACTIVITY_INSTRUCTIONS
 
 
 def test_the_instructions_give_neither_cat_a_side():
