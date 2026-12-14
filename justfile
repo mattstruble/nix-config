@@ -71,10 +71,10 @@ eink-secrets-edit:
 
 eink-secrets:
 	# umask 077: the file holds the WiFi passphrase and the api key in
-	# cleartext, and it is the one plaintext copy on any disk. Decrypt to a
-	# temp file and move only on success: a redirect truncates the target
-	# before sops runs, so a failed decrypt would leave a zero-byte secrets
-	# file whose empty-values error at the next flash points nowhere near the
-	# real cause.
-	umask 077 && sops -d eink/secrets.sops.yaml > /tmp/eink-secrets.yaml && mv /tmp/eink-secrets.yaml eink/secrets.yaml
+	# cleartext, and it is the one plaintext copy on any disk. The temp file
+	# lives inside eink/ so the final move is always a same-filesystem rename
+	# (an interrupted cross-device copy is the original truncation hazard back
+	# again), and the trap removes it on failure — a failed decrypt must
+	# leave neither a zero-byte secrets file nor a partial one lying around.
+	tmp=$(mktemp eink/.secrets.XXXXXX) && trap 'rm -f "$tmp"' EXIT && umask 077 && sops -d eink/secrets.sops.yaml > "$tmp" && mv "$tmp" eink/secrets.yaml
 	@echo "wrote eink/secrets.yaml (0600)"

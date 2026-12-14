@@ -11,9 +11,11 @@ Two deliberate limits, stated where the chart reads them:
 - A JSON structure or a PNG magic the script does not recognise fails the run
   loudly; the parser is fail-closed, so a change in what the viewer serves is a
   red probe, not a green one.
-- The probe asks from the node's own IP, so an allowlist that names the node's
-  LAN but wrongly drops the frame's own address is the one breakage it cannot
-  see. ForecatsPanelPathProbeFailed's annotation says so.
+- The probe connects from a pod, so its packets arrive at the edge with the
+  cluster CIDR as their source, while the frame arrives from the guest LAN —
+  two different facts. An allowlist that admits the cluster CIDR but drops
+  the frame's range fails the frame and passes this probe. The asymmetry is
+  stated in ForecatsPanelPathProbeFailed's annotation.
 */ -}}
 apiVersion: v1
 kind: ConfigMap

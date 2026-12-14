@@ -268,10 +268,24 @@ script:
     mode: single
     then:
       - light.turn_off: onboard_led
-      - deep_sleep.enter:
-          id: deep_sleep_ctrl
-          time_id: ntp_time
-          until: "04:45:00"
+      # The 27-minute invariant must not rest on how one ESPHome release
+      # computes `until` against a clock that has never synced: with a synced
+      # clock the sleep targets 04:45; with an invalid one it sleeps without
+      # a target (woken by the green button only), which is the stronger
+      # reclaim and the same stale day.
+      - if:
+          condition:
+            lambda: 'return id(ntp_time).now().is_valid();'
+          then:
+            - deep_sleep.enter:
+                id: deep_sleep_ctrl
+                time_id: ntp_time
+                until: "04:45:00"
+          else:
+            - logger.log: "Clock never synced; sleeping until the button wakes it"
+            - deep_sleep.enter:
+                id: deep_sleep_ctrl
+                time_id: ntp_time
 
   # Boot + 27 minutes is the hard bound on any wake; see the on_boot comment.
   - id: sleep_bound
