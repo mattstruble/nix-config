@@ -25,6 +25,31 @@
           {
             imports = [ inputs.dotfiles.homeModules.pi ];
 
+            # mjolnir/qwen4-35b-512k as the startup model on every devbox,
+            # mirroring the MacStruble host (owner call 2026-12-12): without a
+            # saved default, pi's startup resolution takes the first
+            # enabledModels entry, which on the devboxes is Qwen3.6-35B-A3B.
+            # defaultModel is the bare id: pi matches it against model.id
+            # under defaultProvider, and a provider-qualified value never
+            # matches, falling back to the first enabled model. The saved
+            # default only wins while it is in scope, so enabledModels is
+            # pinned here too: pi's own additions to it survive until the
+            # next switch, which restores this list.
+            programs.ai-agents.pi.config = {
+              defaultProvider = "mjolnir";
+              defaultModel = "qwen4-35b-512k";
+              enabledModels = [
+                "mjolnir/swift-qwen3.8-27b"
+                "mjolnir/qwen3.8-flash-next"
+                "mjolnir/Qwen3.6-35B-A3B"
+                "mjolnir/qwen4-35b"
+                "mjolnir/qwen4-35b-512k"
+                "mjolnir/qwen4-35b-1m"
+                "mjolnir/gemma-4-26b-a4b"
+                "mjolnir/gemma-4-26b-a4b-think"
+              ];
+            };
+
             # Only the Macs' Homebrew provides these otherwise.
             programs.pi-extensions.runtimeTools.enable = true;
 
