@@ -130,6 +130,25 @@
                     reasoning = true;
                     contextWindow = 262144;
                   }
+                  # The qwen4 fleet (see nix/hosts/mjolnir + the qwen4-fleet-deployment
+                  # plan): contextWindow tracks each endpoint's ceiling.
+                  {
+                    id = "qwen4-35b";
+                    reasoning = true;
+                    contextWindow = 262144;
+                  }
+                  {
+                    id = "qwen4-35b-512k";
+                    reasoning = true;
+                    contextWindow = 524288;
+                    compat.supportsReasoningEffort = true;
+                  }
+                  {
+                    id = "qwen4-35b-1m";
+                    reasoning = true;
+                    contextWindow = 1048576;
+                    compat.supportsReasoningEffort = true;
+                  }
                   {
                     id = "qwen4-35b";
                     reasoning = true;
