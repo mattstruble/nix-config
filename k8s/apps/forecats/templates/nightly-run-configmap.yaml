@@ -117,7 +117,7 @@ data:
     # The database is the store's, mounted at $zoneinfo_dir by
     # templates/nightly-cronjob.yaml; a name it does not hold fails here, named.
     if [ ! -r "$zoneinfo_dir/$FORECATS_PLACE_TIMEZONE" ]; then
-      echo "forecats-nightly: $FORECATS_PLACE_TIMEZONE is not a zone this pod can read under $zoneinfo_dir; the day cannot be named in it" >&2
+      echo "forecats-nightly: $FORECATS_PLACE_TIMEZONE is not an IANA zone name with a readable file in the zone database under $zoneinfo_dir; a POSIX-form value such as EST5EDT or UTC+5 names no file there, and the day cannot be named in it" >&2
       exit 1
     fi
 
