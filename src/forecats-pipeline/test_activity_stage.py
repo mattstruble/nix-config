@@ -15,6 +15,17 @@ ANSWER = (
     "snow-covered front garden with a picket fence and bare birch trees"
 )
 
+# A second day's answer: distinct Activity and Background, so the repeat check
+# passes on the re-ask and the indoors classification has words to read.
+ANSWER_TWO = (
+    "Setting: indoors, Activity: Mending a torn mitten, Foreground: Milo holds a "
+    "ball of yarn while Mochi balances a mitten on one paw, Background: a kitchen "
+    "table under a window with rain on the glass"
+)
+
+# The history line a repeat check reads: the day before, same answer as ANSWER.
+REPEATED_HISTORY_LINE = "2026-01-13 " + ANSWER
+
 
 class Gateway:
     def __init__(self, content: str = ANSWER) -> None:
@@ -26,6 +37,33 @@ class Gateway:
         self.calls += 1
         self.bodies.append(json.loads(request.data))
         payload = {"choices": [{"message": {"content": self._content}}]}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode()
+
+        return Response()
+
+
+class SequencedGateway:
+    """Answers each call in order; extra calls get the last answer held."""
+
+    def __init__(self, answers: list[str]) -> None:
+        self._answers = answers
+        self.bodies: list[dict] = []
+        self.calls = 0
+
+    def __call__(self, request, timeout=None):
+        self.calls += 1
+        self.bodies.append(json.loads(request.data))
+        content = self._answers[min(self.calls, len(self._answers)) - 1]
+        payload = {"choices": [{"message": {"content": content}}]}
 
         class Response:
             def __enter__(self):
@@ -86,6 +124,11 @@ def generator(tmp_path, gateway, monkeypatch) -> ActivityGenerator:
     )
 
 
+def seed_history(tmp_path, line: str) -> None:
+    """A history file as if an earlier night had already answered it."""
+    (tmp_path / "activity-history.json").write_text(json.dumps([line]), encoding="utf-8")
+
+
 def test_the_three_part_answer_becomes_a_scene(tmp_path, monkeypatch):
     scene = generator(tmp_path, Gateway(), monkeypatch).scene_for(day(), two_pets())
 
@@ -135,7 +178,7 @@ def test_a_gateway_that_sent_no_text_yields_no_scene(tmp_path, monkeypatch, body
 
 def test_yesterday_is_shown_so_today_is_not_the_same(tmp_path, monkeypatch):
     """The history is the whole mechanism; without it the model repeats itself."""
-    gateway = Gateway()
+    gateway = SequencedGateway([ANSWER, ANSWER_TWO])
     first = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
     assert first is not None
 
@@ -273,6 +316,95 @@ def test_the_instructions_keep_bodies_grounded_and_briefs_single_frame():
     assert "Keep every body on the ground" in ACTIVITY_INSTRUCTIONS
     assert "no leaping, jumping or floating" in ACTIVITY_INSTRUCTIONS
     assert "Write one frozen moment" in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_answer_form_names_the_setting_first():
+    """Setting is the sixth field and the first word of the answer."""
+    assert "Setting: <indoors or outdoors" in ACTIVITY_INSTRUCTIONS
+    assert ACTIVITY_INSTRUCTIONS.index("Setting: <indoors") < ACTIVITY_INSTRUCTIONS.index(
+        "Activity: <three words"
+    )
+
+
+def test_a_six_field_answer_parses(tmp_path, monkeypatch):
+    gateway = Gateway("Setting: outdoors, " + ANSWER)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.activity == "Building a snow cat"
+
+
+def test_a_missing_setting_is_classified_from_the_background_not_refused(tmp_path, monkeypatch):
+    """The garden in the Background says outdoors; a scene is not refused over a
+    word the model omitted."""
+    scene = generator(tmp_path, Gateway(ANSWER), monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+
+    indoor = ANSWER.replace(
+        "Activity: Building a snow cat", "Activity: Watching the rain"
+    ).replace(
+        "a snow-covered front garden with a picket fence and bare birch trees",
+        "a kitchen table under a window with rain on the glass",
+    )
+    scene = generator(tmp_path, Gateway(indoor), monkeypatch).scene_for(
+        day(on=date(2026, 1, 15)), two_pets()
+    )
+
+    assert scene is not None
+    assert scene.setting == "indoors"
+
+
+def test_an_unparseable_setting_is_classified_not_refused(tmp_path, monkeypatch):
+    gateway = Gateway("Setting: somewhere, " + ANSWER)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+
+
+def test_a_repeated_scene_is_asked_once_more_and_a_new_answer_is_taken(tmp_path, monkeypatch):
+    """The history was advisory text the model ignored; a repeat is now refused
+    and the generator asked once more, and the second answer is the scene."""
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([ANSWER, ANSWER_TWO])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 2
+    assert scene is not None and scene.activity == "Mending a torn mitten"
+
+
+def test_a_second_repeat_falls_back_to_the_table(tmp_path, monkeypatch):
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([ANSWER, ANSWER])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == 2
+
+
+def test_a_second_answer_that_cannot_be_parsed_falls_back_to_the_table(tmp_path, monkeypatch):
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([ANSWER, "Activity: Napping, Background: a sunny windowsill"])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == 2
+
+
+def test_a_parse_failure_on_the_first_ask_is_not_reeasked(tmp_path, monkeypatch):
+    """There is no parsed scene to check against the history, so the table answers."""
+    gateway = Gateway("Activity: Napping, Background: a sunny windowsill")
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == 1
 
 
 def test_the_answer_form_names_five_fields():

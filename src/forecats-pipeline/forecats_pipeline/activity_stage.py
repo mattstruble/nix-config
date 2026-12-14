@@ -11,6 +11,12 @@ rectangle of winter sun", "press their faces to the glass" — because those are
 easy ones to write. The owner's comparison said it plainly: the control had cats
 rolling snowballs and wearing sunglasses, ours had cats sitting.
 
+The twenty-day history is advisory text the model has been free to ignore — it
+ignored it (repeats on Dec 3 and 5, Nov 24 to Dec 13, Nov 23 to Dec 11) — so the
+no-repeat rule is checked after the parse as well as asked in the prompt: an
+answer whose Activity or Background repeats a line in the window is refused and
+the generator is asked once more, and a second refusal falls to the table.
+
 So this stage asks, and the table in `caption_stage` becomes what a table is for:
 the fallback when nobody was asked.
 '''
@@ -38,6 +44,11 @@ __all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
 # researched for a prompt that cannot name it.
 BRIEF_OCCASIONS = 2
 
+# The worst-case model calls the generator makes for one nightly: the ask, and
+# the one re-ask a repeat refusal earns. `render_budget.py` sums this — the loop
+# below runs on it, so the priced count and the run count cannot drift.
+SCENE_CALLS_PER_NIGHTLY = 2
+
 
 # Upstream's heuristics, kept because they are the part that produces variety
 # rather than merely producing text. The indoor/outdoor split by season and the
@@ -47,6 +58,8 @@ ACTIVITY_INSTRUCTIONS = (
     "weather card starring the pets named below. Choose one thing they do together.\n"
     "\n"
     "Answer in exactly this form, on one line:\n"
+    "Setting: <indoors or outdoors — one of those two words, first, before the "
+    "Activity>, "
     "Activity: <three words at most>, Foreground: <a scene sentence: what they "
     "are doing, each animal's body position named — standing on hind legs and "
     "reaching, crouched low, mid-stride, sprawled on his back, perched — plus "
@@ -117,11 +130,44 @@ _AIRBORNE = re.compile(
 )
 
 _ANSWER = re.compile(
+    r"(?:Setting:\s*(?P<setting>[A-Za-z]+)\s*,\s*)?"
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
     r"Background:\s*(?P<background>.*?)(?:,\s*Composition:\s*(?P<composition>.*?))?"
     r"(?:,\s*Pose:\s*(?P<pose>.*))?$",
     re.DOTALL,
 )
+
+# The words that place a Background outdoors when the answer named no usable
+# Setting. A Background that names a garden needs no field to say so, and a scene
+# is not refused over a word the model omitted.
+_OUTDOOR_WORDS = (
+    "garden", "yard", "park", "street", "pavement", "sidewalk", "lawn",
+    "beach", "forest", "field", "meadow", "patio", "terrace", "balcony",
+    "rooftop", "alley", "playground", "trail", "snow-covered", "snowy",
+    "snow-dusted", "mud", "frost",
+)
+
+_SETTINGS = ("indoors", "outdoors")
+
+
+def _classify_setting(background: str) -> str:
+    lowered = background.casefold()
+    return "outdoors" if any(word in lowered for word in _OUTDOOR_WORDS) else "indoors"
+
+
+def _repeats(history: list[str], scene: Scene) -> bool:
+    """True when the answer's Activity or Background repeats a line in the window.
+
+    The check is substring, not equality: the repeats this exists for (Dec 3 and
+    5, Nov 24 to Dec 13) came back near-verbatim, and a paraphrase that drops or
+    grows a word should still read as the same picture.
+    """
+    needles = (scene.activity.casefold(), scene.background.casefold())
+    return any(
+        needle and needle in line.casefold()
+        for line in history
+        for needle in needles
+    )
 
 
 class ActivityGenerator:
@@ -174,7 +220,16 @@ class ActivityGenerator:
         if self._cache_path and key in self._cache:
             return Scene(**self._cache[key])
 
-        scene = self._ask(context, household, upcoming)
+        scene: Scene | None = None
+        for _attempt in range(SCENE_CALLS_PER_NIGHTLY):
+            scene = self._ask(context, household, upcoming)
+            # A parse failure ends the night here: there is no parsed scene to
+            # check against the history, and the table is the fallback.
+            if scene is None:
+                return None
+            if not _repeats(self._history[-self._history_length :], scene):
+                break
+            scene = None
         if scene is None:
             return None
 
@@ -198,10 +253,12 @@ class ActivityGenerator:
                 {"role": "system", "content": ACTIVITY_INSTRUCTIONS},
                 {"role": "user", "content": request},
             ],
-            # 220 truncated four-field answers mid-Background and the parse
-            # then failed into the table: the pose field made answers longer
-            # than the cap, and the cap is what a week's fallback rate was.
-            "max_tokens": 420,
+            # Sized so the six-field answer fits with room: 420 truncated a
+            # four-field answer mid-Background and the strict parser then
+            # published the table, so a cap under the content is what a week's
+            # fallback rate was — and the Setting field makes answers longer
+            # still.
+            "max_tokens": 600,
             "temperature": 0.9,
         }
         try:
@@ -252,6 +309,7 @@ class ActivityGenerator:
                 "background": scene.background,
                 "composition": scene.composition,
                 "pose": scene.pose,
+                "setting": scene.setting,
             }
             _write_json(self._cache_path, self._cache)
 
@@ -308,7 +366,14 @@ def _parse(answer: str) -> Scene | None:
     required = ("activity", "foreground", "background")
     if not all(parts.get(field) for field in required):
         return None
-    fields = ("activity", "foreground", "background", "composition", "pose")
+    # The Setting the answer named, when it named one of the two; otherwise the
+    # Background's own words place the scene. Never a refusal: a picture of where
+    # they are does not need the model to have repeated the label back.
+    setting = (parts.get("setting") or "").casefold()
+    if setting not in _SETTINGS:
+        setting = _classify_setting(parts["background"])
+    parts["setting"] = setting
+    fields = ("activity", "foreground", "background", "composition", "pose", "setting")
     return Scene(**{k: v for k, v in parts.items() if k in fields})
 
 

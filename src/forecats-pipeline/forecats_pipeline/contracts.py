@@ -348,6 +348,11 @@ class Scene:
     # cat. Chosen per day by whoever invents the scene; the caption's default
     # is for the table scene, which has nobody to ask.
     composition: str = ""
+    # Where the scene takes place, `indoors` or `outdoors`. The generator's
+    # answer names it first so it frames the rest of the brief; a scene the
+    # generator did not answer for (the table's, or a cache written before the
+    # field existed) carries the empty string.
+    setting: str = ""
 
     def __post_init__(self) -> None:
         # These fields are a model's answer whenever the activity stage ran, and
@@ -355,7 +360,7 @@ class Scene:
         # sequence; they are put in the image prompt and written to the artefact,
         # so the scrub belongs to the constructor and holds with no researcher in
         # the run.
-        for name in ("activity", "foreground", "background", "pose", "composition"):
+        for name in ("activity", "foreground", "background", "pose", "composition", "setting"):
             object.__setattr__(self, name, printable_text(getattr(self, name)))
 
 

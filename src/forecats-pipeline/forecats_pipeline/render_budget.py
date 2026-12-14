@@ -44,7 +44,7 @@ import json
 import math
 from pathlib import Path
 
-from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, SCENE_CALLS_PER_NIGHTLY
 from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.render_stage import RENDITIONS, RENDER_TIMEOUT_SECONDS
 
@@ -92,10 +92,11 @@ GATHER_HTTP_SECONDS = 45.0
 # and not the other way round.
 PUBLISH_MARGIN_SECONDS = 115.0
 
-# One scene brief, plus one research call for each occasion a prompt is written to
+# The scene generator's worst case — the ask plus the one re-ask a repeat
+# refusal earns — plus one research call for each occasion a prompt is written to
 # name. The research loop caps itself on `BRIEF_OCCASIONS` for exactly this reason:
 # an occasion past the cap costs a model call no caption can use.
-MODEL_CALLS_PER_NIGHTLY = 1 + BRIEF_OCCASIONS
+MODEL_CALLS_PER_NIGHTLY = SCENE_CALLS_PER_NIGHTLY + BRIEF_OCCASIONS
 
 GATHER_SECONDS = MODEL_CALLS_PER_NIGHTLY * MODEL_CALL_TIMEOUT_SECONDS + GATHER_HTTP_SECONDS
 
