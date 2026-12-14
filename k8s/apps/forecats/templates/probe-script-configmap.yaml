@@ -1,0 +1,122 @@
+{{- /*
+The probe's one script: fetch today's device file the way the e-ink frame
+fetches it, and exit non-zero on every step that would leave the wall stale.
+The steps are the device's own path, in its own order: the household resolver's
+answer for the `.mjolnir` zone, the traefik edge on the node's host port with
+the ingress Host header, the gallery manifest's newest day, then that day's
+eink file — asserted to be a real PNG and big enough to be the dither rather
+than an error page.
+
+Two deliberate limits, stated where the chart reads them:
+- A JSON structure or a PNG magic the script does not recognise fails the run
+  loudly; the parser is fail-closed, so a change in what the viewer serves is a
+  red probe, not a green one.
+- The probe asks from the node's own IP, so an allowlist that names the node's
+  LAN but wrongly drops the frame's own address is the one breakage it cannot
+  see. ForecatsPanelPathProbeFailed's annotation says so.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forecats-panel-probe
+  labels:
+    {{- include "forecats.labels" . | nindent 4 }}
+    app.kubernetes.io/component: probe
+data:
+  probe.py: |
+    """Walk the read path the e-ink frame walks, once an hour.
+
+    Every step exits non-zero on failure, and kube_job_status_failed carries
+    the failure to ForecatsPanelPathProbeFailed. No step retries: the next
+    hour's run is the retry.
+    """
+
+    import json
+    import os
+    import re
+    import subprocess
+    import sys
+    import urllib.request
+
+    HOST = os.environ["FORECATS_INGRESS_HOST"]
+    RESOLVER = os.environ["FORECATS_RESOLVER"]
+    EDGE_PORT = os.environ["FORECATS_EDGE_PORT"]
+    GALLERY_NAME = os.environ["FORECATS_GALLERY_NAME"]
+    NODE_IP = os.environ["PROBE_NODE_IP"]
+
+    # The 800x480 six-colour dither is ~180 kB; a floor that catches an error
+    # page or an empty body without ever failing on a legitimately small panel.
+    MIN_EINK_BYTES = 4096
+    PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+    def fail(msg):
+        print("probe: fail: %s" % msg, file=sys.stderr)
+        sys.exit(1)
+
+
+    def fetch(path, timeout=20):
+        """GET <path> on the edge, routed by the Host header, like the frame."""
+        url = "http://%s:%s%s" % (NODE_IP, EDGE_PORT, path)
+        request = urllib.request.Request(url, headers={"Host": HOST})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status, response.read()
+        except Exception as problem:
+            fail("GET %s (Host: %s) from the edge: %s: %s" %
+                 (path, HOST, type(problem).__name__, problem))
+
+
+    def resolver_answers():
+        """The household resolver must answer the zone the panel is served on.
+
+        nslookup's output is parsed with a fail-closed shape: any IPv4-looking
+        address counts, and the answer is only trusted as far as the two fetches
+        below, which route by Host header and decode by JSON/PNG. A resolver
+        that answers nothing, or an image without nslookup, fails the run.
+        """
+        try:
+            lookup = subprocess.run(
+                ["nslookup", HOST, RESOLVER], capture_output=True, text=True, timeout=15)
+        except FileNotFoundError:
+            fail("nslookup is not in the image; the DNS step cannot run")
+        except subprocess.TimeoutExpired:
+            fail("nslookup %s %s timed out" % (HOST, RESOLVER))
+        addresses = re.findall(r"(?:Address(?: \d+)?|Address):\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})",
+                               lookup.stdout)
+        candidates = [address for address in addresses if address != RESOLVER]
+        if not candidates:
+            fail("the resolver %s answered no address for %s (exit %d, out: %.200r)" %
+                 (RESOLVER, HOST, lookup.returncode, lookup.stdout))
+        return candidates
+
+
+    addresses = resolver_answers()
+
+    status, body = fetch("/%s" % GALLERY_NAME)
+    if status != 200:
+        fail("the gallery manifest answered HTTP %d" % status)
+    try:
+        gallery = json.loads(body)
+        days = gallery["days"]
+        newest = days[0]
+        day = newest["day"]
+        eink_file = newest["variants"]["eink"]
+        if not (isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)
+                and isinstance(eink_file, str) and eink_file):
+            raise KeyError("unrecognised shape")
+    except (ValueError, KeyError, IndexError, TypeError):
+        fail("the gallery manifest is not the shape the viewer publishes "
+             "(status %d, %.120r)" % (status, body))
+
+    status, body = fetch("/%s" % eink_file)
+    if status != 200:
+        fail("the device file %s answered HTTP %d" % (eink_file, status))
+    if not body.startswith(PNG_MAGIC):
+        fail("the device file %s is not a PNG (starts %.16r)" % (eink_file, body))
+    if len(body) < MIN_EINK_BYTES:
+        fail("the device file %s is %d bytes, under the %d-byte floor" %
+             (eink_file, len(body), MIN_EINK_BYTES))
+
+    print("probe: ok: %s answered %s, newest day %s, device file %s (%d bytes)"
+          % (HOST, ", ".join(addresses), day, eink_file, len(body)))

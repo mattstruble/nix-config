@@ -1,0 +1,88 @@
+{{- /*
+The alert on the probe: the panel's read path is broken while the panel itself
+may be perfectly fresh. ForecatsPanelNotDrawn watches the nightly's success and
+cannot see this — the household resolver, the traefik edge, the ingress Host
+routing, the Middleware allowlist, the viewer, the file — so a break there
+freezes the frame with every nightly metric green. The probe's failed Jobs are
+the series this reads; nothing is scraped that kube-state-metrics does not
+already publish.
+
+One breakage it cannot see, said here rather than nowhere: the probe asks from
+the node's own IP, so an allowlist that names the node's LAN but wrongly drops
+the frame's own address fails the frame and passes this probe. That asymmetry
+is the reason the alert's check-list below ends at the allowlist with the
+frame's own address.
+*/ -}}
+{{- $ns := include "forecats.namespace" . -}}
+{{- $probe := include "forecats.probeName" . -}}
+{{- $nightly := include "forecats.nightlyName" . -}}
+{{- $published := (fromYaml (include "forecats.publishedArtefacts" .)) -}}
+{{- $ruleRelease := required "prometheus.ruleReleaseLabel: the helm release whose Prometheus CR selects rules (spec.ruleSelector); nix supplies it from the release name the activation script renders kube-prometheus-stack with, because a rule the operator does not select can never fire" .Values.prometheus.ruleReleaseLabel -}}
+{{- $freshnessUrl := printf "http://%s/%s" (required "ingress.host" .Values.ingress.host) $published.freshness -}}
+{{- /*
+The selector is built from the CronJob's own name and then tested against the
+names Kubernetes actually generates and the names this chart must never page
+for, the same assertions templates/nightly-alerts.yaml makes about the
+nightly's selector: a Job the CronJob controller creates is named
+`<cronjob>-<unix schedule time>`, so a selector that does not match that shape
+selects nothing, and one that matches a bare name, a partial prefix or another
+namespace's probe pages for objects this chart does not own.
+*/ -}}
+{{- $failedJobs := printf "%s.*" (regexQuoteMeta (printf "%s-" $probe)) -}}
+{{- $probeJob := printf "%s-1764000000" $probe -}}
+{{- if not (regexMatch $failedJobs $probeJob) -}}
+{{- fail (printf "the probe failure selector %q does not match %q, which is the name the CronJob controller gives the Jobs it makes from %q. kube_job_status_failed carries that name and nothing else, so the alert would select nothing." $failedJobs $probeJob $probe) -}}
+{{- end -}}
+{{- if regexMatch $failedJobs $probe -}}
+{{- fail (printf "the probe failure selector %q matches the CronJob's own name. kube_job_status_failed is a Job metric and a Job is always named <cronjob>-<schedule time>, so a selector that matches the bare CronJob name is one written against the wrong object." $failedJobs) -}}
+{{- end -}}
+{{- if regexMatch $failedJobs (printf "%sX-1764000000" $probe) -}}
+{{- fail (printf "the probe failure selector %q matches a name built from only part of the CronJob's name. A Job is named <name>-<suffix>, so a selector that also matches <name>X-<suffix> was written against a prefix with its hyphen missing and would page for objects that are not the probe's." $failedJobs) -}}
+{{- end -}}
+{{- if regexMatch $failedJobs (printf "%s-1764000000" $nightly) -}}
+{{- fail (printf "the probe failure selector %q matches the nightly's own Jobs (%s-<unix>). Two alerts that page for each other's objects double every failure and name the wrong cause half the time." $failedJobs $nightly) -}}
+{{- end -}}
+{{- if regexMatch $failedJobs "wiki-oidc-egress-1764000000" -}}
+{{- fail (printf "the probe failure selector %q matches a Job this chart does not create. It would page for another namespace's probe and the alert would name the wrong thing." $failedJobs) -}}
+{{- end -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $probe }}
+  labels:
+    {{- include "forecats.labels" . | nindent 4 }}
+    app.kubernetes.io/component: probe
+    release: {{ $ruleRelease | quote }}
+spec:
+  groups:
+    - name: forecats-probe
+      rules:
+        - alert: ForecatsPanelPathProbeFailed
+          # The device's whole fetch path, walked once an hour. One failed run
+          # is one breakage at one moment, not a failed night — the next run is
+          # the retry — so this warns and lets the hour answer whether it was
+          # real.
+          expr: |
+            kube_job_status_failed{namespace="{{ $ns }}",job_name=~"{{ $failedJobs }}"} == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "the forecats panel's read path failed its probe"
+            description: >-
+              The probe Job {{`{{ $labels.job_name }}`}} in namespace
+              {{`{{ $labels.namespace }}`}} could not fetch the day's device
+              file the way the e-ink frame does: the frame on the wall will keep
+              showing yesterday's picture while the nightly itself may still be
+              succeeding, which is exactly the gap ForecatsPanelNotDrawn
+              cannot see. The Job's log names the step that failed. Check in
+              this order: the household resolver's answer for the
+              `.mjolnir` zone (the probe's nslookup step, against the same
+              resolver the frame asks), the traefik edge on the node's port 80,
+              the ingress Host routing, the Middleware allowlist — including
+              the one case this probe cannot see, a range list that names the
+              node's own network but drops the frame's — the viewer pod and its
+              service, and only then the file itself (a fresh
+              {{ $freshnessUrl }} with a failing probe is a path problem, not a
+              nightly one). The nightly's own health is what
+              ForecatsPanelNotDrawn answers.

@@ -4,6 +4,15 @@ keys:
   - &mjolnir age1ng45h9zf4jsf5gvsypgt20m0h6h0jqep86dp7nnf2n9yj5k0gc8q5pe58t
   - &rpi-cluster age1az8ugd8g0n888fszpfwq5z6t2rahew0tnau07ydkdgwxddn9fsvsc839cy
 creation_rules:
+  # The e-ink frame's firmware credentials (WiFi, OTA, the ESPHome API key).
+  # No host decrypts this file: nothing on the cluster consumes device
+  # firmware secrets, and ESPHome needs the plaintext only on the machine
+  # that flashes the device, so the human's own key is the only recipient.
+  # If a second machine ever flashes it, that machine's key is added here.
+  - path_regex: eink/secrets\.sops\.yaml$
+    key_groups:
+      - age:
+          - *MacStruble
   # The rpi-cluster identity is baked into every sdImage at build time (see
   # justfile build-rpi) so a freshly burned card can decrypt its own user
   # passwords on first boot; only the image build machines need it here.

@@ -61,3 +61,14 @@ k8s-render:
 # it in sops, print it. Requires the gateway deployed (just deploy mjolnir).
 mint-key name:
 	@bash scripts/mint-litellm-key.sh "{{name}}"
+
+# The e-ink frame's firmware credentials. Edit through sops, then write the
+# plaintext working copy ESPHome reads (eink/secrets.yaml, gitignored). The
+# decrypt line redirects into that file, so no secret value ever appears in
+# this recipe's printed output.
+eink-secrets-edit:
+	sops eink/secrets.sops.yaml
+
+eink-secrets:
+	sops -d eink/secrets.sops.yaml > eink/secrets.yaml
+	@echo "wrote eink/secrets.yaml"

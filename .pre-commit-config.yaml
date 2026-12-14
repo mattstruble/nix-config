@@ -10,7 +10,10 @@ repos:
         # helm templates are Go templates ({{ }}), not plain YAML — helm lint
         # covers them. Matched per app rather than listing one chart, because
         # the reason is a property of helm, not of the ai chart.
-        exclude: k8s/apps/[^/]+/templates/
+        # The e-ink frame's config carries ESPHome's own tags (!secret), which
+        # plain YAML does not know — the same property-of-the-tool reason.
+        # `esphome config` (README step 2) is the validator that covers it.
+        exclude: (k8s/apps/[^/]+/templates/)|(^eink/e-ink-frame\.yaml$)
       - id: check-added-large-files # prevent extremely large files from being committed
         args: [--maxkb=10000]
       - id: mixed-line-ending # force linux line endings
@@ -45,7 +48,12 @@ repos:
         # re-encryption re-rolls the dice. detect-secrets excludes the same
         # set already (anchored to the two directories that hold sops
         # ciphertext).
-        exclude: ^nix/(services/homelab|users)/.*secrets\.yaml$
+        exclude: (^nix/(services/homelab|users)/.*secrets\.yaml$)|(^eink/secrets\.sops\.yaml$)
+        # The codespell warning above covers eink/secrets.sops.yaml too, but the
+        # detector differs so the anchor is stated here: sops ciphertext is
+        # base64 that a -w "fix" would rewrite into garbage. detect-secrets
+        # excludes the same file below for the key names, which sops leaves in
+        # plaintext by design.
         # 'mane' is the ruff of fur on a cat's neck, which the forecats household
         # file has to describe accurately; codespell reads it as a typo for 'main'.
         args: [-w, --ignore-words-list=mane]
@@ -59,7 +67,11 @@ repos:
         # Anchored: .*lock would also skip e.g. .github/workflows/update-flake-lock.yml
         # and dolt LOCK files (hiding real secrets); secrets.yaml would skip any path
         # merely containing the substring. Match only the intended files.
-        exclude: (.*\.lock$)|(.*secrets\.yaml$)|(k8s/apps/monitoring/values/kube-prometheus-stack\.yaml$)
+        exclude: (.*\.lock$)|(.*secrets\.yaml$)|(^eink/secrets\.sops\.yaml$)|(^eink/e-ink-frame\.yaml$)|(k8s/apps/monitoring/values/kube-prometheus-stack\.yaml$)
+        # e-ink-frame: the ESPHome config's values are all !secret indirections
+        # into the gitignored secrets file — the keyword heuristic fires on the
+        # file's subject matter (every line talks about keys) and on no value.
+        # The same name-not-value shape as the kps exclude below.
   # Ensure sops encryption
   - repo: https://github.com/yuvipanda/pre-commit-hook-ensure-sops
     rev: v1.0

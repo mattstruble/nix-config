@@ -1763,6 +1763,12 @@ in
               rbac.authorization.k8s.io/v1/Role rbac.authorization.k8s.io/v1/RoleBinding
               admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration admissionregistration.k8s.io/v1/MutatingWebhookConfiguration
               monitoring.coreos.com/v1/PrometheusRule monitoring.coreos.com/v1/ServiceMonitor monitoring.coreos.com/v1/Prometheus monitoring.coreos.com/v1/Alertmanager monitoring.coreos.com/v1/PodMonitor
+              # The forecats panel's client allowlist
+              # (k8s/apps/forecats/templates/middleware.yaml) is a traefik
+              # Middleware: a routing decision a deleted chart must not keep
+              # imposing on the edge. It is here for the same reason every other
+              # CR kind is — kubectl's default allowlist has no CRs at all.
+              traefik.io/v1alpha1/Middleware
             )
             # $1 = prune group, $2 = jq select, remaining args = manifest
             # files. Stamps every doc (and every item of a v1 List) with the

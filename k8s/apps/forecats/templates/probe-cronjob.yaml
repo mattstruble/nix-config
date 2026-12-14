@@ -1,0 +1,106 @@
+{{- /*
+The panel's read path, walked on a schedule. ForecatsPanelNotDrawn watches the
+nightly's own success (templates/nightly-alerts.yaml); nothing watches the path
+between the panel and the wall — the household resolver, the traefik edge, the
+ingress Host routing, the viewer, the file itself — and a break there freezes
+the frame while the nightly keeps succeeding and every nightly metric stays
+green. This CronJob is that watcher: it fetches today's device file the way
+the e-ink frame does, once an hour, and its failed Jobs are what
+ForecatsPanelPathProbeFailed reads.
+
+The probe mounts no volume and carries no token: it is a read of two small
+objects over plain HTTP from its own node, so a compromise of the pod buys an
+attacker exactly what any LAN client already has.
+*/ -}}
+{{- $probe := include "forecats.probeName" . -}}
+{{- $published := (fromYaml (include "forecats.publishedArtefacts" .)) -}}
+{{- $schedule := trim (required "probe.schedule: the probe runs on it; an empty one is no probe at all" .Values.probe.schedule) -}}
+{{- /* Five fields, a fixed minute, an hour that is either a fixed number or
+the every-hour `*`: the schedule the values name is what kube-controller-manager
+evaluates, and a typo there is a probe that never runs, which is silence that
+reads as health. */ -}}
+{{- $fields := splitList " " (trimAll " " (replace "\t" " " $schedule)) -}}
+{{- $fields = without $fields "" -}}
+{{- if ne (len $fields) 5 -}}
+{{- fail (printf "probe.schedule %q is not five whitespace-separated fields; kube-controller-manager would refuse it or read it as something the values did not say" $schedule) -}}
+{{- end -}}
+{{- if not (regexMatch "^\\*$" (index $fields 2)) -}}
+{{- if not (regexMatch "^\\d+$" (index $fields 2)) -}}
+{{- fail (printf "probe.schedule %q does not name a fixed hour or `*`; this chart's probe is an hourly walk or nothing, and anything else is a schedule that reads as one thing and runs as another" $schedule) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (regexMatch "^\\d+$" (index $fields 0)) -}}
+{{- fail (printf "probe.schedule %q does not name a fixed minute; a wildcard minute turns one walk into a storm of Jobs the failure alert cannot read" $schedule) -}}
+{{- end -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $probe }}
+  labels:
+    {{- include "forecats.labels" . | nindent 4 }}
+    app.kubernetes.io/component: probe
+spec:
+  schedule: {{ $schedule | quote }}
+  concurrencyPolicy: Forbid
+  # One success and one failure stay on the books: the failure series must not
+  # resolve on the deletion of its own proof (the argument
+  # templates/nightly-alerts.yaml makes about the nightly's history limits),
+  # and the hour's next run makes the older ones redundant.
+  successfulJobsHistoryLimit: {{ required "probe.successfulJobsHistoryLimit" .Values.probe.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ required "probe.failedJobsHistoryLimit" .Values.probe.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      # One attempt: the probe's failure is the signal, and a retrying Job
+      # would turn a broken path into several failed pods before the alert
+      # reads one.
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      ttlSecondsAfterFinished: {{ required "probe.ttlSecondsAfterFinished" .Values.probe.ttlSecondsAfterFinished }}
+      template:
+        metadata:
+          labels:
+            {{- include "forecats.labels" . | nindent 12 }}
+            app.kubernetes.io/component: probe
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            {{- include "forecats.podSecurityContext" . | nindent 12 }}
+          containers:
+            - name: probe
+              image: {{ required "probe.image" .Values.probe.image }}
+              command: ["python3", "/probe/probe.py"]
+              env:
+                # The name the edge routes on, and the resolver the device
+                # itself asks: both are the values the fetch is defined by.
+                - name: FORECATS_INGRESS_HOST
+                  value: {{ required "ingress.host" .Values.ingress.host | quote }}
+                - name: FORECATS_RESOLVER
+                  value: {{ required "probe.resolverIp" .Values.probe.resolverIp | quote }}
+                - name: FORECATS_EDGE_PORT
+                  value: {{ required "probe.edgePort" .Values.probe.edgePort | quote }}
+                # The manifest's name is the artefact file's decision, not a
+                # string here (the same source templates/viewer-configmap.yaml
+                # renders the page's two hand-fetched names from).
+                - name: FORECATS_GALLERY_NAME
+                  value: {{ required "the gallery manifest's published name" $published.manifest | quote }}
+                # The node the pod runs on, so the fetch enters at the same
+                # hostPort the device's request enters at.
+                - name: PROBE_NODE_IP
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: status.hostIP
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                {{- include "forecats.containerSecurityContext" . | nindent 16 }}
+              resources:
+                {{- toYaml .Values.probe.resources | nindent 16 }}
+              volumeMounts:
+                - name: script
+                  mountPath: /probe
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: forecats-panel-probe
