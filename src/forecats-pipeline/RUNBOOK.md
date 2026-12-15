@@ -135,8 +135,13 @@ can tell.
 Nothing in this repository deletes a published file: a day is named by its panel and
 every later run stops when it finds one, so the way back to a day is this sequence — a
 hand, on mjolnir, as root. The redraw below opens with it and the takedown at the end of
-this file consists of it; five steps, each with its own check, and both call sites route
-here.
+this file consists of it, and both call sites route here.
+
+Days the retired hourly refresh published before this repository retired it may also
+leave `panel-<date>-weather.json` records on the volume: that refresh wrote one per day
+it refreshed, carrying the queried place. Nothing serves them — the viewer's whitelist
+is anchored to the published vocabulary and no longer names them — and nothing
+classifies them either, so this sequence is what removes them.
 
 It runs as root because the panels directory belongs to uid 982 at mode 0770 — the uid
 the render pod writes as, under the policy that forbids the `chown` init container that
@@ -153,74 +158,6 @@ the shape: each command is a glob with the day in the middle of it, and one subs
 left out turns `panel-<date>*` into `panel-*`, which is every panel this household ever
 published. A value of digits and hyphens can neither widen a pattern nor split into
 words, so what makes the expansion safe is the check and not the quoting.
-
-Suspend the hourly refresh CronJob before touching the volume. Suspend stops new jobs
-from being scheduled; it does not stop one already running or one already created but
-not yet started — a refresh that started or was created before the suspend can still be
-running or pending when the `rm` runs, and its renames would land the weather variant,
-device file and record back onto the volume after the erasure, leaving the day's bytes
-on it.
-
-```sh
-sudo k3s kubectl -n forecats patch cronjob forecats-hourly -p '{"spec":{"suspend":true}}'
-```
-
-Check:
-
-```sh
-sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.suspend}'
-```
-
-answers `true`. The last step below re-enables it once the `ls` check has proved the
-day's bytes gone; step 3 of the redraw repeats that patch after the redraw.
-
-Then let the controller's in-flight reconciliations land before listing anything: a
-reconciliation that read `suspend:false` just before the patch can create its Job
-seconds after the patch, and the CronJob controller's reconcile latency is seconds, so
-60 seconds is far past the bound on any decision taken before the suspend landed.
-
-```sh
-echo "settle: waiting 60s for pre-suspend reconciliations to land"; sleep 60
-```
-
-Check: the line prints and the command exits 0 after the minute — the elapsed wait is
-the step, and no drain or gate listing may run before it.
-
-Then drain every hourly job the suspend left behind — running, pending, or created
-but not yet active. A suspended CronJob names its jobs `forecats-hourly-<seconds>`
-and nothing else in the namespace creates that name, so the delete is scoped by that
-prefix, and deleting is safe because suspend has stopped the CronJob creating new
-ones. The listing and each delete are standalone commands and not a pipeline: a
-pipeline lets a failed `get jobs` exit 0 behind `xargs -r`, and a drain that could
-not list what it was to delete is not a drain.
-
-```sh
-sudo sh -c 'set -e; jobs=$(k3s kubectl -n forecats get jobs -o name); for j in $jobs; do case $j in */forecats-hourly-*) k3s kubectl -n forecats delete "$j" ;; esac; done'
-```
-
-Check: one `deleted` line per hourly job the listing named, or kubectl's own error
-and a non-zero exit — nothing stands between a failed listing or a failed delete and
-the operator, and the command exits 0 with no output when the listing named none.
-
-Then prove the drain immediately before the `rm` may follow. A deleted job's pod is
-deleted with it and takes time to go — a pod still terminating is a refresh that can
-still rename its files — and a job created but not yet active has no pod at all, so a
-check on pods alone answers "no resources" for a refresh that can still start. Both
-listings are the gate, and either one non-empty fails it. The gate runs twice, 30
-seconds apart: one empty pass proves only the instant it looked, and two empty passes
-with a named gap between them prove that nothing appeared in between.
-
-```sh
-sudo sh -c 'set -e; check() { jobs=$(k3s kubectl -n forecats get jobs -o name); pods=$(k3s kubectl -n forecats get pods -l app.kubernetes.io/component=hourly --no-headers); case $jobs in *forecats-hourly-*) printf "drain: an hourly job still exists; the rm must not run:\n" >&2; printf "%s\n" "$jobs" | grep forecats-hourly- >&2; exit 1 ;; esac; if [ -n "$pods" ]; then printf "drain: an hourly pod still exists; the rm must not run:\n" >&2; printf "%s\n" "$pods" >&2; exit 1; fi; printf "drain: no hourly jobs and no hourly pods remain\n"; }; check; sleep 30; check; printf "drain: empty on both passes 30s apart; the rm may follow\n"'
-```
-
-Check: it answers `drain: no hourly jobs and no hourly pods remain` twice, 30 seconds
-apart, then `drain: empty on both passes 30s apart; the rm may follow`, and exits 0.
-Any other answer is a failed gate: a line naming an hourly job or an hourly pod is a
-refresh that can still start, or still rename, after the erasure — and with the settle
-above and the suspend answering `true`, one appearing here is unexpected, so run the
-delete again and start the two-pass gate over from its first pass. Only the final line
-may the `rm` follow.
 
 ```sh
 sudo sh -c 'd=$1; case $d in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) printf "erase: %s is not a YYYY-MM-DD date; refusing to touch the volume\n" "$d" >&2; exit 1 ;; esac; rm -v /var/lib/forecats/panels/panel-$d* /var/lib/forecats/panels/render-$d-*' _ <date>
@@ -252,27 +189,10 @@ the household keeps, so erasure wins and the takedown retains nothing — no "ke
 scratch copy until the reply is sent", because the record a report needs is the reply,
 not the file.
 
-`gallery.json` is rewritten by the next publish and by every successful hourly
-refresh, and lists only the days whose panel is still on the volume. Deleting the base
-render (`panel-<date>.png`) stops the next refresh and not the one already on the
-glass: e-ink holds a picture with no power, so the owner takes the display off the
-wall or pushes a blank over it.
-
-Re-enable the hourly refresh CronJob that the suspend above stopped.
-
-```sh
-sudo k3s kubectl -n forecats patch cronjob forecats-hourly -p '{"spec":{"suspend":false}}'
-```
-
-Check:
-
-```sh
-sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.suspend}'
-```
-
-answers `false`, or nothing at all — a CronJob with no `suspend` key is unsuspended.
-Re-enabling is safe: the drain above settled any job the suspend left behind, and the
-erased day's base render is gone, so any refresh of it skips.
+`gallery.json` is rewritten by the next publish and lists only the days whose panel
+is still on the volume. Deleting the base render (`panel-<date>.png`) does not touch
+the picture already on the glass: e-ink holds a picture with no power, so the owner
+takes the display off the wall or pushes a blank over it.
 
 ## Redrawing a day
 
@@ -391,20 +311,6 @@ credential to use and every cluster command below is `sudo k3s kubectl`.
    an argument it cannot read as a date; it waits for each day and stops the batch when
    one fails.
 
-3. Re-enable the hourly refresh CronJob that step 1 suspended.
-
-   ```sh
-   sudo k3s kubectl -n forecats patch cronjob forecats-hourly -p '{"spec":{"suspend":false}}'
-   ```
-
-   Check:
-
-   ```sh
-   sudo k3s kubectl -n forecats get cronjob forecats-hourly -o jsonpath='{.spec.suspend}'
-   ```
-
-   answers `false`.
-
 The seed is the date, so unless the caption or the reference photo changed, the
 redraw draws the picture that was there.
 
@@ -430,7 +336,7 @@ this repository is public; the owner sets it in config that is not pushed here.
 delete every byte that day left on the panels volume, then answer the person who
 reported it and say that it is down.** The banner is the same scene drawn again for
 a wider surface, the thumbnail is the panel smaller, the weather variant is the
-panel with the card composited onto it, and the device file is that composite
+panel with the caption strip composited onto it, and the device file is that composite
 dithered for the e-ink hardware, so they come down with it — which is why the
 takedown is the erasure procedure above and nothing of its own: command, check and
 reason are stated there once, for `<date>`, and a day published whole leaves the

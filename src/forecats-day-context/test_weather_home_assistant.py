@@ -45,63 +45,6 @@ def test_the_documented_entity_shape_reads_as_one_day(provider, new_york):
     assert day.uv_index_max == 2.1
 
 
-def test_the_entities_own_state_is_the_reading_of_now(provider, new_york):
-    day = report(provider, new_york)
-
-    # The documented shape carries the current condition in the entity's
-    # top-level `state`, not in the attributes; the forecast entry's own
-    # condition is the day's.
-    assert day.current_temperature_c == 8.4
-    assert day.current_condition is WeatherCondition.OVERCAST
-
-
-def test_a_sunny_entity_state_reads_as_clear_now(stub_fetcher, fixture_json, new_york):
-    provider = HomeAssistantWeatherProvider(
-        stub_fetcher(payload=fixture_json("home-assistant-weather-sunny.json")),
-        base_url="http://homeassistant.local:8123",
-        token="a-token",
-    )
-
-    day = report(provider, new_york)
-
-    assert day.current_condition is WeatherCondition.CLEAR
-
-
-def test_an_entity_without_a_current_temperature_fails_rather_than_answering_half(
-    stub_fetcher, new_york, fixture_json
-):
-    state = fixture_json("home-assistant-weather-state.json")
-    del state["attributes"]["temperature"]
-    provider = HomeAssistantWeatherProvider(
-        stub_fetcher(payload=state),
-        base_url="http://ha.local:8123",
-        token="a-token",
-    )
-
-    outcome = provider.fetch_weather(new_york, DAY)
-
-    assert not isinstance(outcome, Fetched)
-    assert outcome.kind is FailureKind.NO_DATA
-    assert "current temperature" in outcome.reason
-
-
-def test_a_current_temperature_that_is_not_a_number_is_a_failed_fetch(
-    stub_fetcher, new_york, fixture_json
-):
-    state = fixture_json("home-assistant-weather-state.json")
-    state["attributes"]["temperature"] = float("nan")
-    provider = HomeAssistantWeatherProvider(
-        stub_fetcher(payload=state),
-        base_url="http://ha.local:8123",
-        token="a-token",
-    )
-
-    outcome = provider.fetch_weather(new_york, DAY)
-
-    assert not isinstance(outcome, Fetched)
-    assert outcome.kind is FailureKind.MALFORMED
-
-
 def test_a_forecast_entry_omitting_precipitation_is_not_read_as_dry(provider, new_york):
     # The 9 March entry in the fixture carries a probability and no amount.
     # Home Assistant distinguishes the two by presence, and so does this.
@@ -150,7 +93,8 @@ def test_a_forecast_stamp_no_clock_here_can_represent_is_malformed(
 ):
     """0001-01-01 at +14:00 converts to a date before year 1 in America/New_York,
     which raises OverflowError from astimezone. Like every unreadable row, it
-    must answer MALFORMED rather than raise and abort the refresh."""
+    must answer MALFORMED rather than raise: an escaping exception would bypass
+    the refusal chain and the provider fallback in the pipeline's `_ask_weather`."""
     state = fixture_json("home-assistant-weather-state.json")
     state["attributes"]["forecast"][1]["datetime"] = "0001-01-01T00:00:00+14:00"
     provider = HomeAssistantWeatherProvider(
@@ -215,8 +159,9 @@ def test_an_entity_state_with_no_attributes_is_malformed_not_empty(stub_fetcher,
 def test_a_forecast_entry_that_cannot_be_read_is_a_failed_fetch(
     stub_fetcher, new_york, fixture_json, entry
 ):
-    """A malformed entry must not raise: the refresh treats every failed fetch
-    the same way and keeps the card it has, and an exception would abort the run."""
+    """A malformed entry must not raise: an escaping exception would bypass the
+    refusal chain and the fallback to the next provider in the pipeline's
+    `_ask_weather`, and a failed fetch instead refuses the whole day."""
     state = fixture_json("home-assistant-weather-state.json")
     forecast = state["attributes"]["forecast"]
     forecast[1].update(entry)

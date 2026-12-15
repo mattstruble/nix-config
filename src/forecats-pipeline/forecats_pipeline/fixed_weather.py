@@ -78,11 +78,6 @@ class FixedWeatherProvider:
                 condition=self._condition,
                 temperature_min_c=self._low,
                 temperature_max_c=self._high,
-                # The fixed provider answers the whole sky with one condition,
-                # now included; the current reading is the middle of the range
-                # it was given, which is always within the day's bounds.
-                current_temperature_c=(self._high + self._low) / 2,
-                current_condition=self._condition,
                 precipitation_mm=self._defaults.precipitation_mm,
                 precipitation_probability_pct=self._defaults.precipitation_probability_pct,
             ),

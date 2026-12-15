@@ -32,10 +32,10 @@ from pathlib import Path
 from day_context import WeatherCondition
 from image_processing import PANEL_SIZE
 
-# The bounds every temperature on the card must sit within. A value outside
+# The bounds every temperature on the strip must sit within. A value outside
 # them is not weather any sky produces — it is a malformed answer, refused at
 # the fetch boundary so the provider chain moves to its next source. The bound
-# also keeps the drawn temperature short enough that the card's shrink floor
+# also keeps the drawn temperature short enough that the strip's shrink floor
 # is never reached for valid data.
 _HUMANE_TEMPERATURE_C = (-100.0, 100.0)
 
@@ -94,6 +94,11 @@ class WeatherToday:
     Deliberately not the provider's own value type: stages exchange plain data
     so a boundary can become an n8n node without either side importing the
     other. The provider's richer forecast stays where it is.
+
+    Written field-for-field into the day's provenance sidecar (`asdict` in
+    `publish_stage`), so a field added or removed here is a key added or
+    removed in a file already on the volume beside a published panel. That is
+    a change to the published schema, and it is made deliberately.
     """
 
     # The day's own condition: one representation for one fact, and every
@@ -101,11 +106,6 @@ class WeatherToday:
     # derives from this field. Never stored twice: two fields initialized from
     # one source are two things that can disagree.
     condition: WeatherCondition
-    # The reading of now: the card's big number and glyph, and the day's
-    # high/low beside them. Required, not optional: a day without a current
-    # reading is refused at the stage boundary, never drawn blank or substituted.
-    current_temperature_c: float
-    current_condition: WeatherCondition
     temperature_high_c: float
     temperature_low_c: float
     precipitation_mm: float
@@ -120,7 +120,6 @@ class WeatherToday:
         for name, value in (
             ("temperature_high_c", self.temperature_high_c),
             ("temperature_low_c", self.temperature_low_c),
-            ("current_temperature_c", self.current_temperature_c),
         ):
             # The finite check first so an infinite bound is reported as what it
             # is, not as out of range.
@@ -154,9 +153,8 @@ class WeatherToday:
         """The day's own condition, in the words a viewer reads.
 
         The published artefact carries this for the day's daily condition. The
-        card draws the same words for the live condition through the same
-        function, so the two surfaces cannot phrase one sky two ways — and a
-        day whose live sky has moved on says so on the card too.
+        wall's strip draws the same words through the same function, so the two
+        surfaces cannot phrase one sky two ways.
         """
         return weather_words(self.condition)
 
@@ -174,15 +172,15 @@ class WeatherToday:
 def weather_words(condition: WeatherCondition) -> str:
     """One condition in the words a viewer reads.
 
-    One mapping, called with whichever condition the surface is about: the
-    published page passes the day's, the card passes the live reading, so a
-    card whose glyph shows the current sky shows the current sky's words.
+    One mapping, called with whichever condition the surface is about. Both
+    surfaces that carry the day — the published page and the wall's strip — pass
+    the day's condition, so neither can phrase one sky two ways.
     """
     return _WEATHER_WORDS.get(condition.value, condition.value.replace("-", " ").title())
 
 
 # One line of words per condition, keyed by `WeatherCondition`'s value — the
-# same field the glyph and the card's words branch on.
+# same field the glyph and the strip's words branch on.
 _WEATHER_WORDS = {
     "clear": "Clear and bright",
     "mainly-clear": "Mostly clear",

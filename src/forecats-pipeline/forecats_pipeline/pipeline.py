@@ -41,7 +41,6 @@ from forecats_pipeline.day_context_stage import (
     PayloadLog,
     RecordingFetcher,
     build_day_context,
-    fetch_weather,
 )
 from forecats_pipeline.fixed_weather import FixedWeatherProvider
 from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
@@ -53,7 +52,6 @@ from forecats_pipeline.publish_stage import (
     existing_panel,
     panel_name,
     publish_panel,
-    write_weather_renditions,
 )
 from forecats_pipeline.render_stage import (
     MODEL_DIRECTORY_ENV,
@@ -72,10 +70,7 @@ __all__ = [
     "ConfigurationError",
     "Skipped",
     "UsageError",
-    "WeatherRefreshed",
-    "WeatherRefreshSkipped",
     "main",
-    "refresh_weather_card",
     "run_nightly",
 ]
 
@@ -114,14 +109,6 @@ DEFAULT_GATEWAY_ENDPOINT = "http://mjolnir:8000/v1/chat/completions"
 # The font the forecast box is drawn in, resolved by nix rather than by a path
 # that happens to exist outside the store.
 PANEL_FONT_ENV = "FORECATS_PANEL_FONT"
-
-# The place the hourly refresh asks about, from the environment: the same three
-# variables the render pod's Secret carries and the nightly's run script asks the
-# clock of. The refresh runs from a schedule beside the nightly, not through the
-# claim, and the place is the one fact about it that is not its day.
-PLACE_TIMEZONE_ENV = "FORECATS_PLACE_TIMEZONE"
-PLACE_LATITUDE_ENV = "FORECATS_PLACE_LATITUDE"
-PLACE_LONGITUDE_ENV = "FORECATS_PLACE_LONGITUDE"
 
 
 @dataclass(frozen=True)
@@ -292,14 +279,13 @@ def run_nightly(
             ],
         )
 
-    # The weather card is composited onto the base render as drawn, never onto
+    # The caption strip is composited onto the base render as drawn, never onto
     # it: the composite is published beside the panel as the weather variant, and
     # the e-ink derivative is dithered from the composite, so the picture the
     # hardware inks is the one carrying the numbers. The composite is a pure
-    # function of the base render and the forecast, so the hourly refresh path
-    # reuses this same step.
+    # function of the base render and the forecast.
     #
-    # The card is drawn on the panel alone: the plate is the wall's, and a banner
+    # The strip is drawn on the panel alone: the plate is the wall's, and a banner
     # carrying a second copy of the same numbers would be two plates to keep
     # legible.
     #
@@ -338,100 +324,6 @@ def run_nightly(
         _discard(drawn)
         return published
     return published
-
-
-@dataclass(frozen=True)
-class WeatherRefreshed:
-    """An hourly refresh that replaced the day's weather renditions, by name.
-
-    The three files are the weather variant, the device file dithered from it and
-    the record beside them — the after-the-fact account of which fetch produced
-    the served card. The base render is not among them: it is read and never
-    written over.
-    """
-
-    for_day: date
-    weather_path: str
-    device_path: str
-    record_path: str
-
-
-@dataclass(frozen=True)
-class WeatherRefreshSkipped:
-    """An hourly refresh that changed no published file, and the reason it did not need to.
-
-    Both ways a refresh can decline are ways the wall is already right or still
-    settling: no base render yet is the midnight-to-nightly window, and a failed
-    fetch leaves the previous composite standing. Neither is a fault, so the run
-    exits 0 and the next hour tries again.
-    """
-
-    for_day: date
-    reason: str
-
-
-def refresh_weather_card(
-    day: date,
-    location: Location,
-    *,
-    weather_providers: Sequence[WeatherProvider],
-    output_dir: Path,
-    overlay_font: Path,
-    payloads: PayloadLog | None = None,
-) -> WeatherRefreshed | WeatherRefreshSkipped:
-    """Refresh the published weather card for one day, or leave the wall alone.
-
-    The base render is read and never written over — the composite is the pure
-    function of it and the forecast that the nightly composites with — and the
-    two replacements and the record beside them are the same staged writes the
-    nightly publishes with: a reader lands on the previous whole file or the new
-    whole one, at the mode the viewer's uid reads.
-
-    Nothing here draws, claims a card or reads a model file: the refresh is the
-    one path that needs no GPU, and the whole of it is a fetch, a composite, a
-    dither, three renames and the gallery rebuilt from the volume — without the
-    rebuild a card the fetch just landed is invisible to the viewer until the
-    next nightly, whose publish lists it.
-    """
-    base = output_dir / panel_name(day)
-    if not base.is_file():
-        return WeatherRefreshSkipped(
-            for_day=day,
-            reason=(
-                f"{base.name} is not published for {day} yet; the midnight-to-nightly "
-                "window has no base for the new day, and the nightly composites the "
-                "card when it draws the day"
-            ),
-        )
-
-    weather, refusals = fetch_weather(day, location, weather_providers=weather_providers)
-    if weather is None:
-        return WeatherRefreshSkipped(
-            for_day=day,
-            reason=(
-                "the sky could not be fetched and the previous composite stands: "
-                + ("; ".join(refusals) or "no weather provider was consulted")
-            ),
-        )
-
-    composite = overlay_forecast(base, weather, font_path=overlay_font)
-    weather_path, device_path, record_path = write_weather_renditions(
-        day,
-        output_dir,
-        composite=composite,
-        record={
-            "for_day": day.isoformat(),
-            "source": weather.source,
-            "fetched_at": weather.fetched_at.isoformat(),
-            "payloads": payloads.bodies() if payloads else {},
-        },
-    )
-    return WeatherRefreshed(
-        for_day=day,
-        weather_path=str(weather_path),
-        device_path=str(device_path),
-        record_path=str(record_path),
-    )
 
 
 def _draw_day(
@@ -561,8 +453,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     output_dir = Path(args.output_dir)
     try:
-        if args.refresh_weather:
-            return _refresh_weather(args, output_dir)
         return _nightly(args, output_dir)
     except ConfigurationError as problem:
         # Written to be read as it stands: no type name, and no "unhandled",
@@ -591,7 +481,7 @@ def _nightly(args: argparse.Namespace, output_dir: Path) -> int:
     feeds = _calendar_feeds()
     report_address = _report_address()
     # The font env says where a font is; only the flag says to use it. The
-    # devShell exports the font unconditionally, so keying the card off the
+    # devShell exports the font unconditionally, so keying the strip off the
     # environment would draw it on every manual run; the flag is what says this
     # run draws it.
     font = _overlay_font(args)
@@ -686,10 +576,9 @@ def _overlay_font(args: argparse.Namespace) -> Path | None:
 def _nightly_location(args: argparse.Namespace) -> Location:
     """The place the nightly is told on the command line.
 
-    The three flags are not `required=True` in the parser because the hourly
-    refresh reads the place from the environment instead, and a flag the parser
-    requires is one every entry point must carry; the nightly path is still told
-    its place, and is refused by name when it is not.
+    The three flags are not `required=True` in the parser because a parser-
+    required flag is refused in the parser's wording, not the nightly's; the
+    nightly names every missing flag in its own refusal.
     """
     missing = [
         flag
@@ -738,42 +627,11 @@ def _resolve_day(args: argparse.Namespace, location: Location) -> date:
         raise UsageError(f"--day wants an ISO date such as 2026-03-08, got {stated!r}") from None
 
 
-def _place(args: argparse.Namespace) -> Location:
-    """The place the hourly refresh asks about, from the environment.
-
-    The flags the nightly is told its place with are not read here: a refresh
-    runs from a schedule beside the nightly, not through the claim, and the
-    variables are the ones the render pod's Secret already carries. A coordinate
-    the environment does not hold is a configuration to fix, and named as one:
-    a bare `float()` or `ZoneInfo` failure reaches the log as a Python detail.
-    """
-    timezone = os.environ.get(PLACE_TIMEZONE_ENV, "").strip()
-    latitude = os.environ.get(PLACE_LATITUDE_ENV, "").strip()
-    longitude = os.environ.get(PLACE_LONGITUDE_ENV, "").strip()
-    if not (timezone and latitude and longitude):
-        raise ConfigurationError(
-            "no place: the hourly refresh reads it from "
-            f"{PLACE_TIMEZONE_ENV}, {PLACE_LATITUDE_ENV} and {PLACE_LONGITUDE_ENV}, "
-            "and one of the three is not set"
-        )
-    try:
-        return Location(
-            name=args.location,
-            latitude=float(latitude),
-            longitude=float(longitude),
-            timezone=timezone,
-        )
-    except ValueError as problem:
-        raise ConfigurationError(
-            f"the place the hourly refresh reads from the environment is not a place: {problem}"
-        ) from None
-
-
 def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[WeatherProvider]:
-    """The sky the run asks about, wired the same way on the nightly and the refresh.
+    """The sky the run asks about.
 
     Home Assistant is the named fallback where an instance already runs one;
-    this host has no credentials for it, so both paths ask Open-Meteo alone
+    this host has no credentials for it, so the path asks Open-Meteo alone
     rather than pretending to have a second opinion. `--weather` replaces the
     question entirely, which is the only way to draw a season outside the
     92-days-back / 16-days-ahead window. The flag's label is mapped to the enum
@@ -790,47 +648,6 @@ def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[W
             )
         ]
     return [OpenMeteoWeatherProvider(fetcher)]
-
-
-def _refresh_weather(args: argparse.Namespace, output_dir: Path) -> int:
-    """The run `main` reports on for the hourly weather refresh.
-
-    The whole path is a fetch, a composite, a dither and three renames: no
-    renderer is constructed, no card is claimed, and no weight file is read,
-    because the picture on the volume already arrived and the refresh only
-    replaces the card over it.
-    """
-    location = _place(args)
-    day = _resolve_day(args, location)
-    font = _overlay_font(args)
-    if font is None:
-        raise ConfigurationError(
-            "no forecast plate: the hourly refresh exists to refresh the weather "
-            "card, and the card is drawn only when --draw-forecast-plate is given "
-            f"and {PANEL_FONT_ENV} is set; a refresh without the plate would "
-            "replace the weather variant with a copy of the base render"
-        )
-    payloads = PayloadLog()
-    outcome = refresh_weather_card(
-        day,
-        location,
-        weather_providers=_weather_providers(args, RecordingFetcher(UrllibFetcher(), payloads)),
-        output_dir=output_dir,
-        overlay_font=font,
-        payloads=payloads,
-    )
-    return _report_refresh(outcome)
-
-
-def _report_refresh(outcome: WeatherRefreshed | WeatherRefreshSkipped) -> int:
-    if isinstance(outcome, WeatherRefreshSkipped):
-        print(f"weather refresh for {outcome.for_day} changed nothing: {outcome.reason}")
-        return 0
-    print(
-        f"weather refresh for {outcome.for_day}: replaced {outcome.weather_path} and "
-        f"{outcome.device_path}, and wrote the record {outcome.record_path}"
-    )
-    return 0
 
 
 def _model_endpoint() -> tuple[str, str | None] | None:
@@ -982,37 +799,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--location", default="home")
     parser.add_argument(
         "--timezone",
-        help=(
-            "the place's zone; required on the nightly path, which the hourly "
-            "weather refresh reads from the environment instead"
-        ),
+        help="the place's zone; required on the nightly path",
     )
     parser.add_argument(
         "--latitude",
         type=float,
-        help=(
-            "the place's latitude; required on the nightly path, read from "
-            f"{PLACE_LATITUDE_ENV} by the hourly refresh"
-        ),
+        help="the place's latitude; required on the nightly path",
     )
     parser.add_argument(
         "--longitude",
         type=float,
-        help=(
-            "the place's longitude; required on the nightly path, read from "
-            f"{PLACE_LONGITUDE_ENV} by the hourly refresh"
-        ),
-    )
-    parser.add_argument(
-        "--refresh-weather",
-        action="store_true",
-        help=(
-            "refresh the published day's weather card instead of drawing the day: "
-            "fetch the sky, composite and dither it onto the base render already "
-            "on the volume, and replace the weather variant, the device file and "
-            "the weather record beside them. The place is read from "
-            f"{PLACE_TIMEZONE_ENV}, {PLACE_LATITUDE_ENV} and {PLACE_LONGITUDE_ENV}"
-        ),
+        help="the place's longitude; required on the nightly path",
     )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument(
