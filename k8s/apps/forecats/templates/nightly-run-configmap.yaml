@@ -122,18 +122,18 @@ data:
     # while a traversal value names a readable directory above the database, so both
     # pass readability and the run reaches `TZ="$FORECATS_PLACE_TIMEZONE" date`,
     # which musl answers in UTC for an empty TZ: the silent-yesterday failure above.
-    # Only a value that is a plain zone name — letters, digits, _ - / over at most
-    # two path segments, no leading or trailing slash — is asked of the database.
+    # Only a value that is a plain zone name — letters, digits, _ - / + over at
+    # most two path segments, no leading or trailing slash — is asked of the database.
     # The database question asks for a file and not a directory: `America` names a
     # directory in the database, which is readable, and `TZ=America date` answers
     # in UTC with no error.
     zone_ok=no
     case "${FORECATS_PLACE_TIMEZONE:-}" in
-      "" | */ | /* | *[!A-Za-z0-9/_-]* | */*/*) ;;
+      "" | */ | /* | *[!A-Za-z0-9/_+-]* | */*/*) ;;
       *) [ -f "$zoneinfo_dir/$FORECATS_PLACE_TIMEZONE" ] && [ -r "$zoneinfo_dir/$FORECATS_PLACE_TIMEZONE" ] && zone_ok=yes ;;
     esac
     if [ "$zone_ok" = no ]; then
-      echo "forecats-nightly: '${FORECATS_PLACE_TIMEZONE:-}' is empty or not a plain IANA zone name (letters, digits, _ - /, at most two path segments, e.g. Europe/Paris) with a readable file in the zone database under $zoneinfo_dir; a POSIX-form value such as EST5EDT or UTC+5 names no file there, and the day cannot be named in it" >&2
+      echo "forecats-nightly: '${FORECATS_PLACE_TIMEZONE:-}' is empty, is not a plain IANA zone name (letters, digits, _ - / +, at most two path segments, e.g. Europe/Paris), or names no readable file in the zone database under $zoneinfo_dir; a POSIX-form value such as EST5EDT or UTC+5 names no file there, and the day cannot be named in it" >&2
       exit 1
     fi
 

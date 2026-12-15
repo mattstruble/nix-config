@@ -25,7 +25,12 @@ def _guard_script(zoneinfo_dir: str) -> str:
     lines = CONFIGMAP.read_text(encoding="utf-8").splitlines()
     start = next(i for i, line in enumerate(lines) if GUARD_FIRST_LINE in line)
     end = next(i for i in range(start, len(lines)) if lines[i].strip() == "fi")
-    return f"zoneinfo_dir='{zoneinfo_dir}'\n" + "\n".join(lines[start : end + 1]) + "\n"
+    script = f"zoneinfo_dir='{zoneinfo_dir}'\n" + "\n".join(lines[start : end + 1]) + "\n"
+    # The extraction ends at the first `fi`, so a nested if inside the guard would
+    # truncate it; asserting the block's `esac` and `exit 1` makes that truncate
+    # loudly here instead of leaving the refusal tests passing against a partial script.
+    assert "esac" in script and "exit 1" in script, "the guard extraction truncated"
+    return script
 
 
 def _run_guard(zoneinfo_dir: str, timezone: str) -> subprocess.CompletedProcess:
@@ -55,6 +60,17 @@ def test_an_empty_timezone_is_refused(tmp_path):
     assert result.returncode == 1
     assert "IANA" in result.stderr
     assert "zone database" in result.stderr
+
+
+def test_an_etc_gmt_plus_zone_passes_the_form_check(tmp_path):
+    # Etc/GMT+5 is a real IANA zone: the form check must let it reach the file test.
+    etc = tmp_path / "Etc"
+    etc.mkdir()
+    (etc / "GMT+5").write_text("")
+
+    result = _run_guard(str(tmp_path), "Etc/GMT+5")
+
+    assert result.returncode == 0
 
 
 @pytest.mark.parametrize("timezone", ["../..", "../../etc/passwd", "Europe/", "/Europe"])
