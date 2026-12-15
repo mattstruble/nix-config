@@ -195,8 +195,9 @@ def _payload(**daily: object) -> dict:
     ],
 )
 def test_an_answer_that_cannot_be_read_is_a_failed_fetch(stub_fetcher, new_york, overrides):
-    """A malformed row must not raise: the refresh treats every failed fetch
-    the same way and keeps the card it has, and an exception would abort the run."""
+    """A malformed row must not raise: an escaping exception would bypass the
+    refusal chain and the fallback to the next provider in the pipeline's
+    `_ask_weather`, and a failed fetch instead refuses the whole day."""
     provider = OpenMeteoWeatherProvider(stub_fetcher(payload=_payload(**overrides)))
 
     outcome = provider.fetch_weather(new_york, CAPTURED_FIRST_DAY)

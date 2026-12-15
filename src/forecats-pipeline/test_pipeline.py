@@ -636,11 +636,11 @@ def test_a_panel_that_refused_for_a_terminal_cause_is_never_published_either(
 def test_the_weather_card_is_published_beside_the_panel_and_follows_the_drawing(
     tmp_path: Path, monkeypatch, refuses: list[str], plated: bool
 ):
-    """The card is composited onto the base render and published beside it.
+    """The caption strip is composited onto the base render and published beside it.
 
     The composite is a separate file: the panel keeps the render's own bytes, the
-    card rides beside it as the weather variant, and the device file is the dither
-    of the composite. The day whose panel was not drawn is refused before the card
+    strip rides beside it as the weather variant, and the device file is the dither
+    of the composite. The day whose panel was not drawn is refused before the strip
     is reached, so nothing published about that day claims a render happened.
     """
     asked_for: list[Path] = []

@@ -111,8 +111,6 @@ DEFAULT_GATEWAY_ENDPOINT = "http://mjolnir:8000/v1/chat/completions"
 PANEL_FONT_ENV = "FORECATS_PANEL_FONT"
 
 
-
-
 @dataclass(frozen=True)
 class Skipped:
     """The panel for this date already exists, so nothing was drawn."""
@@ -281,13 +279,13 @@ def run_nightly(
             ],
         )
 
-    # The weather card is composited onto the base render as drawn, never onto
+    # The caption strip is composited onto the base render as drawn, never onto
     # it: the composite is published beside the panel as the weather variant, and
     # the e-ink derivative is dithered from the composite, so the picture the
     # hardware inks is the one carrying the numbers. The composite is a pure
     # function of the base render and the forecast.
     #
-    # The card is drawn on the panel alone: the plate is the wall's, and a banner
+    # The strip is drawn on the panel alone: the plate is the wall's, and a banner
     # carrying a second copy of the same numbers would be two plates to keep
     # legible.
     #
@@ -326,9 +324,6 @@ def run_nightly(
         _discard(drawn)
         return published
     return published
-
-
-
 
 
 def _draw_day(
@@ -486,7 +481,7 @@ def _nightly(args: argparse.Namespace, output_dir: Path) -> int:
     feeds = _calendar_feeds()
     report_address = _report_address()
     # The font env says where a font is; only the flag says to use it. The
-    # devShell exports the font unconditionally, so keying the card off the
+    # devShell exports the font unconditionally, so keying the strip off the
     # environment would draw it on every manual run; the flag is what says this
     # run draws it.
     font = _overlay_font(args)
@@ -632,9 +627,6 @@ def _resolve_day(args: argparse.Namespace, location: Location) -> date:
         raise UsageError(f"--day wants an ISO date such as 2026-03-08, got {stated!r}") from None
 
 
-
-
-
 def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[WeatherProvider]:
     """The sky the run asks about.
 
@@ -656,9 +648,6 @@ def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[W
             )
         ]
     return [OpenMeteoWeatherProvider(fetcher)]
-
-
-
 
 
 def _model_endpoint() -> tuple[str, str | None] | None:

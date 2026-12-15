@@ -93,7 +93,8 @@ def test_a_forecast_stamp_no_clock_here_can_represent_is_malformed(
 ):
     """0001-01-01 at +14:00 converts to a date before year 1 in America/New_York,
     which raises OverflowError from astimezone. Like every unreadable row, it
-    must answer MALFORMED rather than raise and abort the refresh."""
+    must answer MALFORMED rather than raise: an escaping exception would bypass
+    the refusal chain and the provider fallback in the pipeline's `_ask_weather`."""
     state = fixture_json("home-assistant-weather-state.json")
     state["attributes"]["forecast"][1]["datetime"] = "0001-01-01T00:00:00+14:00"
     provider = HomeAssistantWeatherProvider(
@@ -158,8 +159,9 @@ def test_an_entity_state_with_no_attributes_is_malformed_not_empty(stub_fetcher,
 def test_a_forecast_entry_that_cannot_be_read_is_a_failed_fetch(
     stub_fetcher, new_york, fixture_json, entry
 ):
-    """A malformed entry must not raise: the refresh treats every failed fetch
-    the same way and keeps the card it has, and an exception would abort the run."""
+    """A malformed entry must not raise: an escaping exception would bypass the
+    refusal chain and the fallback to the next provider in the pipeline's
+    `_ask_weather`, and a failed fetch instead refuses the whole day."""
     state = fixture_json("home-assistant-weather-state.json")
     forecast = state["attributes"]["forecast"]
     forecast[1].update(entry)

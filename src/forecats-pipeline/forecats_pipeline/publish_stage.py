@@ -13,13 +13,13 @@ drawing of the scene, and never the dithered device file either.
 
 The device file is the other rendition written from the day's bytes, and it is
 one Spectra6 dither pass away from the picture the wall shows: the weather
-composite when the day carries one — the card composited onto the base render
-and published as the weather variant — and the panel's own bytes otherwise. The
-panel is drawn at the device's own shape, so nothing but the dither lies between
-the picture the wall shows and the picture the panel drives its inks with. It
-takes its own name and the panel keeps the name the day is fetched by, so the
-surface a browser reads is the clean render and the dither is only ever what the
-hardware is fed.
+composite when the day carries one — the caption strip composited onto the base
+render and published as the weather variant — and the panel's own bytes
+otherwise. The panel is drawn at the device's own shape, so nothing but the
+dither lies between the picture the wall shows and the picture the panel drives
+its inks with. It takes its own name and the panel keeps the name the day is
+fetched by, so the surface a browser reads is the clean render and the dither
+is only ever what the hardware is fed.
 
 The provenance sidecar is what makes a wrong picture explainable afterwards —
 which template, which seed, which weights, which reference photos, who invented
@@ -450,8 +450,8 @@ def publish_panel(
     entry, the freshness record a page joins to the gallery on — is read off the
     `Rendered`, so the key is the call's order and never a second name for a picture.
 
-    `weather_card` is the weather composite — the base render with the card
-    composited onto it — or None when the day carries no card. With one, it is
+    `weather_card` is the weather composite — the base render with the caption
+    strip composited onto it — or None when the day carries no strip. With one, it is
     published as the day's weather variant and the device file is dithered from
     it; without one, the device file is dithered from the panel's own bytes.
 
@@ -993,8 +993,8 @@ def _write_device_file(
 ) -> None:
     """The day's Spectra6 device file, dithered from the picture the wall shows.
 
-    The weather composite when the day carries one — the card composited onto the
-    base render is the picture the wall shows, and the dither of it is what the
+    The weather composite when the day carries one — the caption strip composited
+    onto the base render is the picture the wall shows, and the dither of it is what the
     hardware inks — and the panel's own bytes otherwise. The dither and nothing
     else: the picture is drawn at the device's own shape, so a crop or a resize
     here would answer a question the render stage had already answered and would

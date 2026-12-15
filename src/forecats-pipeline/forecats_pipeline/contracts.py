@@ -32,10 +32,10 @@ from pathlib import Path
 from day_context import WeatherCondition
 from image_processing import PANEL_SIZE
 
-# The bounds every temperature on the card must sit within. A value outside
+# The bounds every temperature on the strip must sit within. A value outside
 # them is not weather any sky produces — it is a malformed answer, refused at
 # the fetch boundary so the provider chain moves to its next source. The bound
-# also keeps the drawn temperature short enough that the card's shrink floor
+# also keeps the drawn temperature short enough that the strip's shrink floor
 # is never reached for valid data.
 _HUMANE_TEMPERATURE_C = (-100.0, 100.0)
 
