@@ -132,6 +132,7 @@ Make the weather unmistakable in the picture, and keep the scene lively for the 
 Heuristics:
 - Capture the mood of the weather, the season and the activity.
 - This is for a colour e-ink screen, so avoid very fine detail that would be lost in dithering.
+- Keep the cats and their paws clear of the bottom edge of the picture.
 
 Rules:
 - Only a single image.
