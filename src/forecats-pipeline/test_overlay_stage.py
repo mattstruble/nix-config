@@ -89,42 +89,32 @@ def chip_bbox(image: Image.Image, base: tuple[int, ...] | None = None) -> tuple[
 
 @pytest.mark.parametrize("condition", list(WeatherCondition))
 def test_every_condition_selects_a_glyph_with_ink(condition):
-    for daylight in (True, False):
-        tile = glyph_tile(condition, daylight)
-        assert tile.size == (256, 256)
-        assert tile.getchannel("A").getbbox() is not None
+    tile = glyph_tile(condition)
+    assert tile.size == (256, 256)
+    assert tile.getchannel("A").getbbox() is not None
 
 
 def test_the_glyphs_shared_by_design_are_exactly_those_pairs():
     """Drizzle with rain and snow with freezing rain each draw one glyph; no others do."""
-    for daylight in (True, False):
-        conditions = list(WeatherCondition)
-        tiles = {c: glyph_tile(c, daylight).tobytes() for c in conditions}
-        shared = [
-            (a, b)
-            for i, a in enumerate(conditions)
-            for b in conditions[i + 1 :]
-            if tiles[a] == tiles[b]
-        ]
-        assert shared == [
-            (WeatherCondition.DRIZZLE, WeatherCondition.RAIN),
-            (WeatherCondition.FREEZING_PRECIPITATION, WeatherCondition.SNOW),
-        ]
-
-
-@pytest.mark.parametrize(
-    "condition",
-    [WeatherCondition.CLEAR, WeatherCondition.MAINLY_CLEAR, WeatherCondition.PARTLY_CLOUDY],
-)
-def test_the_celestial_glyph_swaps_between_day_and_night(condition):
-    assert glyph_tile(condition, True).tobytes() != glyph_tile(condition, False).tobytes()
+    conditions = list(WeatherCondition)
+    tiles = {c: glyph_tile(c).tobytes() for c in conditions}
+    shared = [
+        (a, b)
+        for i, a in enumerate(conditions)
+        for b in conditions[i + 1 :]
+        if tiles[a] == tiles[b]
+    ]
+    assert shared == [
+        (WeatherCondition.DRIZZLE, WeatherCondition.RAIN),
+        (WeatherCondition.FREEZING_PRECIPITATION, WeatherCondition.SNOW),
+    ]
 
 
 def test_the_undescibed_condition_draws_the_plain_cloud():
     """The enum's own `unknown` member is the plain cloud. A bare string never
     reaches the glyph: a caller holding a label maps it to the enum at its own
     boundary, where a misspelt label fails instead of drawing the unknown sky."""
-    assert glyph_tile(WeatherCondition.UNKNOWN, True).getchannel("A").getbbox() is not None
+    assert glyph_tile(WeatherCondition.UNKNOWN).getchannel("A").getbbox() is not None
 
 
 # ---------------------------------------------------------------- fit-to-width
@@ -191,7 +181,7 @@ def test_the_chip_fits_the_panel_at_the_widest_condition(width, height):
 def test_the_widest_bounded_numbers_line_keeps_the_chips_type_size():
     """Both bounds at the extremes `WeatherToday` admits: even that line keeps
     the chip's type size in the room the widest panel leaves."""
-    budget = 1440 - 2 * overlay_stage._PAD_PX - overlay_stage._GLYPH_H_PX - 3 * overlay_stage._GAP_PX
+    budget = 1440 - overlay_stage._FIXED_PX
     line = "HI -100° · LO 100°"
 
     font = fit_to_width(line, FONT, overlay_stage._FONT_PX, budget)
@@ -368,20 +358,20 @@ def test_the_words_are_the_shared_mapping_of_the_days_condition(monkeypatch, con
 
 
 @pytest.mark.parametrize("daily", list(WeatherCondition))
-def test_the_glyph_is_the_days_condition_in_the_day_variant(monkeypatch, daily):
+def test_the_glyph_is_the_days_condition(monkeypatch, daily):
     """The composite happens at ~03:00 and the chip describes the day, not the
-    hour it was drawn at, so the glyph the chip asks for is the day variant."""
-    glyphs: list[tuple[WeatherCondition, bool]] = []
+    hour it was drawn at, so the glyph the chip asks for is the day's condition."""
+    glyphs: list[WeatherCondition] = []
     real_glyph = overlay_stage.glyph_tile
 
-    def spy(condition, daylight):
-        glyphs.append((condition, daylight))
-        return real_glyph(condition, daylight)
+    def spy(condition):
+        glyphs.append(condition)
+        return real_glyph(condition)
 
     monkeypatch.setattr(overlay_stage, "glyph_tile", spy)
     overlay_forecast(VENDORED_PANEL, weather(condition=daily), font_path=FONT)
 
-    assert glyphs == [(daily, True)]
+    assert glyphs == [daily]
 
 
 def test_the_days_bounds_are_the_only_numbers_the_chip_draws(monkeypatch):

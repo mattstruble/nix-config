@@ -39,9 +39,16 @@ __all__ = ["chip_rect", "fit_to_width", "glyph_tile", "overlay_forecast", "panel
 _FONT_PX = 15
 _PAD_PX = 10
 _GAP_PX = 10
+# The optical gap between the numbers column and the words column is twice the
+# gap after the glyph; the owner-approved preview carries it, so it is named
+# rather than written as a bare doubling.
+_WORD_GAP_PX = 2 * _GAP_PX
 _MARGIN_PX = 12
 _GLYPH_H_PX = _FONT_PX + 6
-_TEXT_H_PX = _FONT_PX + 4
+# The chip's non-text width: padding both sides, the glyph column and the three
+# gaps. chip_rect and the fit budget both read this, so a layout change cannot
+# leave one of them spelling the same sum differently.
+_FIXED_PX = 2 * _PAD_PX + _GLYPH_H_PX + _GAP_PX + _WORD_GAP_PX
 
 # The outline goes around the whole chip: a rule on the top edge only would leave
 # a floating chip's bottom edge bare.
@@ -77,8 +84,8 @@ def chip_rect(
     into a fixed column. Centred horizontally, its bottom edge _MARGIN_PX above
     the panel's bottom edge.
     """
-    chip_w = int(2 * _PAD_PX + _GLYPH_H_PX + 3 * _GAP_PX + numbers_w + words_w)
-    chip_h = max(_GLYPH_H_PX, _TEXT_H_PX) + 2 * _PAD_PX
+    chip_w = int(_FIXED_PX + numbers_w + words_w)
+    chip_h = _GLYPH_H_PX + 2 * _PAD_PX
     return (width - chip_w) // 2, height - _MARGIN_PX - chip_h, chip_w, chip_h
 
 
@@ -87,8 +94,9 @@ def fit_to_width(text: str, font_path: Path, size: int, max_width: float) -> Ima
 
     Every line of the chip goes through this. The chip is auto-sized to its
     lines, so `max_width` is the room the panel leaves beside them and the
-    shrinking is a backstop for a panel too narrow to carry the chip at all —
-    no condition string reaches it at the widths the pipeline renders. The
+    shrinking is a backstop for one line too long in a panel too narrow for it,
+    not a chip too wide — no condition string reaches it at the widths the
+    pipeline renders. The
     shrinking is best-effort and stops at the 8-point floor: a line still too
     long there is returned at the floor rather than refused, because a chip the
     renderer must draw is worth more than a small overflow.
@@ -129,7 +137,7 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
 
     # The room the panel leaves for one line beside the glyph and the other
     # line: a line only shrinks in a panel too narrow to carry the chip.
-    budget = width - 2 * _PAD_PX - _GLYPH_H_PX - 3 * _GAP_PX
+    budget = width - _FIXED_PX
     numbers_font = fit_to_width(hi_lo, font_path, _FONT_PX, budget)
     words_font = fit_to_width(words, font_path, _FONT_PX, budget)
     numbers_w = numbers_font.getlength(hi_lo)
@@ -148,9 +156,7 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     )
 
     middle = chip_h // 2
-    # The day variant whatever the panel time says, for the reason in the module
-    # docstring: the chip states the day.
-    glyph = glyph_tile(weather.condition, True).resize(
+    glyph = glyph_tile(weather.condition).resize(
         (_GLYPH_H_PX, _GLYPH_H_PX), Image.LANCZOS
     )
     chip.paste(glyph, (_PAD_PX, middle - _GLYPH_H_PX // 2), glyph)
@@ -166,7 +172,7 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     # published page uses, so a thunderstorm glyph never sits beside "Snow
     # falling".
     draw.text(
-        (_PAD_PX + _GLYPH_H_PX + _GAP_PX + int(numbers_w) + _GAP_PX * 2, middle),
+        (_PAD_PX + _GLYPH_H_PX + _GAP_PX + int(numbers_w) + _WORD_GAP_PX, middle),
         words,
         font=words_font,
         fill=_INK,
@@ -194,19 +200,6 @@ def _sun(tile: Image.Image, cx: int, cy: int, r: int) -> None:
         x0, y0 = cx + cos(angle) * r * 1.35, cy + sin(angle) * r * 1.35
         x1, y1 = cx + cos(angle) * r * 1.8, cy + sin(angle) * r * 1.8
         d.line((x0, y0, x1, y1), fill=_INK, width=14)
-
-
-def _moon(tile: Image.Image, cx: int, cy: int, r: int) -> None:
-    disc = _new_tile()
-    ImageDraw.Draw(disc).ellipse((cx - r, cy - r, cx + r, cy + r), fill=_INK)
-    bite = Image.new("L", tile.size, 0)
-    ImageDraw.Draw(bite).ellipse(
-        (cx - r // 3, cy - int(r * 1.4), cx + int(r * 1.9), cy + int(r * 1.0)), fill=255
-    )
-    # Where the bite mask is set the disc's alpha goes to zero: a crescent is
-    # a disc with a bite composited out of it, not a drawn shape.
-    disc.putalpha(Image.composite(Image.new("L", tile.size, 0), disc.getchannel("A"), bite))
-    tile.alpha_composite(disc)
 
 
 def _cloud(tile: Image.Image, cx: int, cy: int, s: int) -> None:
@@ -252,32 +245,24 @@ def _fog(tile: Image.Image, cy: int) -> None:
         d.rounded_rectangle((70 + i * 12, y, 186 - i * 12, y + 14), radius=7, fill=_INK)
 
 
-def glyph_tile(condition: WeatherCondition, daylight: bool) -> Image.Image:
-    """One glyph per condition; sun and moon swap with day and night.
+def glyph_tile(condition: WeatherCondition) -> Image.Image:
+    """One glyph per condition; the sky the day's condition names.
 
     Only the enum: a caller holding a bare condition string maps it here, so a
     misspelt label fails at that boundary instead of silently drawing the
     plain cloud. The enum's own `unknown` member draws that plain cloud — a
-    sky the source did not describe gets no invented one.
+    sky the source did not describe gets no invented one. The chip states the
+    day whatever the panel's clock says, so there is no night variant.
     """
     tile = _new_tile()
     match condition.value:
         case "clear":
-            if daylight:
-                _sun(tile, 128, 128, 62)
-            else:
-                _moon(tile, 128, 128, 70)
+            _sun(tile, 128, 128, 62)
         case "mainly-clear":
-            if daylight:
-                _sun(tile, 150, 100, 44)
-            else:
-                _moon(tile, 150, 100, 50)
+            _sun(tile, 150, 100, 44)
             _cloud(tile, 110, 160, 58)
         case "partly-cloudy":
-            if daylight:
-                _sun(tile, 156, 96, 42)
-            else:
-                _moon(tile, 156, 96, 48)
+            _sun(tile, 156, 96, 42)
             _cloud(tile, 108, 158, 62)
         case "overcast":
             _cloud(tile, 100, 130, 56)

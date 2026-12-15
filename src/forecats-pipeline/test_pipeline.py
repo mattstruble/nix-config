@@ -41,7 +41,7 @@ from day_context import (
     WeatherCondition,
     WeatherDay,
 )
-from forecats_pipeline import pipeline, publish_stage, render_stage
+from forecats_pipeline import pipeline, render_stage
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider
 from forecats_pipeline.contracts import (
     BANNER,
