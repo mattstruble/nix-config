@@ -378,7 +378,7 @@ def test_the_instructions_require_a_dry_floor_material_for_an_indoor_setting():
 
 
 def test_the_answer_form_names_the_setting_first():
-    """Setting is the sixth field and the first word of the answer."""
+    """Setting is the first of the six fields, named before Activity."""
     assert "Setting: <indoors or outdoors" in ACTIVITY_INSTRUCTIONS
     assert ACTIVITY_INSTRUCTIONS.index("Setting: <indoors") < ACTIVITY_INSTRUCTIONS.index(
         "Activity: <three words"
@@ -602,7 +602,7 @@ def test_a_parse_failure_on_the_first_ask_is_not_reeasked(tmp_path, monkeypatch)
     assert gateway.calls == 1
 
 
-def test_the_answer_form_names_five_fields():
+def test_the_answer_form_names_composition():
     """Composition is the generator's invention now: a rotation painted the shoulder it implied."""
     assert "Composition: <where the camera stands" in ACTIVITY_INSTRUCTIONS
     assert "never mention a body part of an unseen animal" in ACTIVITY_INSTRUCTIONS
@@ -673,6 +673,34 @@ def test_five_indoor_days_carry_the_hard_outdoors_requirement(tmp_path, monkeypa
     brief = gateway.bodies[-1]["messages"][-1]["content"]
     assert "Hard requirement" in brief
     assert "Setting for today is outdoors" in brief
+
+
+def test_an_indoors_answer_against_the_hard_requirement_is_refused_once(
+    tmp_path, monkeypatch
+):
+    """The brief's hard requirement is code-owned: one indoors answer buys one re-ask."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = SequencedGateway(
+        ["Setting: indoors, " + ANSWER, "Setting: outdoors, " + ANSWER]
+    )
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 2
+    assert scene is not None and scene.setting == "outdoors"
+
+
+def test_two_indoors_answers_against_the_hard_requirement_fall_to_the_table(
+    tmp_path, monkeypatch
+):
+    """A second indoors answer ends the night: the table, not the brief, answers."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = SequencedGateway(["Setting: indoors, " + ANSWER] * 2)
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == SCENE_CALLS_PER_NIGHTLY
 
 
 def test_a_thunderstorm_day_is_exempt_from_the_outdoors_requirement(tmp_path, monkeypatch):

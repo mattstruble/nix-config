@@ -173,9 +173,9 @@ _INDOOR_WORDS = (
 
 
 def _place_pattern(words: tuple[str, ...]) -> re.Pattern[str]:
-    """A whole-word alternation with an optional plural ending: "park" in
-    "sparkling", "frost" in "frosting" and "mud" in "mudroom" are not the
-    places they contain, but "gardens", "parks" and "beaches" are."""
+    """A whole-word alternation with an optional plural ending: the `park` inside
+    `sparkling`, the `frost` inside `frosting` and the `mud` inside `mudroom` no
+    longer place a scene, while `gardens`, `parks` and `beaches` still do."""
     return re.compile(
         r"\b(?:" + "|".join(re.escape(word) + r"(?:es|s)?" for word in words) + r")\b"
     )
@@ -350,9 +350,14 @@ class ActivityGenerator:
             # check against the history, and the table is the fallback.
             if scene is None:
                 return None
-            if not _repeats(self._history[-self._history_length :], scene):
-                break
-            scene = None
+            # The hard-outdoors brief is code-owned: an indoors answer against
+            # it is refused under the same one-reask cap as a repeat.
+            if _repeats(self._history[-self._history_length :], scene) or (
+                outdoors_required and scene.setting == "indoors"
+            ):
+                scene = None
+                continue
+            break
         if scene is None:
             return None
 
