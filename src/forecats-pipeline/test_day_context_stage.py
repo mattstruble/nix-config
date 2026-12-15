@@ -7,7 +7,6 @@ provider failure could turn into an empty field.
 
 from datetime import date
 
-import pytest
 from conftest import DAY, DAY_ICS, FEED_URL, MORNING, StubFeed, StubWeatherProvider
 from day_context import (
     Fetched,
@@ -40,8 +39,6 @@ def fetched_weather(
     condition: WeatherCondition = WeatherCondition.RAIN,
     precipitation_mm: float | None = 12.0,
     precipitation_probability_pct: int | None = 90,
-    current_temperature_c: float | None = 5.0,
-    current_condition: WeatherCondition | None = WeatherCondition.RAIN,
 ) -> Fetched[WeatherDay]:
     return Fetched(
         value=WeatherDay(
@@ -49,8 +46,6 @@ def fetched_weather(
             condition=condition,
             temperature_min_c=1.0,
             temperature_max_c=7.5,
-            current_temperature_c=current_temperature_c,
-            current_condition=current_condition,
             precipitation_mm=precipitation_mm,
             precipitation_probability_pct=precipitation_probability_pct,
         ),
@@ -64,7 +59,7 @@ def sky(source: str = "open-meteo", **over) -> StubWeatherProvider:
 
 
 def unhumane_sky(source: str = "open-meteo") -> StubWeatherProvider:
-    """A provider whose answer carries an impossible current temperature."""
+    """A provider whose answer carries an impossible high."""
     return StubWeatherProvider(
         source,
         Fetched(
@@ -72,9 +67,7 @@ def unhumane_sky(source: str = "open-meteo") -> StubWeatherProvider:
                 day=DAY,
                 condition=WeatherCondition.RAIN,
                 temperature_min_c=1.0,
-                temperature_max_c=7.5,
-                current_temperature_c=400.0,
-                current_condition=WeatherCondition.RAIN,
+                temperature_max_c=400.0,
                 precipitation_mm=12.0,
                 precipitation_probability_pct=90,
             ),
@@ -101,8 +94,6 @@ def test_a_day_is_the_sky_plus_whatever_the_feed_shows(new_york: Location):
     assert context.weather.summary == "rain"
     assert context.weather.condition == WeatherCondition.RAIN
     assert context.weather.forecast_words == "Rain, wet ground"
-    assert context.weather.current_temperature_c == 5.0
-    assert context.weather.current_condition is WeatherCondition.RAIN
     assert context.weather.temperature_high_c == 7.5
     marked = {occasion.title: occasion.all_day for occasion in context.occasions}
     assert marked["Overlap A"] is False
@@ -155,29 +146,6 @@ def test_a_sky_that_did_not_report_precipitation_is_refused_not_dried_out(new_yo
     assert isinstance(refusal, PipelineRefusal)
     assert "open-meteo: no_data:" in refusal.reason
     assert "precipitation amount" in refusal.reason
-
-
-@pytest.mark.parametrize(
-    "missing",
-    [
-        pytest.param({"current_temperature_c": None}, id="no-current-temperature"),
-        pytest.param({"current_condition": None}, id="no-current-condition"),
-    ],
-)
-def test_a_sky_without_the_reading_of_now_is_refused_not_drawn_blank(new_york: Location, missing):
-    """The card's big number is the live temperature; an answer without it fails
-    the fetch rather than reaching the overlay as a blank or a substituted bound."""
-    refusal = build_day_context(
-        DAY,
-        new_york,
-        weather_providers=[sky(**missing)],
-        calendar_provider=ics_provider(),
-        assembled_at=MORNING,
-    )
-
-    assert isinstance(refusal, PipelineRefusal)
-    assert "open-meteo: no_data:" in refusal.reason
-    assert "current" in refusal.reason
 
 
 def test_a_sky_with_an_impossible_temperature_fails_the_fetch(new_york: Location):

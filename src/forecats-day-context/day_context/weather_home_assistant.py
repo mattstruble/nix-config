@@ -16,11 +16,10 @@ from .weather import WeatherCondition, WeatherDay
 __all__ = ["HomeAssistantWeatherProvider"]
 
 
-# Home Assistant carries the current condition in the entity's top-level
-# `state`, and a forecast entry's condition in its `condition` field; both use
-# one fixed set of strings the WeatherEntity contract allows, and anything
-# else is an integration inventing a value and becomes UNKNOWN rather than a
-# guess.
+# Home Assistant carries a forecast entry's condition in its `condition`
+# field, from the fixed set of strings the WeatherEntity contract allows;
+# anything else is an integration inventing a value and becomes UNKNOWN rather
+# than a guess.
 _HA_CONDITIONS: dict[str, WeatherCondition] = {
     "clear": WeatherCondition.CLEAR,
     "cloudy": WeatherCondition.OVERCAST,
@@ -119,7 +118,6 @@ class HomeAssistantWeatherProvider:
             return float(value) if isinstance(value, (int, float)) else None
 
         condition = entry.get("condition")
-        current_condition = payload.get("state")
 
         # A row that answers but cannot be read — a reversed temperature range,
         # a temperature that is not a number, a magnitude beyond float's range —
@@ -136,17 +134,6 @@ class HomeAssistantWeatherProvider:
                     FailureKind.NO_DATA,
                     f"{self._weather_entity} has no temperature range for {day.isoformat()}",
                 )
-            # The entity's own state is the reading of now; a weather entity
-            # without its `temperature` attribute has not answered what the
-            # sky is doing, and the card's big number would have nothing to draw.
-            current_temperature = _first_number(attributes, ("temperature",))
-            if current_temperature is None:
-                return ProviderFailure(
-                    self.name,
-                    FailureKind.NO_DATA,
-                    f"{self._weather_entity} publishes no current temperature, so the "
-                    "reading of now is not known",
-                )
             report = WeatherDay(
                 day=day,
                 condition=_HA_CONDITIONS.get(condition, WeatherCondition.UNKNOWN)
@@ -154,10 +141,6 @@ class HomeAssistantWeatherProvider:
                 else WeatherCondition.UNKNOWN,
                 temperature_min_c=minimum,
                 temperature_max_c=maximum,
-                current_temperature_c=current_temperature,
-                current_condition=_HA_CONDITIONS.get(current_condition, WeatherCondition.UNKNOWN)
-                if isinstance(current_condition, str)
-                else WeatherCondition.UNKNOWN,
                 precipitation_mm=number("precipitation"),
                 precipitation_probability_pct=_whole(entry.get("precipitation_probability")),
                 uv_index_max=number("uv_index"),

@@ -60,10 +60,6 @@ def test_a_temperature_that_is_not_a_number_is_not_a_temperature(value):
         WeatherDay(date(2026, 3, 8), WeatherCondition.CLEAR, value, 9.0)
     with pytest.raises(ValueError, match="temperature_max_c"):
         WeatherDay(date(2026, 3, 8), WeatherCondition.CLEAR, 12.0, value)
-    with pytest.raises(ValueError, match="current_temperature_c"):
-        WeatherDay(
-            date(2026, 3, 8), WeatherCondition.CLEAR, 12.0, 9.0, current_temperature_c=value
-        )
 
 
 def test_a_probability_outside_a_percent_is_not_a_probability():

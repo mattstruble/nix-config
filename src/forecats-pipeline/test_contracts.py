@@ -28,8 +28,6 @@ def _weather(**over):
 
     base = dict(
         condition=WeatherCondition.OVERCAST,
-        current_temperature_c=1.0,
-        current_condition=WeatherCondition.OVERCAST,
         temperature_high_c=4.0,
         temperature_low_c=-2.0,
         precipitation_mm=0.0,
@@ -55,8 +53,6 @@ def test_a_weather_temperature_must_be_a_number(value):
         _weather(temperature_high_c=value)
     with pytest.raises(ValueError, match="finite"):
         _weather(temperature_low_c=value)
-    with pytest.raises(ValueError, match="finite"):
-        _weather(current_temperature_c=value)
 
 
 @pytest.mark.parametrize(
@@ -70,15 +66,13 @@ def test_a_temperature_outside_the_humane_range_is_malformed(value):
         _weather(temperature_high_c=value)
     with pytest.raises(ValueError, match="humane physical range"):
         _weather(temperature_low_c=value)
-    with pytest.raises(ValueError, match="humane physical range"):
-        _weather(current_temperature_c=value)
 
 
 def test_a_hundred_digit_temperature_is_refused_at_the_finite_check():
     """The exact shape the shrink-floor worry had: finite to JSON, so large it
     overflows a float on the way in — refused as the non-number it becomes."""
     with pytest.raises(ValueError, match="finite"):
-        _weather(current_temperature_c=float("9" * 400))
+        _weather(temperature_high_c=float("9" * 400))
 
 
 def test_the_humane_range_edges_are_weather():
@@ -112,18 +106,6 @@ def test_the_days_words_and_the_shared_mapping_agree():
 
     for condition in WeatherCondition:
         assert _weather(condition=condition).forecast_words == weather_words(condition)
-
-
-def test_the_live_words_are_the_shared_mapping_read_with_the_live_condition():
-    """The card phrases the live sky through the same function the page uses."""
-    from forecats_pipeline.contracts import weather_words
-
-    subject = _weather(
-        condition=WeatherCondition.SNOW, current_condition=WeatherCondition.THUNDERSTORM
-    )
-
-    assert subject.forecast_words == weather_words(WeatherCondition.SNOW)
-    assert weather_words(WeatherCondition.THUNDERSTORM) != subject.forecast_words
 
 
 def test_a_day_cannot_have_silently_lost_its_weather():

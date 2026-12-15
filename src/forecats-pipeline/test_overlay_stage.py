@@ -31,8 +31,6 @@ SIZES = [(800, 480), (640, 480), (1440, 864)]
 def weather(**over) -> WeatherToday:
     base = dict(
         condition=WeatherCondition.RAIN,
-        current_temperature_c=5.0,
-        current_condition=WeatherCondition.RAIN,
         temperature_high_c=7.5,
         temperature_low_c=1.5,
         precipitation_mm=12.0,
@@ -281,39 +279,19 @@ def _words_line(monkeypatch, subject: WeatherToday) -> str:
     return words[0]
 
 
-@pytest.mark.parametrize("live", list(WeatherCondition))
-def test_the_words_are_the_shared_mapping_of_the_days_condition(monkeypatch, live):
+@pytest.mark.parametrize("condition", list(WeatherCondition))
+def test_the_words_are_the_shared_mapping_of_the_days_condition(monkeypatch, condition):
     """The strip and the published page phrase a sky through the one mapping,
-    and the strip passes the day's condition.
+    and the strip passes the day's condition."""
+    subject = weather(condition=condition)
 
-    The live condition is pinned to one the day contradicts, so a strip that
-    drew the live sky's words would draw the wrong line here.
-    """
-    subject = weather(condition=live, current_condition=WeatherCondition.THUNDERSTORM)
-
-    assert _words_line(monkeypatch, subject) == weather_words(live)
+    assert _words_line(monkeypatch, subject) == weather_words(condition)
 
 
-@pytest.mark.parametrize(
-    "daily, live",
-    [
-        pytest.param(WeatherCondition.SNOW, WeatherCondition.THUNDERSTORM, id="daily-colder"),
-        pytest.param(WeatherCondition.THUNDERSTORM, WeatherCondition.SNOW, id="live-colder"),
-        pytest.param(WeatherCondition.RAIN, WeatherCondition.CLEAR, id="sky-cleared"),
-        pytest.param(WeatherCondition.CLEAR, WeatherCondition.RAIN, id="sky-turns"),
-    ],
-)
-def test_the_glyph_and_the_words_are_the_days_condition_together(monkeypatch, daily, live):
-    """The regression this guard exists for: a thunderstorm glyph beside
-    "Snow falling". Both of the strip's representations of the sky are the
-    day's condition, in the day variant, so the two cannot disagree.
-
-    Both readings are pinned: the drawn words are the day's, and the glyph the
-    strip asked for is the day's.
-    """
-    subject = weather(condition=daily, current_condition=live)
-    assert weather_words(daily) != weather_words(live), "the case no longer separates them"
-
+@pytest.mark.parametrize("daily", list(WeatherCondition))
+def test_the_glyph_is_the_days_condition_in_the_day_variant(monkeypatch, daily):
+    """The composite happens at ~03:00 and the strip describes the day, not the
+    hour it was drawn at, so the glyph the strip asks for is the day variant."""
     glyphs: list[tuple[WeatherCondition, bool]] = []
     real_glyph = overlay_stage.glyph_tile
 
@@ -322,21 +300,16 @@ def test_the_glyph_and_the_words_are_the_days_condition_together(monkeypatch, da
         return real_glyph(condition, daylight)
 
     monkeypatch.setattr(overlay_stage, "glyph_tile", spy)
-    overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
+    overlay_forecast(VENDORED_PANEL, weather(condition=daily), font_path=FONT)
 
     assert glyphs == [(daily, True)]
-    assert _words_line(monkeypatch, subject) == weather_words(daily)
 
 
 def test_the_days_bounds_are_the_only_numbers_the_strip_draws(monkeypatch):
     """The strip is day-scale: two numbers, the day's own, and no reading of
     now beside them."""
     subject = weather(
-        condition=WeatherCondition.SNOW,
-        current_temperature_c=-99.0,
-        current_condition=WeatherCondition.THUNDERSTORM,
-        temperature_high_c=3.0,
-        temperature_low_c=-2.0,
+        condition=WeatherCondition.SNOW, temperature_high_c=3.0, temperature_low_c=-2.0
     )
 
     assert [text for text, _, _ in _fitted_lines(monkeypatch, subject)] == [
@@ -345,22 +318,12 @@ def test_the_days_bounds_are_the_only_numbers_the_strip_draws(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize(
-    ("current", "daylight"),
-    [(5.0, True), (96.0, False), (-40.0, True)],
-    ids=["mild-day", "scorching-night", "deep-cold-day"],
-)
-def test_the_strip_does_not_move_when_the_hour_moves(current, daylight):
+@pytest.mark.parametrize("daylight", [True, False], ids=["day", "night"])
+def test_the_strip_does_not_move_when_the_hour_moves(daylight):
     """The strip is drawn once after the nightly and held all day, so nothing it
-    reads may change with the hour: a live reading, a live condition, the panel
-    time. Any of the three leaking in makes the wall's picture change underneath
-    the day, which is what the strip replaced."""
-    hour_to_hour = weather(
-        condition=WeatherCondition.SNOW,
-        current_temperature_c=current,
-        current_condition=WeatherCondition.THUNDERSTORM,
-        is_daylight_at_panel_time=daylight,
-    )
+    reads may change with the hour: the panel time leaking in makes the wall's
+    picture change underneath the day, which is what the strip replaced."""
+    hour_to_hour = weather(condition=WeatherCondition.SNOW, is_daylight_at_panel_time=daylight)
 
     assert overlay_forecast(VENDORED_PANEL, hour_to_hour, font_path=FONT) == overlay_forecast(
         VENDORED_PANEL, weather(condition=WeatherCondition.SNOW), font_path=FONT
