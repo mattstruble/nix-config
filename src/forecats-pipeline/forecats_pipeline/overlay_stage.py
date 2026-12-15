@@ -1,22 +1,23 @@
-'''Stage 3b: paint the day's forecast as a caption strip along the panel's bottom edge.
+'''Stage 3b: paint the day's forecast as one rounded parchment chip at the panel's bottom middle.
 
-A full-bleed panel under one opaque parchment bar across the bottom: the
-condition glyph, the day's high and low, and the day's condition in words. The
-strip is two tones — one flat fill and one ink — because the Spectra6 dither
-renders a gradient, a texture or any transparency as mottling.
+A panel under one auto-sized chip: the condition glyph, the day's high and low,
+and the day's condition in words, on a single line. The chip is two tones — one
+flat opaque fill and one ink — because the Spectra6 dither renders a gradient,
+a texture or any transparency as mottling; the rounded corners reveal the art,
+they do not blend it.
 
 The numbers come from the `DayContext` and never from the model, for one
 reason: a model that can render `16°` can render `86°`, and a wrong temperature
 on a wall nobody is watching is a wrong temperature forever, with no log that
 says so. The render supplies the art; the numbers come from the forecast.
 
-The strip describes the day and not the hour it was drawn at, so nothing here
+The chip describes the day and not the hour it was drawn at, so nothing here
 reads the panel time or the live reading: the composite runs at ~03:00, where
-the panel time is night, and a moon over a strip stating the day's high and low
+the panel time is night, and a moon over a chip stating the day's high and low
 states two skies at once.
 
 The composite is a pure function of the base render and the forecast, and the
-base render's bytes are never written over: the pipeline composites the strip
+base render's bytes are never written over: the pipeline composites the chip
 onto the render as drawn, publishes the result as the day's weather variant,
 and dithers the e-ink derivative from that composite. With no font nothing is
 drawn and the base render's own bytes come back unchanged.
@@ -31,23 +32,21 @@ from PIL import Image, ImageDraw, ImageFont
 from day_context import WeatherCondition
 from forecats_pipeline.contracts import Occasion, WeatherToday, weather_words
 
-__all__ = ["fit_to_width", "glyph_tile", "overlay_forecast", "panel_occasion", "strip_rect"]
+__all__ = ["chip_rect", "fit_to_width", "glyph_tile", "overlay_forecast", "panel_occasion"]
 
-# The strip is sized in fractions of the panel, not in points, so it is the same
-# fraction of the picture whatever the render resolution turns out to be.
-_STRIP_HEIGHT_FRACTION = 1 / 6
-_PAD_FRACTION = 0.06
-_GLYPH_FRACTION = 0.76
-_TEXT_SIZE_FRACTION = 0.32
-# The share of the space left after the glyph that the HI/LO column takes; the
-# words take the rest, which is the wider of the two columns and carries the
-# longer of the two lines.
-_NUMBERS_FRACTION = 0.34
+# The chip is sized in pixels and auto-sized to its content, not in fractions of
+# the panel: it is a caption on the art, and the art is the picture.
+_FONT_PX = 15
+_PAD_PX = 10
+_GAP_PX = 10
+_MARGIN_PX = 12
+_GLYPH_H_PX = _FONT_PX + 6
+_TEXT_H_PX = _FONT_PX + 4
 
-# The rule is a fixed pixel width and not a fraction of the band: it is the seam
-# between the art and the strip, and a seam that grew with the panel would be a
-# band.
-_RULE_PX = 3
+# The outline goes around the whole chip: a rule on the top edge only would leave
+# a floating chip's bottom edge bare.
+_RADIUS_PX = 8
+_OUTLINE_PX = 2
 
 # Two tones only, and the fill flat: a lighter fill, a gradient across it, or any
 # alpha over the art reads as mottling once the Spectra6 dither has been over the
@@ -67,43 +66,32 @@ def panel_occasion(occasions: tuple[Occasion, ...]) -> str | None:
     return occasions[0].title if occasions else None
 
 
-def _strip_slots(width: int, band_h: int) -> tuple[int, int, int, int, int, int]:
-    """The strip's geometry as (glyph x, glyph size, HI/LO x, HI/LO width,
-    words x, words width).
+def chip_rect(
+    width: int, height: int, *, numbers_w: float, words_w: float
+) -> tuple[int, int, int, int]:
+    """The chip's placement as (x, y, chip_w, chip_h).
 
-    One source for the columns' offsets and widths, so a column's own rendered
-    width can never push the next column off the strip's right edge.
+    The chip is auto-sized to its content on one line: the caller measures the
+    HI/LO line and the words line and passes their widths, and the chip is the
+    glyph, the two lines, the gaps and the padding, so no line is ever shrunk
+    into a fixed column. Centred horizontally, its bottom edge _MARGIN_PX above
+    the panel's bottom edge.
     """
-    pad = max(2, int(band_h * _PAD_FRACTION))
-    glyph_h = int(band_h * _GLYPH_FRACTION)
-    numbers_x = pad + glyph_h + pad
-    numbers_w = max(1, int((width - numbers_x - pad) * _NUMBERS_FRACTION))
-    words_x = numbers_x + numbers_w + pad
-    return pad, glyph_h, numbers_x, numbers_w, words_x, max(1, width - words_x - pad)
-
-
-def strip_rect(width: int, height: int) -> tuple[int, int, int, int]:
-    """The strip's placement as (x, y, width, height).
-
-    The full width along the bottom, its height a fraction of the panel, so the
-    strip is the same fraction of the picture at any render resolution.
-    """
-    band_h = max(1, int(height * _STRIP_HEIGHT_FRACTION))
-    return 0, height - band_h, width, band_h
+    chip_w = int(2 * _PAD_PX + _GLYPH_H_PX + 3 * _GAP_PX + numbers_w + words_w)
+    chip_h = max(_GLYPH_H_PX, _TEXT_H_PX) + 2 * _PAD_PX
+    return (width - chip_w) // 2, height - _MARGIN_PX - chip_h, chip_w, chip_h
 
 
 def fit_to_width(text: str, font_path: Path, size: int, max_width: float) -> ImageFont.FreeTypeFont:
     """The font at `size`, shrunk a point at a time until `text` fits `max_width`.
 
-    Every line of the strip goes through this. The shrinking is best-effort and
-    stops at the 8-point floor: a line still too long there is returned at the
-    floor rather than refused, because a strip the renderer must draw is worth
-    more than a small overflow. No valid strip content reaches that floor —
-    `WeatherToday` refuses temperatures outside the humane physical range at
-    its boundary, which bounds the digits of every drawn line, and the words are
-    the longest wording the one mapping carries, which fits its own column — so
-    the floor is a backstop for content that should never arrive, not a state the
-    strip is designed to be read in.
+    Every line of the chip goes through this. The chip is auto-sized to its
+    lines, so `max_width` is the room the panel leaves beside them and the
+    shrinking is a backstop for a panel too narrow to carry the chip at all —
+    no condition string reaches it at the widths the pipeline renders. The
+    shrinking is best-effort and stops at the 8-point floor: a line still too
+    long there is returned at the floor rather than refused, because a chip the
+    renderer must draw is worth more than a small overflow.
     """
     font = ImageFont.truetype(str(font_path), size)
     while font.getlength(text) > max_width and font.size > 8:
@@ -117,7 +105,7 @@ def overlay_forecast(
     *,
     font_path: Path | None = None,
 ) -> bytes:
-    """Return the panel with the caption strip painted across its bottom edge.
+    """Return the panel with the caption chip composited at its bottom middle.
 
     The panel is read and never written: the bytes come back and the caller
     decides where the composite is published. With no `font_path` nothing is drawn
@@ -130,52 +118,66 @@ def overlay_forecast(
         return source
     with Image.open(panel) as opened:
         canvas = opened.convert("RGBA")
-    _draw_strip(canvas, weather, font_path)
+    _draw_chip(canvas, weather, font_path)
     return _as_png(canvas)
 
 
-def _draw_strip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> None:
+def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> None:
     width, height = canvas.size
-    x0, y0, band_w, band_h = strip_rect(width, height)
-
-    draw = ImageDraw.Draw(canvas)
-    draw.rectangle((x0, y0, x0 + band_w - 1, y0 + band_h - 1), fill=_PARCHMENT)
-    draw.rectangle((x0, y0, x0 + band_w - 1, y0 + _RULE_PX - 1), fill=_INK)
-
-    pad, glyph_h, numbers_x, numbers_w, words_x, words_w = _strip_slots(width, band_h)
-    # Centred on the band under the rule and not on the whole band, or the rule
-    # would sit under half the type.
-    middle = y0 + _RULE_PX + (band_h - _RULE_PX) // 2
-    size = max(8, int(band_h * _TEXT_SIZE_FRACTION))
-
-    # The day variant whatever the panel time says, for the reason in the module
-    # docstring: the strip states the day.
-    glyph = glyph_tile(weather.condition, True).resize((glyph_h, glyph_h), Image.LANCZOS)
-    canvas.paste(glyph, (x0 + pad, middle - glyph_h // 2), glyph)
-
     hi_lo = f"HI {round(weather.temperature_high_c)}° · LO {round(weather.temperature_low_c)}°"
+    words = weather_words(weather.condition)
+
+    # The room the panel leaves for one line beside the glyph and the other
+    # line: a line only shrinks in a panel too narrow to carry the chip.
+    budget = width - 2 * _PAD_PX - _GLYPH_H_PX - 3 * _GAP_PX
+    numbers_font = fit_to_width(hi_lo, font_path, _FONT_PX, budget)
+    words_font = fit_to_width(words, font_path, _FONT_PX, budget)
+    numbers_w = numbers_font.getlength(hi_lo)
+    words_w = words_font.getlength(words)
+
+    x0, y0, chip_w, chip_h = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+
+    chip = Image.new("RGBA", (chip_w, chip_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(chip)
+    draw.rounded_rectangle(
+        (0, 0, chip_w - 1, chip_h - 1),
+        radius=_RADIUS_PX,
+        fill=_PARCHMENT,
+        outline=_INK,
+        width=_OUTLINE_PX,
+    )
+
+    middle = chip_h // 2
+    # The day variant whatever the panel time says, for the reason in the module
+    # docstring: the chip states the day.
+    glyph = glyph_tile(weather.condition, True).resize(
+        (_GLYPH_H_PX, _GLYPH_H_PX), Image.LANCZOS
+    )
+    chip.paste(glyph, (_PAD_PX, middle - _GLYPH_H_PX // 2), glyph)
+
     draw.text(
-        (x0 + numbers_x, middle),
+        (_PAD_PX + _GLYPH_H_PX + _GAP_PX, middle),
         hi_lo,
-        font=fit_to_width(hi_lo, font_path, size, numbers_w),
+        font=numbers_font,
         fill=_INK,
         anchor="lm",
     )
     # The glyph and the words are the day's condition through the one mapping the
     # published page uses, so a thunderstorm glyph never sits beside "Snow
     # falling".
-    words = weather_words(weather.condition)
     draw.text(
-        (x0 + words_x, middle),
+        (_PAD_PX + _GLYPH_H_PX + _GAP_PX + int(numbers_w) + _GAP_PX * 2, middle),
         words,
-        font=fit_to_width(words, font_path, size, words_w),
+        font=words_font,
         fill=_INK,
         anchor="lm",
     )
 
+    canvas.alpha_composite(chip, (x0, y0))
+
 
 # ---------------------------------------------------------------- glyphs
-# Each glyph draws into a 256x256 RGBA tile; the strip scales the tile down.
+# Each glyph draws into a 256x256 RGBA tile; the chip scales the tile down.
 # Every part is the one ink: on the flat fill a light or saturated fill is a
 # shape the dither cannot resolve, and the shapes alone carry the condition.
 
