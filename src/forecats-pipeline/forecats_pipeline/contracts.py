@@ -101,9 +101,11 @@ class WeatherToday:
     # derives from this field. Never stored twice: two fields initialized from
     # one source are two things that can disagree.
     condition: WeatherCondition
-    # The reading of now: the card's big number and glyph, and the day's
-    # high/low beside them. Required, not optional: a day without a current
-    # reading is refused at the stage boundary, never drawn blank or substituted.
+    # The reading of now. Nothing on the panel draws it: the wall's caption
+    # strip is day-scale, because the frame cannot do a partial redraw and an
+    # hourly reading would mean an hourly full-panel redraw. Required, not
+    # optional: a day without a current reading is refused at the stage boundary,
+    # never stored as a guess.
     current_temperature_c: float
     current_condition: WeatherCondition
     temperature_high_c: float
@@ -154,9 +156,8 @@ class WeatherToday:
         """The day's own condition, in the words a viewer reads.
 
         The published artefact carries this for the day's daily condition. The
-        card draws the same words for the live condition through the same
-        function, so the two surfaces cannot phrase one sky two ways — and a
-        day whose live sky has moved on says so on the card too.
+        wall's strip draws the same words through the same function, so the two
+        surfaces cannot phrase one sky two ways.
         """
         return weather_words(self.condition)
 
@@ -174,15 +175,15 @@ class WeatherToday:
 def weather_words(condition: WeatherCondition) -> str:
     """One condition in the words a viewer reads.
 
-    One mapping, called with whichever condition the surface is about: the
-    published page passes the day's, the card passes the live reading, so a
-    card whose glyph shows the current sky shows the current sky's words.
+    One mapping, called with whichever condition the surface is about. Both
+    surfaces that carry the day — the published page and the wall's strip — pass
+    the day's condition, so neither can phrase one sky two ways.
     """
     return _WEATHER_WORDS.get(condition.value, condition.value.replace("-", " ").title())
 
 
 # One line of words per condition, keyed by `WeatherCondition`'s value — the
-# same field the glyph and the card's words branch on.
+# same field the glyph and the strip's words branch on.
 _WEATHER_WORDS = {
     "clear": "Clear and bright",
     "mainly-clear": "Mostly clear",

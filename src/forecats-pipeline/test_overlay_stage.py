@@ -1,4 +1,4 @@
-"""The card states the forecast, so it must state the forecast's numbers."""
+"""The strip states the forecast, so it must state the forecast's numbers."""
 
 import os
 import struct
@@ -13,18 +13,19 @@ from PIL import Image
 from forecats_pipeline import overlay_stage
 from forecats_pipeline.contracts import WeatherToday, weather_words
 from forecats_pipeline.overlay_stage import (
-    _text_bounds,
-    card_rect,
+    _strip_slots,
     fit_to_width,
     glyph_tile,
     overlay_forecast,
+    strip_rect,
 )
 
 MORNING = datetime(2026, 11, 18, 7, 30, tzinfo=UTC)
 HERE = Path(__file__).parent
-# The panel the layout was approved against, vendored beside the pipeline.
+# A real panel, so the strip is drawn over art and not over a flat field.
 VENDORED_PANEL = HERE / "reference" / "panel-2026-12-12.png"
 FONT = Path(os.environ["FORECATS_PANEL_FONT"])
+SIZES = [(800, 480), (640, 480), (1440, 864)]
 
 
 def weather(**over) -> WeatherToday:
@@ -49,16 +50,23 @@ def flat_panel(tmp_path, width=640, height=480) -> Path:
     return path
 
 
-def outside_the_card(image: Image.Image) -> list[Image.Image]:
-    """The strips of the panel the card must never touch."""
+def above_the_strip(image: Image.Image) -> Image.Image:
+    """The part of the panel the strip must never touch."""
     width, height = image.size
-    x0, y0, card_w, card_h, _ = card_rect(width, height)
-    return [
-        image.crop((0, 0, width, y0)),
-        image.crop((0, y0 + card_h, width, height)),
-        image.crop((0, y0, x0, y0 + card_h)),
-        image.crop((x0 + card_w, y0, width, y0 + card_h)),
-    ]
+    return image.crop((0, 0, width, strip_rect(width, height)[1]))
+
+
+def rows(image: Image.Image, top: int, count: int) -> list[list[tuple[int, ...]]]:
+    """`count` full-width rows starting at `top`, as RGB tuples."""
+    width, _ = image.size
+    rgb = image.convert("RGB")
+    return [[rgb.getpixel((x, y)) for x in range(width)] for y in range(top, top + count)]
+
+
+def drawn_strip(weather_today: WeatherToday) -> Image.Image:
+    out = overlay_forecast(VENDORED_PANEL, weather_today, font_path=FONT)
+    with Image.open(BytesIO(out)) as rendered:
+        return rendered.convert("RGB")
 
 
 # ---------------------------------------------------------------- glyphs
@@ -116,47 +124,118 @@ def test_a_line_wider_than_its_limit_shrinks_instead_of_overflowing():
 
 
 def test_a_line_that_already_fits_keeps_its_size():
-    assert fit_to_width("Hi 9°", FONT, 40, 400).size == 40
+    assert fit_to_width("HI 9° · LO 1°", FONT, 40, 400).size == 40
 
 
-def test_the_longest_condition_wording_fits_the_smallest_card():
-    """The worst wording the one mapping carries fits the smallest card without
-    reaching the shrink floor.
+def _fitted_lines(
+    monkeypatch, subject: WeatherToday, panel: Path = VENDORED_PANEL
+) -> list[tuple[str, int, float]]:
+    """Every line the strip draws, as (text, the size it was drawn at, its column)."""
+    fitted: list[tuple[str, int, float]] = []
+    real_fit = overlay_stage.fit_to_width
 
-    Every card line is fitted to the one `available` width the layout derives,
-    and with `WeatherToday` refusing temperatures outside the humane physical
-    range the content of every drawn line is bounded: this is the longest of
-    them, and it fits with the floor still in hand.
-    """
-    _, _, card_w, card_h, _ = card_rect(640, 480)
-    _, available = _text_bounds(card_w)
+    def spy(text, font_path, size, max_width):
+        fitted.append((text, size, max_width))
+        return real_fit(text, font_path, size, max_width)
 
-    longest = max((weather_words(c) for c in WeatherCondition), key=len)
-    fitted = fit_to_width(longest, FONT, int(card_h * 0.125), available)
-
-    assert fitted.size > 8
-    assert fitted.getlength(longest) <= available
+    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
+    overlay_forecast(panel, subject, font_path=FONT)
+    return fitted
 
 
-# ---------------------------------------------------------------- the card
+@pytest.mark.parametrize("width, height", SIZES)
+def test_no_condition_wording_is_squeezed_to_fit_its_column(monkeypatch, tmp_path, width, height):
+    """The longest wording the one mapping carries is drawn at the strip's type
+    size, not shrunk into it, at every panel size."""
+    panel = flat_panel(tmp_path, width, height)
+    nominal = int(strip_rect(width, height)[3] * overlay_stage._TEXT_SIZE_FRACTION)
+
+    for condition in WeatherCondition:
+        subject = weather(condition=condition)
+        words = weather_words(condition)
+        drawn = [line for line in _fitted_lines(monkeypatch, subject, panel) if line[0] == words]
+
+        assert len(drawn) == 1, f"{words!r} was drawn {len(drawn)} times"
+        text, size, column = drawn[0]
+        assert size == nominal, f"{text!r} was drawn at {size} in a {column:.0f}px column"
+        assert fit_to_width(text, FONT, size, column).getlength(text) <= column
 
 
-def test_the_card_sits_fully_inside_the_panel():
-    for width, height in ((800, 480), (640, 480), (1440, 864)):
-        x0, y0, card_w, card_h, _ = card_rect(width, height)
-        assert 0 <= x0 and x0 + card_w <= width
-        assert 0 <= y0 and y0 + card_h <= height
+@pytest.mark.parametrize("width, height", SIZES)
+def test_the_widest_bounded_numbers_line_stays_inside_its_column(width, height):
+    """Both bounds at the extremes `WeatherToday` admits: the numbers shrink
+    rather than run under the words."""
+    band_h = strip_rect(width, height)[3]
+    numbers_x, numbers_w, words_x, words_w = _strip_slots(width, band_h)[2:]
+
+    line = "HI 100° · LO -100°"
+    size = int(band_h * overlay_stage._TEXT_SIZE_FRACTION)
+
+    assert numbers_x < words_x and numbers_x + numbers_w <= words_x, "the columns overlap"
+    assert fit_to_width(line, FONT, size, numbers_w).getlength(line) <= numbers_w
+    assert fit_to_width("Clear and bright", FONT, size, words_w).size == size
 
 
-def test_nothing_is_drawn_outside_the_card_even_for_a_two_digit_temperature_and_a_long_word():
-    """The worst case the card can be handed, rendered over the approved panel."""
+# ---------------------------------------------------------------- the strip
+
+
+@pytest.mark.parametrize("width, height", SIZES)
+def test_the_strip_is_full_width_along_the_bottom_of_the_panel(width, height):
+    x, y, band_w, band_h = strip_rect(width, height)
+
+    assert (x, y + band_h, band_w) == (0, height, width), "the strip is not full bleed"
+    assert 0.16 <= band_h / height <= 0.18, band_h / height
+
+
+def test_the_ink_rule_is_a_hairline_along_the_straps_top_edge():
+    """A dark line where the art meets the strip, and not a dark band: the
+    strip's own fill has to be the parchment."""
+    image = drawn_strip(weather())
+    _, y0, _, band_h = strip_rect(*image.size)
+
+    dark = [
+        len({colour for colour in row}) == 1 and sum(row[0]) / 3 < 96
+        for row in rows(image, y0, band_h)
+    ]
+    ruled = next(index for index, is_ink in enumerate(dark) if not is_ink)
+
+    assert 2 <= ruled <= 3, f"the rule is {ruled}px"
+
+
+def test_the_strip_is_one_flat_opaque_tone_over_the_art():
+    """The fill the dither can render: one colour down the whole strip, with no
+    art showing through. Read below the type, where nothing is drawn over it."""
+    with Image.open(VENDORED_PANEL) as source:
+        art = source.convert("RGB")
+    _, y0, _, band_h = strip_rect(*art.size)
+
+    image = drawn_strip(weather())
+    fill = rows(image, y0 + band_h - 6, 6)
+
+    assert all(len({colour for colour in row}) == 1 for row in fill), "the fill is not flat"
+    assert len({row[0] for row in fill}) == 1, "the fill varies down the strip"
+    assert rows(art, y0 + band_h - 6, 6) != fill, "the strip is transparent"
+
+
+@pytest.mark.parametrize("width, height", SIZES)
+def test_nothing_is_drawn_outside_the_straps_columns(width, height):
+    """The strip's three columns fit inside it, so no line can run off the edge."""
+    band_h = strip_rect(width, height)[3]
+    pad, glyph_h, numbers_x, numbers_w, words_x, words_w = _strip_slots(width, band_h)
+
+    assert 0 < pad < glyph_h < band_h
+    assert numbers_x + numbers_w <= words_x <= words_x + words_w <= width
+
+
+def test_nothing_is_drawn_above_the_strip_even_for_extreme_bounds():
+    """The worst case the strip can be handed, rendered over a real panel."""
     with Image.open(VENDORED_PANEL) as source:
         before = source.convert("RGBA")
 
     out = overlay_forecast(
         VENDORED_PANEL,
         weather(
-            current_condition=WeatherCondition.FREEZING_PRECIPITATION,
+            condition=WeatherCondition.FREEZING_PRECIPITATION,
             temperature_high_c=96.0,
             temperature_low_c=24.0,
         ),
@@ -164,12 +243,10 @@ def test_nothing_is_drawn_outside_the_card_even_for_a_two_digit_temperature_and_
     )
 
     with Image.open(BytesIO(out)) as rendered:
-        assert rendered.size == before.size
-        assert rendered.convert("RGBA").tobytes() != before.tobytes(), "the card was drawn"
-        for strip_before, strip_after in zip(
-            outside_the_card(before), outside_the_card(rendered.convert("RGBA"))
-        ):
-            assert strip_after.tobytes() == strip_before.tobytes()
+        after = rendered.convert("RGBA")
+        assert after.size == before.size
+        assert after.tobytes() != before.tobytes(), "the strip was drawn"
+        assert above_the_strip(after).tobytes() == above_the_strip(before).tobytes()
 
 
 def test_with_no_font_nothing_is_drawn(tmp_path):
@@ -182,42 +259,6 @@ def test_with_no_font_nothing_is_drawn(tmp_path):
     assert out == before
 
 
-def test_the_cards_big_number_is_the_current_reading_and_not_the_high(monkeypatch):
-    """The big number is the live temperature; the high survives only as Hi."""
-    subject = weather(current_temperature_c=5.0, temperature_high_c=96.0, temperature_low_c=24.0)
-    drawn: list[tuple[str, int]] = []
-    real_fit = overlay_stage.fit_to_width
-
-    def spy(text, font_path, size, max_width):
-        drawn.append((text, size))
-        return real_fit(text, font_path, size, max_width)
-
-    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
-    overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
-
-    biggest = max(drawn, key=lambda call: call[1])
-    assert biggest[0] == "5°", "the big number is not the current reading"
-
-
-def test_the_glyph_follows_the_current_condition_not_the_days(monkeypatch):
-    """The glyph keys off the reading of now; `condition` is the day's, for the
-    published words."""
-    subject = weather(
-        condition=WeatherCondition.SNOW, current_condition=WeatherCondition.THUNDERSTORM
-    )
-    seen: list[tuple[WeatherCondition, bool]] = []
-    real_glyph = overlay_stage.glyph_tile
-
-    def spy(condition, daylight):
-        seen.append((condition, daylight))
-        return real_glyph(condition, daylight)
-
-    monkeypatch.setattr(overlay_stage, "glyph_tile", spy)
-    overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
-
-    assert seen == [(WeatherCondition.THUNDERSTORM, True)]
-
-
 def test_with_a_font_the_overlay_draws_and_keeps_the_panel_size(tmp_path):
     source = flat_panel(tmp_path)
     before = source.read_bytes()
@@ -225,47 +266,32 @@ def test_with_a_font_the_overlay_draws_and_keeps_the_panel_size(tmp_path):
     out = overlay_forecast(source, weather(), font_path=FONT)
 
     assert out[:8] == b"\x89PNG\r\n\x1a\n"
-    assert out != before, "a card over a flat field still changes pixels"
+    assert out != before, "a strip over a flat field still changes pixels"
     assert struct.unpack(">II", out[16:24]) == (640, 480), "the panel keeps its size"
     assert source.read_bytes() == before, "the stage returns bytes and writes nothing"
 
 
-# ---------------------------------------------------------------- the words line
+# ---------------------------------------------------------------- what the strip says
 
 
-def _drawn_lines(monkeypatch, subject: WeatherToday) -> list[str]:
-    """Every text line the card draws, read back through the fit spy."""
-    drawn: list[str] = []
-    real_fit = overlay_stage.fit_to_width
-
-    def spy(text, font_path, size, max_width):
-        drawn.append(text)
-        return real_fit(text, font_path, size, max_width)
-
-    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
-    overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
-    return drawn
-
-
-def _drawn_words(monkeypatch, subject: WeatherToday) -> str:
-    """The one words line the card draws — the line that is not a number."""
-    lines = _drawn_lines(monkeypatch, subject)
-    words = [line for line in lines if "°" not in line]
-    assert len(words) == 1, f"the card drew {len(words)} words lines"
+def _words_line(monkeypatch, subject: WeatherToday) -> str:
+    """The one words line the strip draws — the line that is not a number."""
+    words = [text for text, _, _ in _fitted_lines(monkeypatch, subject) if "°" not in text]
+    assert len(words) == 1, f"the strip drew {len(words)} words lines"
     return words[0]
 
 
 @pytest.mark.parametrize("live", list(WeatherCondition))
-def test_the_cards_words_are_the_shared_mapping_of_the_live_condition(monkeypatch, live):
-    """The card and the published page phrase a sky through the one mapping; the
-    card passes the live condition, the page the day's.
+def test_the_words_are_the_shared_mapping_of_the_days_condition(monkeypatch, live):
+    """The strip and the published page phrase a sky through the one mapping,
+    and the strip passes the day's condition.
 
-    The day is pinned to a condition the live one contradicts, so a card that
-    drew the page's daily words would draw the wrong line here.
+    The live condition is pinned to one the day contradicts, so a strip that
+    drew the live sky's words would draw the wrong line here.
     """
-    subject = weather(condition=WeatherCondition.SNOW, current_condition=live)
+    subject = weather(condition=live, current_condition=WeatherCondition.THUNDERSTORM)
 
-    assert _drawn_words(monkeypatch, subject) == weather_words(live)
+    assert _words_line(monkeypatch, subject) == weather_words(live)
 
 
 @pytest.mark.parametrize(
@@ -277,44 +303,65 @@ def test_the_cards_words_are_the_shared_mapping_of_the_live_condition(monkeypatc
         pytest.param(WeatherCondition.CLEAR, WeatherCondition.RAIN, id="sky-turns"),
     ],
 )
-def test_the_cards_glyph_and_words_follow_one_live_condition(monkeypatch, daily, live):
+def test_the_glyph_and_the_words_are_the_days_condition_together(monkeypatch, daily, live):
     """The regression this guard exists for: a thunderstorm glyph beside
-    "Snow falling". The card's two representations of the sky are the glyph
-    and the words, and when the live and daily conditions differ both must
-    be the live condition's.
+    "Snow falling". Both of the strip's representations of the sky are the
+    day's condition, in the day variant, so the two cannot disagree.
 
-    Both readings are pinned: the drawn words are the live condition's, and
-    the glyph the card asked for is the live condition's. When they disagree
-    the daily words are a different string, so the assertion also proves the
-    card did not draw the page's line.
+    Both readings are pinned: the drawn words are the day's, and the glyph the
+    strip asked for is the day's.
     """
     subject = weather(condition=daily, current_condition=live)
+    assert weather_words(daily) != weather_words(live), "the case no longer separates them"
 
-    assert _drawn_words(monkeypatch, subject) == weather_words(live)
-    assert weather_words(live) != weather_words(daily), "the case no longer separates them"
-
-    glyphs: list[WeatherCondition] = []
+    glyphs: list[tuple[WeatherCondition, bool]] = []
     real_glyph = overlay_stage.glyph_tile
 
     def spy(condition, daylight):
-        glyphs.append(condition)
+        glyphs.append((condition, daylight))
         return real_glyph(condition, daylight)
 
     monkeypatch.setattr(overlay_stage, "glyph_tile", spy)
     overlay_forecast(VENDORED_PANEL, subject, font_path=FONT)
 
-    assert glyphs == [live]
+    assert glyphs == [(daily, True)]
+    assert _words_line(monkeypatch, subject) == weather_words(daily)
 
 
-def test_the_cards_hi_lo_stay_the_days_bounds_while_the_words_go_live(monkeypatch):
-    """The bounds are the day's own; only the glyph and the words follow now."""
+def test_the_days_bounds_are_the_only_numbers_the_strip_draws(monkeypatch):
+    """The strip is day-scale: two numbers, the day's own, and no reading of
+    now beside them."""
     subject = weather(
         condition=WeatherCondition.SNOW,
+        current_temperature_c=-99.0,
         current_condition=WeatherCondition.THUNDERSTORM,
         temperature_high_c=3.0,
         temperature_low_c=-2.0,
     )
 
-    lines = _drawn_lines(monkeypatch, subject)
+    assert [text for text, _, _ in _fitted_lines(monkeypatch, subject)] == [
+        "HI 3° · LO -2°",
+        weather_words(subject.condition),
+    ]
 
-    assert "Hi 3°" in lines and "Lo -2°" in lines
+
+@pytest.mark.parametrize(
+    ("current", "daylight"),
+    [(5.0, True), (96.0, False), (-40.0, True)],
+    ids=["mild-day", "scorching-night", "deep-cold-day"],
+)
+def test_the_strip_does_not_move_when_the_hour_moves(current, daylight):
+    """The strip is drawn once after the nightly and held all day, so nothing it
+    reads may change with the hour: a live reading, a live condition, the panel
+    time. Any of the three leaking in makes the wall's picture change underneath
+    the day, which is what the strip replaced."""
+    hour_to_hour = weather(
+        condition=WeatherCondition.SNOW,
+        current_temperature_c=current,
+        current_condition=WeatherCondition.THUNDERSTORM,
+        is_daylight_at_panel_time=daylight,
+    )
+
+    assert overlay_forecast(VENDORED_PANEL, hour_to_hour, font_path=FONT) == overlay_forecast(
+        VENDORED_PANEL, weather(condition=WeatherCondition.SNOW), font_path=FONT
+    )
