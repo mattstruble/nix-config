@@ -122,9 +122,9 @@ class HomeAssistantWeatherProvider:
         # A row that answers but cannot be read — a reversed temperature range,
         # a temperature that is not a number, a magnitude beyond float's range —
         # is a failed fetch, not an exception: a malformed answer that raised
-        # would abort the nightly rather than skip the sky. The conversions
-        # live inside the guard because a numeric literal
-        # beyond float's range raises OverflowError, not ValueError.
+        # would abort the nightly rather than skip the sky. The conversions live
+        # inside the guard because a numeric literal beyond float's range raises
+        # OverflowError, not ValueError.
         try:
             minimum = _first_number(entry, ("templow", "temperature_min", "temperature"))
             maximum = _first_number(entry, ("temp_high", "temperature_max", "temperature"))

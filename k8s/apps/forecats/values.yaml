@@ -213,15 +213,15 @@ nightly:
         memory: 2Gi
       limits:
         memory: 24Gi
-  # On: the nightly composites the weather card onto the base render as drawn
+  # On: the nightly composites the caption chip onto the base render as drawn
   # and publishes the composite as the day's weather variant
   # (panel-{date}-weather.png), and the e-ink derivative is dithered from that
   # composite. The base render is never written over.
   #
-  # The numbers on the card come from the forecast the source reported, never
+  # The numbers on the chip come from the forecast the source reported, never
   # from the model, and the caption keeps its "no text anywhere in the picture"
   # rule: a number the model invented is a wrong number on the wall of the house.
-  # Whether the card is drawn is a decision about the picture, not a knob for a
+  # Whether the chip is drawn is a decision about the picture, not a knob for a
   # host, so it is a value and not a flag the pipeline defaults.
   drawForecastPlate: true
   # The gateway model the scene brief and the occasion research are asked of.

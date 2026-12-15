@@ -137,6 +137,12 @@ every later run stops when it finds one, so the way back to a day is this sequen
 hand, on mjolnir, as root. The redraw below opens with it and the takedown at the end of
 this file consists of it, and both call sites route here.
 
+Days the retired hourly refresh published before this repository retired it may also
+leave `panel-<date>-weather.json` records on the volume: that refresh wrote one per day
+it refreshed, carrying the queried place. Nothing serves them — the viewer's whitelist
+is anchored to the published vocabulary and no longer names them — and nothing
+classifies them either, so this sequence is what removes them.
+
 It runs as root because the panels directory belongs to uid 982 at mode 0770 — the uid
 the render pod writes as, under the policy that forbids the `chown` init container that
 would otherwise set it — so the operator's own account is neither owner nor group and

@@ -576,9 +576,9 @@ def _overlay_font(args: argparse.Namespace) -> Path | None:
 def _nightly_location(args: argparse.Namespace) -> Location:
     """The place the nightly is told on the command line.
 
-    The three flags are not `required=True` in the parser because a flag the
-    parser requires is one every entry point must carry; the nightly path is
-    still told its place, and is refused by name when it is not.
+    The three flags are not `required=True` in the parser because a parser-
+    required flag is refused in the parser's wording, not the nightly's; the
+    nightly names every missing flag in its own refusal.
     """
     missing = [
         flag
