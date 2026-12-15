@@ -181,9 +181,7 @@ def fetch_weather(
     Weather is asked of each provider in preference order; the first that
     answers wins and the ones before it are still recorded. The refusals come
     back with the answer, because the record that explains a gathered day names
-    them beside the sky. This is the question the hourly weather refresh asks on
-    its own — a refresh reads the day's sky and never its calendar — and
-    `build_day_context` is the same chain with the schedule gathered beside it.
+    them beside the sky.
     """
     if not weather_providers:
         raise ValueError("at least one weather provider is required; a sky was not fetched")
