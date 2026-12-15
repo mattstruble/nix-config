@@ -330,7 +330,7 @@ this repository is public; the owner sets it in config that is not pushed here.
 delete every byte that day left on the panels volume, then answer the person who
 reported it and say that it is down.** The banner is the same scene drawn again for
 a wider surface, the thumbnail is the panel smaller, the weather variant is the
-panel with the card composited onto it, and the device file is that composite
+panel with the caption strip composited onto it, and the device file is that composite
 dithered for the e-ink hardware, so they come down with it — which is why the
 takedown is the erasure procedure above and nothing of its own: command, check and
 reason are stated there once, for `<date>`, and a day published whole leaves the
