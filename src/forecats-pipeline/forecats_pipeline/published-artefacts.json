@@ -14,10 +14,8 @@
     "eink"
   ],
   "prompt": "panel-{date}.prompt.json",
-  "weather_record": "panel-{date}-weather.json",
   "provenance": "panel-{date}.provenance.json",
   "private": [
-    "panel-{date}.provenance.json",
-    "panel-{date}-weather.json"
+    "panel-{date}.provenance.json"
   ]
 }

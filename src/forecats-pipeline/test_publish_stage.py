@@ -62,9 +62,9 @@ PAYLOADS = {"api.open-meteo.com": {"daily": {"time": ["2026-03-08"]}}}
 
 # The artefacts file the module reads its published vocabulary out of, and the keys
 # the module reads: the fields of the dataclass `read` fills from the file, one
-# `_required` per field under the field's own name. The file is a wider vocabulary
-# than the module — the chart renders its whitelist from keys the module does not
-# read — so the file's key list is not this list.
+# `_required` per field under the field's own name. The chart renders its whitelist
+# from the same file (nix/services/k3s.nix passes it to `viewer.published`), so the
+# file's keys are exactly these and no more — the exactness test below pins it.
 ARTEFACTS = Path(publish_stage.__file__).with_name("published-artefacts.json")
 READ_KEYS = sorted(f.name for f in dataclasses.fields(publish_stage._PublishedArtefacts))
 
@@ -987,6 +987,19 @@ def test_a_dropped_artefacts_key_names_the_key_and_the_file(tmp_path: Path, key:
     """
     with pytest.raises(ValueError, match=f"carries no {key!r} key"):
         artefacts(tmp_path, drop=key)
+
+
+def test_the_artefacts_file_holds_exactly_the_keys_the_module_reads():
+    """The file is the vocabulary in both directions, because the chart reads it too.
+
+    `k8s/apps/forecats/templates/_helpers.tpl` `required`s keys of the same file the
+    dataclass reads, so a key the module ignores while the chart requires passes
+    every test here and breaks `helm template` at render time; a field the file
+    drops breaks the pipeline's import. The keys are the dataclass fields, exactly.
+    """
+    spec = json.loads(ARTEFACTS.read_text(encoding="utf-8"))
+
+    assert sorted(spec) == READ_KEYS
 
 
 def test_the_prompt_and_sidecar_names_are_literals_of_their_own_keys():
