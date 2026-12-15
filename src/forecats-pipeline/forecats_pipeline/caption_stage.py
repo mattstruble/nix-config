@@ -79,7 +79,8 @@ DEFAULT_COMPOSITION = "an eye-level view with both animals fully in frame"
 # the shape it no longer has.
 COMPOSITION_BY_RENDITION: dict[Rendition, str] = {
     PANEL: f"Compose for a {PANEL.ratio} landscape picture; keep nothing important "
-    "near the edges.",
+    "near the edges. Keep the cats and their paws clear of the bottom edge of "
+    "the picture: the caption chip covers the panel's bottom edge.",
     BANNER: f"Compose for a {BANNER.ratio} landscape strip; keep the animals' faces on "
     "the centre line and nothing important near the top or bottom edges.",
 }
@@ -132,7 +133,6 @@ Make the weather unmistakable in the picture, and keep the scene lively for the 
 Heuristics:
 - Capture the mood of the weather, the season and the activity.
 - This is for a colour e-ink screen, so avoid very fine detail that would be lost in dithering.
-- Keep the cats and their paws clear of the bottom edge of the picture.
 
 Rules:
 - Only a single image.
