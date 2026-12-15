@@ -64,7 +64,10 @@ expression and the annotation select on one string and cannot disagree.
 {{- $lastSuccessSelector := printf "kube_cronjob_status_last_successful_time{namespace=\"%s\",cronjob=\"%s\"}" $ns $cronjob -}}
 {{- $createdSelector := printf "kube_cronjob_created{namespace=\"%s\",cronjob=\"%s\"}" $ns $cronjob -}}
 {{- $lastSuccessQuery := replace "\"" "\\\"" $lastSuccessSelector -}}
-{{- /* The guard below covers exactly the three kube_cronjob_* selector strings built above it — one written anywhere else in this file escapes it — and asserts each matcher against the labels kube-state-metrics v2, which the stack pins at 8.6.0, puts on those series. */ -}}
+{{- /* The guard below covers exactly the three kube_cronjob_* selector strings
+built above it — one written anywhere else in this file escapes it — and asserts
+each matcher against the labels kube-state-metrics v2, which the stack pins at
+8.6.0, puts on those series. */ -}}
 {{- $cronjobMetricLabels := list "cronjob" "namespace" -}}
 {{- range $selector := regexFindAll "kube_cronjob_[a-z_]+\\{[^}]*\\}" (printf "%s\n%s\n%s" $lastSuccessSelector $lastSuccessQuery $createdSelector) -1 -}}
 {{- range $matcher := regexFindAll "[a-zA-Z_][a-zA-Z0-9_]*=" $selector -1 -}}
