@@ -11,6 +11,12 @@ rectangle of winter sun", "press their faces to the glass" — because those are
 easy ones to write. The owner's comparison said it plainly: the control had cats
 rolling snowballs and wearing sunglasses, ours had cats sitting.
 
+The twenty-day history is advisory text the model has been free to ignore — it
+ignored it (repeats on Dec 3 and 5, Nov 24 to Dec 13, Nov 23 to Dec 11) — so the
+no-repeat rule is checked after the parse as well as asked in the prompt: an
+answer whose Activity or Background repeats a line in the window is refused and
+the generator is asked once more, and a second refusal falls to the table.
+
 So this stage asks, and the table in `caption_stage` becomes what a table is for:
 the fallback when nobody was asked.
 '''
@@ -29,7 +35,12 @@ from forecats_pipeline.gateway import (
     post_completion,
 )
 
-__all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
+__all__ = [
+    "ActivityGenerator",
+    "ACTIVITY_INSTRUCTIONS",
+    "BRIEF_OCCASIONS",
+    "SCENE_CALLS_PER_NIGHTLY",
+]
 
 # How many of the day's occasions a prompt is written to hold. The research loop
 # caps itself on this number (`pipeline.run_nightly`), because one research call
@@ -38,21 +49,31 @@ __all__ = ["ActivityGenerator", "ACTIVITY_INSTRUCTIONS", "BRIEF_OCCASIONS"]
 # researched for a prompt that cannot name it.
 BRIEF_OCCASIONS = 2
 
+# The worst-case model calls the generator makes for one nightly: the ask, and
+# the one re-ask a repeat refusal earns. `render_budget.py` sums this — the loop
+# below runs on it, so the priced count and the run count cannot drift.
+SCENE_CALLS_PER_NIGHTLY = 2
+
 
 # Upstream's heuristics, kept because they are the part that produces variety
-# rather than merely producing text. The indoor/outdoor split by season and the
-# mundane/exciting split are what stop every day becoming a greeting card.
+# rather than merely producing text. The mundane/exciting split and the outdoor
+# heuristics are what stop every day becoming a greeting card; the indoor/outdoor
+# balance itself is not asked of the model here — the pipeline computes the
+# outdoor share of the history and puts the hard requirement in the brief when
+# the window has run too far indoors.
 ACTIVITY_INSTRUCTIONS = (
     "You are writing the composition brief for one panel of a daily illustrated "
     "weather card starring the pets named below. Choose one thing they do together.\n"
     "\n"
     "Answer in exactly this form, on one line:\n"
+    "Setting: <indoors or outdoors — one of those two words, first, before the "
+    "Activity>, "
     "Activity: <three words at most>, Foreground: <a scene sentence: what they "
     "are doing, each animal's body position named — standing on hind legs and "
     "reaching, crouched low, mid-stride, sprawled on his back, perched — plus "
     "any clothing or accessories they are wearing, and the named props>, "
-    "Background: <where they are, with named objects and places — outdoors, "
-    "indoors, a shop, a garden, wherever the day suggests>, "
+    "Background: <where they are, with named objects and places — a shop, "
+    "a garden, a kitchen, wherever the day suggests>, "
     "Composition: <where the camera stands and how much of the scene it takes: "
     "eye level, from the floor, wide, close — never mention a body part of an "
     "unseen animal>, "
@@ -61,10 +82,13 @@ ACTIVITY_INSTRUCTIONS = (
     "stands, who crouches, which paw works what>\n"
     "\n"
     "Heuristics:\n"
-    "- Most days the pets do human-like activities — shopping, cooking, "
-    "decorating, working at a desk, playing board games, tending plants. "
-    "Pet-like ones are fine occasionally, but a week of only pet activities "
-    "is too narrow.\n"
+    "- Bad weather does not force the cats indoors. Rain boots and puddles, "
+    "snow shovelling, the porch under an umbrella, a summer sprinkler and "
+    "raking leaves are answers on any day of the year.\n"
+    "- Most days the pets do activities a person would recognise — shopping, "
+    "cooking, decorating, working at a desk, playing board games — but "
+    "pet-like days and outdoor days belong too: a week of any one kind is "
+    "too narrow.\n"
     "- The activity must involve all of them at once, not each on their own.\n"
     "- Prefer hands-on: carrying, building, pulling, digging, wearing, stealing, "
     "chasing. Name what they are holding or wearing, because props are what make "
@@ -92,6 +116,9 @@ ACTIVITY_INSTRUCTIONS = (
     "while the same brief buried under the identities kept them sitting.\n"
     "- A quiet day is allowed: watching the rain from a window ledge is a fine "
     "answer. Most days, though, have something in their paws.\n"
+    "- When the Setting is indoors, the Background names the dry floor material "
+    "the cats are on — wooden boards, a rag rug, tiles — as a noun: the renderer "
+    "follows nouns, and a named dry floor holds where a prohibition does not.\n"
 
     "- Half the days are mundane (waiting, shopping, commuting, tidying) and half "
     "are exciting (snowball fights, festivals, games).\n"
@@ -117,11 +144,152 @@ _AIRBORNE = re.compile(
 )
 
 _ANSWER = re.compile(
+    r"(?:Setting:\s*(?P<setting>[A-Za-z]+)\s*,\s*)?"
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
     r"Background:\s*(?P<background>.*?)(?:,\s*Composition:\s*(?P<composition>.*?))?"
     r"(?:,\s*Pose:\s*(?P<pose>.*))?$",
     re.DOTALL,
 )
+
+# The words that place a Background outdoors when the answer named no usable
+# Setting. A Background that names a garden needs no field to say so, and a scene
+# is not refused over a word the model omitted.
+_OUTDOOR_WORDS = (
+    "garden", "yard", "park", "street", "pavement", "sidewalk", "lawn",
+    "beach", "forest", "field", "meadow", "patio", "terrace", "balcony",
+    "rooftop", "alley", "playground", "trail", "snow-covered", "snowy",
+    "snow-dusted", "mud", "frost",
+)
+
+# Rooms that place a Background indoors when the opening clause names one: the
+# garden in the shipped thunderstorm fallback ("a room lit by a flash through
+# the window, the garden beyond it silver and bending") is the view through the
+# glass, not the place.
+_INDOOR_WORDS = (
+    "room", "kitchen", "living-room", "bedroom", "bathroom", "dining-room",
+    "sunroom", "conservatory", "study", "attic", "basement", "cellar",
+    "mudroom", "playroom", "hallway", "loft", "office", "library",
+)
+
+
+def _place_pattern(words: tuple[str, ...]) -> re.Pattern[str]:
+    """A whole-word alternation with an optional plural ending: the `park` inside
+    `sparkling`, the `frost` inside `frosting` and the `mud` inside `mudroom` no
+    longer place a scene, while `gardens`, `parks` and `beaches` still do."""
+    return re.compile(
+        r"\b(?:" + "|".join(re.escape(word) + r"(?:es|s)?" for word in words) + r")\b"
+    )
+
+
+_OUTDOOR_PLACE = _place_pattern(_OUTDOOR_WORDS)
+_INDOOR_PLACE = _place_pattern(_INDOOR_WORDS)
+
+_SETTINGS = ("indoors", "outdoors")
+
+# How far below an even split the outdoor share of the history window may fall
+# before today's brief carries the hard outdoors requirement. Half is the
+# target; the floor is where the correction starts, not where it ends.
+_OUTDOOR_SHARE_FLOOR = 0.4
+
+# The Setting a history line names, and the Background it places the scene by.
+# Lines written since the Setting field landed answer the first directly; older
+# lines are placed from their Background the same way an answer without the
+# field is.
+_SETTING_IN_LINE = re.compile(r"Setting:\s*(indoors|outdoors)")
+_BACKGROUND_IN_LINE = re.compile(r"Background:\s*(.*?)(?:,\s*(?:Composition|Pose):|$)")
+_ACTIVITY_IN_LINE = re.compile(r"Activity:\s*(.*?)(?:,\s*Foreground:|$)")
+
+
+def _line_setting(line: str) -> str | None:
+    named = _SETTING_IN_LINE.search(line)
+    if named:
+        return named.group(1)
+    background = _BACKGROUND_IN_LINE.search(line)
+    return _classify_setting(background.group(1) if background else line)
+
+
+def _outdoor_share(history: list[str]) -> float | None:
+    """The outdoor share of the history window, or None when no line in it is
+    placed.
+
+    An unplaced Background — no word either list knows — leaves both sides of
+    the share: the word lists will always miss places the model invents, and
+    counting those lines indoors depresses the share and can hand the
+    hard-outdoors brief to a window that was never indoors.
+    """
+    settings = [setting for line in history if (setting := _line_setting(line))]
+    if not settings:
+        return None
+    return sum(setting == "outdoors" for setting in settings) / len(settings)
+
+
+def _classify_setting(background: str) -> str | None:
+    """Where a Background places the scene, or None when it names no place
+    either word list knows — unclassified, not a third answer of its own."""
+    lowered = background.casefold()
+    head = lowered.split(",", 1)[0]
+    # A room in the opening clause makes the scene indoors even when a later
+    # clause names a garden; the clause must name no outdoor place itself, so
+    # "the kitchen garden in spring" is not overridden.
+    if _INDOOR_PLACE.search(head) and not _OUTDOOR_PLACE.search(head):
+        return "indoors"
+    if _OUTDOOR_PLACE.search(lowered):
+        return "outdoors"
+    return None
+
+
+# The words a field is compared on without: articles, conjunctions and the
+# like are what two different sentences about different pictures share.
+_REPEAT_STOPWORDS = frozenset(
+    "a an the and or of in on at to from with by for into onto over under while "
+    "is are was were be been being it its this that there here their his her "
+    "both all some any than then as".split()
+)
+
+# A field with fewer content words than this is not compared: "Napping" on its
+# own is not a repeat of any night that napped somewhere, and a one-word needle
+# has no boundary worth matching.
+_MIN_REPEAT_WORDS = 2
+
+
+def _repeat_words(text: str) -> frozenset[str]:
+    """The comparable words of a field; tokens are whole words by construction."""
+    return frozenset(
+        word
+        for word in re.findall(r"[a-z0-9']+", text.casefold())
+        if len(word) > 2 and word not in _REPEAT_STOPWORDS
+    )
+
+
+def _repeats(history: list[str], scene: Scene) -> bool:
+    """True when the answer's Activity or Background repeats one in the window.
+
+    The check is content-word-set subset matching over the parsed Activity and
+    Background fields: either field may be the subset of the other, so a
+    paraphrase that drops or grows a word is caught in both directions. It reads
+    only those two fields of each line — a short Activity that happens to appear
+    as wording inside an older night's Foreground is not that older night's
+    picture.
+    """
+    needles = [
+        words
+        for words in (_repeat_words(scene.activity), _repeat_words(scene.background))
+        if len(words) >= _MIN_REPEAT_WORDS
+    ]
+    if not needles:
+        return False
+    for line in history:
+        haystacks = []
+        for pattern in (_ACTIVITY_IN_LINE, _BACKGROUND_IN_LINE):
+            named = pattern.search(line)
+            if named:
+                words = _repeat_words(named.group(1))
+                if len(words) >= _MIN_REPEAT_WORDS:
+                    haystacks.append(words)
+        for haystack in haystacks:
+            if any(needle <= haystack or haystack <= needle for needle in needles):
+                return True
+    return False
 
 
 class ActivityGenerator:
@@ -174,22 +342,49 @@ class ActivityGenerator:
         if self._cache_path and key in self._cache:
             return Scene(**self._cache[key])
 
-        scene = self._ask(context, household, upcoming)
+        scene: Scene | None = None
+        outdoors_required = self._outdoors_required(context)
+        for _attempt in range(SCENE_CALLS_PER_NIGHTLY):
+            scene = self._ask(context, household, upcoming, outdoors_required)
+            # A parse failure ends the night here: there is no parsed scene to
+            # check against the history, and the table is the fallback.
+            if scene is None:
+                return None
+            # The hard-outdoors brief is code-owned: an indoors answer against
+            # it is refused under the same one-reask cap as a repeat.
+            if _repeats(self._history[-self._history_length :], scene) or (
+                outdoors_required and scene.setting == "indoors"
+            ):
+                scene = None
+                continue
+            break
         if scene is None:
             return None
 
         self._remember(context.for_day, scene)
         return scene
 
+    def _outdoors_required(self, context: DayContext) -> bool:
+        """True when the history window has run too far indoors for today.
+
+        A thunderstorm day is exempt: the sky itself is the reason to be in,
+        and forcing the cats out into it is a worse picture than the fort.
+        """
+        if context.weather is not None and context.weather.summary == "thunderstorm":
+            return False
+        share = _outdoor_share(self._history[-self._history_length :])
+        return share is not None and share < _OUTDOOR_SHARE_FLOOR
+
     def _ask(
         self,
         context: DayContext,
         household: Household,
         upcoming: tuple[str, ...],
+        outdoors_required: bool = False,
     ) -> Scene | None:
         weather = context.weather
         request = (
-            f"{_brief(context, household, weather, upcoming)}\n\n"
+            f"{_brief(context, household, weather, upcoming, outdoors_required)}\n\n"
             f"Already used:\n{self._recent()}"
         )
         body = {
@@ -198,10 +393,12 @@ class ActivityGenerator:
                 {"role": "system", "content": ACTIVITY_INSTRUCTIONS},
                 {"role": "user", "content": request},
             ],
-            # 220 truncated four-field answers mid-Background and the parse
-            # then failed into the table: the pose field made answers longer
-            # than the cap, and the cap is what a week's fallback rate was.
-            "max_tokens": 420,
+            # Sized so the six-field answer fits with room: 420 truncated a
+            # four-field answer mid-Background and the strict parser then
+            # published the table, so a cap under the content is what a week's
+            # fallback rate was — and the Setting field makes answers longer
+            # still.
+            "max_tokens": 600,
             "temperature": 0.9,
         }
         try:
@@ -235,9 +432,26 @@ class ActivityGenerator:
     def _remember(self, for_day: date, scene: Scene) -> None:
         # The pose rides in the history line so the no-repeat window covers it
         # too: a week of distinct activities around one repeated pose is still
-        # a week of the same picture.
+        # a week of the same picture. The Setting rides with it so the outdoor
+        # share is read off what the night answered, not re-guessed. An
+        # "indoors" that the classifier guessed rather than the model named stays
+        # off the line: read back, the stamp is knowledge forever and depresses
+        # the share of nights that were never placed; unstamped, the night simply
+        # leaves the share. A model-explicit "indoors" at an unlisted place is
+        # knowledge and keeps its stamp.
+        guessed_indoors = (
+            scene.setting == "indoors"
+            and not scene.setting_explicit
+            and _classify_setting(scene.background) is None
+        )
         line = (
-            f"{for_day.isoformat()} Activity: {scene.activity}, "
+            f"{for_day.isoformat()} "
+            + (
+                ""
+                if guessed_indoors or not scene.setting
+                else f"Setting: {scene.setting}, "
+            )
+            + f"Activity: {scene.activity}, "
             f"Foreground: {scene.foreground}, Background: {scene.background}"
             + (f", Composition: {scene.composition}" if scene.composition else "")
             + (f", Pose: {scene.pose}" if scene.pose else "")
@@ -252,6 +466,7 @@ class ActivityGenerator:
                 "background": scene.background,
                 "composition": scene.composition,
                 "pose": scene.pose,
+                "setting": scene.setting,
             }
             _write_json(self._cache_path, self._cache)
 
@@ -261,6 +476,7 @@ def _brief(
     household: Household,
     weather,
     upcoming: tuple[str, ...] = (),
+    outdoors_required: bool = False,
 ) -> str:
     lines = [
         f"The pets are: {', '.join(f'{pet.name} ({pet.kind})' for pet in household.pets)}.",
@@ -268,6 +484,12 @@ def _brief(
     ]
     if weather is not None:
         lines.append(f"The forecast is: {weather.summary.replace('-', ' ')}.")
+    if outdoors_required:
+        lines.append(
+            "Hard requirement: the recent history has run too far indoors. "
+            "The Setting for today is outdoors and the scene must take place "
+            "outside; bad weather is not a reason to stay in."
+        )
     occasions = ", ".join(
         occasion.title for occasion in context.occasions[:BRIEF_OCCASIONS]
     )
@@ -308,7 +530,21 @@ def _parse(answer: str) -> Scene | None:
     required = ("activity", "foreground", "background")
     if not all(parts.get(field) for field in required):
         return None
-    fields = ("activity", "foreground", "background", "composition", "pose")
+    # The Setting the answer named, when it named one of the two; otherwise the
+    # Background's own words place the scene. Never a refusal: a picture of where
+    # they are does not need the model to have repeated the label back.
+    setting = (parts.get("setting") or "").casefold()
+    setting_explicit = setting in _SETTINGS
+    if not setting_explicit:
+        # The caption keys its sky table off the Setting, so a Background the
+        # word lists cannot place still answers "indoors" here — the caption
+        # default this stage has always given. It is a rendering fallback, not
+        # knowledge: _remember keeps the guess out of the history line, so it
+        # never enters the outdoor share.
+        setting = _classify_setting(parts["background"]) or "indoors"
+    parts["setting"] = setting
+    parts["setting_explicit"] = setting_explicit
+    fields = ("activity", "foreground", "background", "composition", "pose", "setting", "setting_explicit")
     return Scene(**{k: v for k, v in parts.items() if k in fields})
 
 

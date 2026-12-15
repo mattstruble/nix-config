@@ -266,6 +266,22 @@ def test_every_part_of_the_address_is_in_the_set_a_failure_is_scrubbed_of(part):
             assert spelling not in scrubbed, f"{part}: {scrubbed}"
 
 
+def test_a_percent_escape_that_is_not_utf8_is_replaced_not_raised(monkeypatch):
+    """The scrub must not lean on the decoder's default: a raise here turns a bad feed into a crashed night."""
+
+    def decode(component, **kwargs):
+        # Stands in for a decoder that refuses undecodable bytes unless replacement is asked for.
+        return unquote(component, errors=kwargs.get("errors", "strict"))
+
+    monkeypatch.setattr(http_transport, "unquote", decode)
+    url = f"https://{HOST}/public-calendars/%ff{TOKEN}.ics"
+
+    failure = HttpError(url, f"the client said: {url}")
+
+    assert TOKEN not in str(failure)
+    assert "%ff" not in str(failure)
+
+
 @pytest.mark.parametrize(
     ("scheme", "url"),
     [

@@ -348,6 +348,17 @@ class Scene:
     # cat. Chosen per day by whoever invents the scene; the caption's default
     # is for the table scene, which has nobody to ask.
     composition: str = ""
+    # Where the scene takes place, `indoors` or `outdoors`. The caption stage
+    # reads this when non-empty and prefixes it to the background in the
+    # Setting: line of the artist prompt; a scene the generator did not answer
+    # for (the table's, or a cache written before the field existed) carries
+    # the empty string and the caption falls back to the background alone.
+    setting: str = ""
+    # True when the model's answer named the Setting. False when the classifier
+    # or the default assigned it. _remember suppresses the history stamp only
+    # for the classifier guess: a model-explicit "indoors" at an unlisted place
+    # is knowledge, not a rendering fallback.
+    setting_explicit: bool = False
 
     def __post_init__(self) -> None:
         # These fields are a model's answer whenever the activity stage ran, and
@@ -355,7 +366,7 @@ class Scene:
         # sequence; they are put in the image prompt and written to the artefact,
         # so the scrub belongs to the constructor and holds with no researcher in
         # the run.
-        for name in ("activity", "foreground", "background", "pose", "composition"):
+        for name in ("activity", "foreground", "background", "pose", "composition", "setting"):
             object.__setattr__(self, name, printable_text(getattr(self, name)))
 
 

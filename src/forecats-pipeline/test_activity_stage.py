@@ -1,11 +1,19 @@
 """A model invents the day's pose; a table cannot, and the owner saw the difference."""
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from day_context import WeatherCondition
-from forecats_pipeline.activity_stage import ACTIVITY_INSTRUCTIONS, ActivityGenerator
+from forecats_pipeline.activity_stage import (
+    ACTIVITY_INSTRUCTIONS,
+    SCENE_CALLS_PER_NIGHTLY,
+    ActivityGenerator,
+    _classify_setting,
+    _line_setting,
+    _outdoor_share,
+)
+from forecats_pipeline.caption_stage import _background_for
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday
 from conftest import two_pets
 
@@ -14,6 +22,17 @@ ANSWER = (
     "and tiny mittens, packing snow into a small cat-shaped snowman, Background: a "
     "snow-covered front garden with a picket fence and bare birch trees"
 )
+
+# A second day's answer: distinct Activity and Background, so the repeat check
+# passes on the re-ask and the indoors classification has words to read.
+ANSWER_TWO = (
+    "Setting: indoors, Activity: Mending a torn mitten, Foreground: Milo holds a "
+    "ball of yarn while Mochi balances a mitten on one paw, Background: a kitchen "
+    "table under a window with rain on the glass"
+)
+
+# The history line a repeat check reads: the day before, same answer as ANSWER.
+REPEATED_HISTORY_LINE = "2026-01-13 " + ANSWER
 
 
 class Gateway:
@@ -26,6 +45,33 @@ class Gateway:
         self.calls += 1
         self.bodies.append(json.loads(request.data))
         payload = {"choices": [{"message": {"content": self._content}}]}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode()
+
+        return Response()
+
+
+class SequencedGateway:
+    """Answers each call in order; extra calls get the last answer held."""
+
+    def __init__(self, answers: list[str]) -> None:
+        self._answers = answers
+        self.bodies: list[dict] = []
+        self.calls = 0
+
+    def __call__(self, request, timeout=None):
+        self.calls += 1
+        self.bodies.append(json.loads(request.data))
+        content = self._answers[min(self.calls, len(self._answers)) - 1]
+        payload = {"choices": [{"message": {"content": content}}]}
 
         class Response:
             def __enter__(self):
@@ -86,6 +132,54 @@ def generator(tmp_path, gateway, monkeypatch) -> ActivityGenerator:
     )
 
 
+def seed_history(tmp_path, line: str) -> None:
+    """A history file as if an earlier night had already answered it."""
+    (tmp_path / "activity-history.json").write_text(json.dumps([line]), encoding="utf-8")
+
+
+def seed_lines(tmp_path, lines: list[str]) -> None:
+    (tmp_path / "activity-history.json").write_text(json.dumps(lines), encoding="utf-8")
+
+
+def indoor_line(offset: int) -> str:
+    """One night answered indoors, in the shape `_remember` writes now."""
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Setting: indoors, Activity: Mending a torn mitten number {offset}, "
+        "Foreground: Milo holds a ball of yarn while Mochi balances a mitten on one paw, "
+        "Background: a kitchen table under a window with rain on the glass"
+    )
+
+
+def old_indoor_line(offset: int) -> str:
+    """One night answered indoors, in the pre-Setting shape: no field to read."""
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Activity: Mending a torn mitten number {offset}, "
+        "Foreground: Milo holds a ball of yarn, "
+        "Background: a kitchen table under a window with rain on the glass"
+    )
+
+
+def old_outdoor_line(offset: int) -> str:
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Activity: Stacking snow on the fence rail {offset}, "
+        "Foreground: both cats mid-stride in fresh snow, "
+        "Background: a snow-covered front garden with a picket fence"
+    )
+
+
+def old_unplaced_line(offset: int) -> str:
+    """One night answered at a place no word list knows: not evidence either way."""
+    night = (date(2026, 1, 9) + timedelta(days=offset)).isoformat()
+    return (
+        f"{night} Activity: Watching the ferries turn {offset}, "
+        "Foreground: both cats sit squarely, tails wrapped, "
+        "Background: the harbour at dusk, gulls wheeling above the boats"
+    )
+
+
 def test_the_three_part_answer_becomes_a_scene(tmp_path, monkeypatch):
     scene = generator(tmp_path, Gateway(), monkeypatch).scene_for(day(), two_pets())
 
@@ -135,7 +229,7 @@ def test_a_gateway_that_sent_no_text_yields_no_scene(tmp_path, monkeypatch, body
 
 def test_yesterday_is_shown_so_today_is_not_the_same(tmp_path, monkeypatch):
     """The history is the whole mechanism; without it the model repeats itself."""
-    gateway = Gateway()
+    gateway = SequencedGateway([ANSWER, ANSWER_TWO])
     first = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
     assert first is not None
 
@@ -275,7 +369,240 @@ def test_the_instructions_keep_bodies_grounded_and_briefs_single_frame():
     assert "Write one frozen moment" in ACTIVITY_INSTRUCTIONS
 
 
-def test_the_answer_form_names_five_fields():
+def test_the_instructions_require_a_dry_floor_material_for_an_indoor_setting():
+    """The renderer follows nouns: a named dry floor holds where a prohibition does not."""
+    assert "dry floor material" in ACTIVITY_INSTRUCTIONS
+    assert "wooden boards" in ACTIVITY_INSTRUCTIONS
+    assert "a rag rug" in ACTIVITY_INSTRUCTIONS
+    assert "tiles" in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_answer_form_names_the_setting_first():
+    """Setting is the first of the six fields, named before Activity."""
+    assert "Setting: <indoors or outdoors" in ACTIVITY_INSTRUCTIONS
+    assert ACTIVITY_INSTRUCTIONS.index("Setting: <indoors") < ACTIVITY_INSTRUCTIONS.index(
+        "Activity: <three words"
+    )
+
+
+def test_a_six_field_answer_parses(tmp_path, monkeypatch):
+    gateway = Gateway("Setting: outdoors, " + ANSWER)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.activity == "Building a snow cat"
+
+
+def test_a_missing_setting_is_classified_from_the_background_not_refused(tmp_path, monkeypatch):
+    """The garden in the Background says outdoors; a scene is not refused over a
+    word the model omitted."""
+    scene = generator(tmp_path, Gateway(ANSWER), monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+
+    indoor = ANSWER.replace(
+        "Activity: Building a snow cat", "Activity: Watching the rain"
+    ).replace(
+        "a snow-covered front garden with a picket fence and bare birch trees",
+        "a kitchen table under a window with rain on the glass",
+    )
+    scene = generator(tmp_path, Gateway(indoor), monkeypatch).scene_for(
+        day(on=date(2026, 1, 15)), two_pets()
+    )
+
+    assert scene is not None
+    assert scene.setting == "indoors"
+
+
+def test_an_unparseable_setting_is_classified_not_refused(tmp_path, monkeypatch):
+    gateway = Gateway("Setting: somewhere, " + ANSWER)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+
+
+@pytest.mark.parametrize(
+    "background",
+    [
+        "a sparkling clean kitchen with two mugs on the sill",
+        "the kitchen counter dusted with frosting after the cake",
+        "the mudroom by the back door with the boots in a row",
+    ],
+    ids=["sparkling", "frosting", "mudroom"],
+)
+def test_an_indoor_word_containing_an_outdoor_place_is_indoors(background):
+    """The classifier matched bare substrings, so the "park" in "sparkling",
+    the "frost" in "frosting" and the "mud" in "mudroom" placed the scene
+    outdoors — a sparkling-clean kitchen on a rainy day was handed the
+    ground-wet sky table and skewed the outdoor share."""
+    assert _classify_setting(background) == "indoors"
+
+
+@pytest.mark.parametrize(
+    "background",
+    [
+        "the community gardens in full bloom",
+        "three parks and a plaza",
+        "lawns drying in the sun",
+        "the streets after the parade",
+        "on the beaches",
+        "gardens and planters",
+    ],
+    ids=["gardens", "parks", "lawns", "streets", "beaches", "planters"],
+)
+def test_an_inflected_outdoor_place_is_still_outdoors(background):
+    """Whole-word matching must not become exact-form matching: the substring
+    code it replaced matched "garden" inside "gardens", and a bare
+    \bgarden\b would drop every plural back indoors — an outdoor day handed
+    the indoor sky table and the share depressed against it."""
+    assert _classify_setting(background) == "outdoors"
+
+
+def test_a_garden_named_as_the_place_is_still_outdoors():
+    """Word boundaries fix the substrings, not the word: a Background that names
+    the garden as its place is outdoors, and an outdoor place past the comma
+    still places the scene when the opening clause names no room."""
+    assert _classify_setting("a snow-covered front garden with a picket fence") == "outdoors"
+    assert _classify_setting("on the lawn, raking leaves into a pile") == "outdoors"
+    assert (
+        _classify_setting("the puddles after the rain, the street shining") == "outdoors"
+    )
+
+
+def test_the_thunderstorm_fallback_background_classifies_indoors():
+    """The shipped fallback is a room seen through the window: "garden" there
+    survives whole-word matching, and it is the view, not the place — the
+    opening clause names the room and the scene is indoors."""
+    assert _classify_setting(_background_for("thunderstorm", "winter")) == "indoors"
+
+
+def test_an_unplaced_background_is_neither_indoors_nor_outdoors():
+    """The word lists will always miss places the model invents — a harbour, a
+    station, a cinema. An unplaced Background is unclassified, not a default:
+    it leaves both sides of the share instead of counting as indoors."""
+    assert _classify_setting("the harbour at dusk, gulls wheeling above the boats") is None
+    assert _outdoor_share([old_outdoor_line(0), old_unplaced_line(1)]) == 1.0
+    assert _outdoor_share([old_unplaced_line(1), old_unplaced_line(2)]) is None
+
+
+def test_unplaced_nights_do_not_drag_the_window_below_the_floor(tmp_path, monkeypatch):
+    """A window of one garden day and three harbour nights was never indoors.
+
+    Counted as indoors they depressed the share past the floor and handed the
+    hard-outdoors brief to that window, and the correction was
+    self-reinforcing: the new night was another unlisted place, counted indoors
+    again. The unplaced nights leave the share, so it reads 1.0 and stays quiet.
+    """
+    seed_lines(
+        tmp_path,
+        [old_outdoor_line(0)] + [old_unplaced_line(offset) for offset in range(1, 4)],
+    )
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "Hard requirement" not in brief
+
+
+def test_a_repeated_scene_is_asked_once_more_and_a_new_answer_is_taken(tmp_path, monkeypatch):
+    """The history was advisory text the model ignored; a repeat is now refused
+    and the generator asked once more, and the second answer is the scene."""
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([ANSWER, ANSWER_TWO])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 2
+    assert scene is not None and scene.activity == "Mending a torn mitten"
+
+
+def test_a_second_repeat_falls_back_to_the_table(tmp_path, monkeypatch):
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([ANSWER, ANSWER])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == SCENE_CALLS_PER_NIGHTLY
+
+
+# The same picture with one word grown into the Activity and a different
+# Background, so only the Activity comparison can refuse it.
+GROWN_PARAPHRASE = ANSWER.replace("Building a snow cat", "Building a large snow cat").replace(
+    "a snow-covered front garden with a picket fence and bare birch trees",
+    "a kitchen table under a window with rain on the glass",
+)
+
+
+def test_a_paraphrase_that_grows_a_word_is_still_a_repeat(tmp_path, monkeypatch):
+    """Bidirectional content-word subset matching catches a paraphrase that grows
+    a word: "Building a large snow cat" is a superset of "Building a snow cat", so
+    the check still recognises it as the same picture a second night running."""
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([GROWN_PARAPHRASE, ANSWER_TWO])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 2
+    assert scene is not None and scene.activity == "Mending a torn mitten"
+
+
+# A night whose Foreground — a field the check does not read — happens to carry
+# the wording ACTIVITY_INSTRUCTIONS offers as a fine answer.
+FOREGROUND_ECHO_LINE = (
+    "2026-01-10 Activity: Raking wet leaves, "
+    "Foreground: both cats sprawled on the cushion watching the rain from a "
+    "window ledge behind them, "
+    "Background: a muddy back garden under a grey sky"
+)
+
+WINDOW_LEDGE_ANSWER = (
+    "Activity: Watching the rain from a window ledge, "
+    "Foreground: Milo lies flat on the cushion while Mochi sits upright beside "
+    "him with his tail over his paws, "
+    "Background: a warm kitchen with fogged glass and two mugs on the sill"
+)
+
+
+def test_a_short_activity_echoed_in_an_older_foreground_is_not_a_repeat(tmp_path, monkeypatch):
+    """The old check matched the needle against the whole history line, so an
+    Activity whose words appeared anywhere in an older night's Foreground or
+    Background was refused as the same picture. The check reads Activity and
+    Background fields only."""
+    seed_history(tmp_path, FOREGROUND_ECHO_LINE)
+    gateway = Gateway(WINDOW_LEDGE_ANSWER)
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 1
+    assert scene is not None and scene.activity == "Watching the rain from a window ledge"
+
+
+def test_a_second_answer_that_cannot_be_parsed_falls_back_to_the_table(tmp_path, monkeypatch):
+    seed_history(tmp_path, REPEATED_HISTORY_LINE)
+    gateway = SequencedGateway([ANSWER, "Activity: Napping, Background: a sunny windowsill"])
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == 2
+
+
+def test_a_parse_failure_on_the_first_ask_is_not_reeasked(tmp_path, monkeypatch):
+    """There is no parsed scene to check against the history, so the table answers."""
+    gateway = Gateway("Activity: Napping, Background: a sunny windowsill")
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == 1
+
+
+def test_the_answer_form_names_composition():
     """Composition is the generator's invention now: a rotation painted the shoulder it implied."""
     assert "Composition: <where the camera stands" in ACTIVITY_INSTRUCTIONS
     assert "never mention a body part of an unseen animal" in ACTIVITY_INSTRUCTIONS
@@ -310,9 +637,180 @@ def test_the_instructions_demand_prop_interaction_and_building():
     assert "building a pillow fort" in ACTIVITY_INSTRUCTIONS
 
 
-def test_the_instructions_lean_human():
-    """A week of chasing yarn and dust motes was the narrowness the owner read."""
-    assert "Most days the pets do human-like activities" in ACTIVITY_INSTRUCTIONS
+def test_the_instructions_name_outdoor_answers_and_refuse_the_indoor_default():
+    """Bad weather read as "go inside" and December was grey all month.
+
+    The outdoors heuristics name the year-round answers so the model does not
+    have to invent one under a hard requirement.
+    """
+    assert "Bad weather does not force the cats indoors" in ACTIVITY_INSTRUCTIONS
+    for answer in (
+        "Rain boots and puddles",
+        "snow shovelling",
+        "porch under an umbrella",
+        "summer sprinkler",
+        "raking leaves",
+    ):
+        assert answer in ACTIVITY_INSTRUCTIONS
+
+
+def test_the_instructions_do_not_lean_on_household_chores():
+    """The old human-like-activities line named no activity the weather owns."""
+    assert "shopping, cooking, decorating, working at a desk, playing board games" in (
+        ACTIVITY_INSTRUCTIONS
+    )
+    assert "Pet-like ones are fine occasionally" not in ACTIVITY_INSTRUCTIONS
+    assert "human-like activities" not in ACTIVITY_INSTRUCTIONS
+
+
+def test_five_indoor_days_carry_the_hard_outdoors_requirement(tmp_path, monkeypatch):
+    """The balance is code-owned: a window that ran entirely indoors forces today out."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "Hard requirement" in brief
+    assert "Setting for today is outdoors" in brief
+
+
+def test_an_indoors_answer_against_the_hard_requirement_is_refused_once(
+    tmp_path, monkeypatch
+):
+    """The brief's hard requirement is code-owned: one indoors answer buys one re-ask."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = SequencedGateway(
+        ["Setting: indoors, " + ANSWER, "Setting: outdoors, " + ANSWER]
+    )
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 2
+    assert scene is not None and scene.setting == "outdoors"
+
+
+def test_two_indoors_answers_against_the_hard_requirement_fall_to_the_table(
+    tmp_path, monkeypatch
+):
+    """A second indoors answer ends the night: the table, not the brief, answers."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = SequencedGateway(["Setting: indoors, " + ANSWER] * 2)
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+    assert gateway.calls == SCENE_CALLS_PER_NIGHTLY
+
+
+def test_a_thunderstorm_day_is_exempt_from_the_outdoors_requirement(tmp_path, monkeypatch):
+    """The sky itself is the reason to be in; forcing the cats out is worse."""
+    seed_lines(tmp_path, [indoor_line(offset) for offset in range(1, 6)])
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day("thunderstorm"), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "Hard requirement" not in brief
+
+
+def test_old_history_lines_are_classified_by_their_background(tmp_path, monkeypatch):
+    """Lines written before the Setting field carried no field: the words place them."""
+    seed_lines(
+        tmp_path,
+        [old_indoor_line(offset) for offset in range(1, 4)]
+        + [old_outdoor_line(offset) for offset in range(4, 6)],
+    )
+    gateway = Gateway()
+
+    # 2 of 5 outdoors is exactly the floor, so the correction does not fire.
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(on=date(2026, 1, 15)), two_pets())
+    assert "Hard requirement" not in gateway.bodies[-1]["messages"][-1]["content"]
+
+    seed_lines(
+        tmp_path,
+        [old_indoor_line(offset) for offset in range(1, 5)] + [old_outdoor_line(5)],
+    )
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(on=date(2026, 1, 16)), two_pets())
+    assert "Hard requirement" in gateway.bodies[-1]["messages"][-1]["content"]
+
+
+def test_an_empty_history_carries_no_requirement(tmp_path, monkeypatch):
+    """There is no share to correct on the first night."""
+    gateway = Gateway()
+
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert "Hard requirement" not in gateway.bodies[-1]["messages"][-1]["content"]
+
+
+def test_the_history_line_now_names_the_setting(tmp_path, monkeypatch):
+    """The share is read off what the night answered, not re-guessed from prose."""
+    generator(tmp_path, Gateway(ANSWER), monkeypatch).scene_for(day(), two_pets())
+
+    lines = json.loads((tmp_path / "activity-history.json").read_text())
+    assert "Setting: outdoors" in lines[-1]
+
+
+def test_an_unplaceable_answer_leaves_no_indoors_stamp_in_history(tmp_path, monkeypatch):
+    """The share fix has to hold on the write side, not only the read side.
+
+    A night whose Background names a place no word list knows is remembered
+    without a Setting stamp: stamped "indoors", the line reads back as indoors
+    to _line_setting forever and the exclusion in _outdoor_share never sees the
+    night — the self-reinforcing loop the read-side fix alone would leave open.
+    The scene keeps the classifier's setting for its caption, so the sky table
+    it is drawn under is the one it always had; the guess does not become
+    history.
+    """
+    harbour_answer = (
+        "Activity: Watching the ferries turn, Foreground: both cats sit squarely, "
+        "tails wrapped, Background: the harbour at dusk, gulls wheeling above the boats"
+    )
+
+    scene = generator(tmp_path, Gateway(harbour_answer), monkeypatch).scene_for(
+        day(), two_pets()
+    )
+
+    assert scene is not None
+    assert scene.setting == "indoors"
+    lines = json.loads((tmp_path / "activity-history.json").read_text())
+    assert "Setting:" not in lines[-1]
+    assert _line_setting(lines[-1]) is None
+
+
+def test_explicit_indoors_at_an_unlisted_place_keeps_its_history_stamp(tmp_path, monkeypatch):
+    """A model-explicit "Setting: indoors" at a place no word list knows is knowledge.
+
+    The classifier-fallback stamp is suppressed because it is a rendering guess,
+    not because the night was not indoors. When the model itself answers
+    "Setting: indoors" over a Background the word lists cannot place, the stamp
+    is real knowledge: suppressing it would let the night leave the share
+    entirely, and _outdoors_required would never fire for exactly the
+    genuinely-indoors windows it exists to catch.
+    """
+    explicit_harbour = (
+        "Setting: indoors, Activity: Watching the ferries turn, "
+        "Foreground: both cats sit squarely, tails wrapped, "
+        "Background: the harbour at dusk, gulls wheeling above the boats"
+    )
+
+    scene = generator(tmp_path, Gateway(explicit_harbour), monkeypatch).scene_for(
+        day(), two_pets()
+    )
+
+    assert scene is not None
+    assert scene.setting == "indoors"
+    lines = json.loads((tmp_path / "activity-history.json").read_text())
+    assert "Setting: indoors" in lines[-1]
+    assert _line_setting(lines[-1]) == "indoors"
+
+
+def test_the_instructions_still_offer_person_shaped_days():
+    """The chores bias went, not the variety it sat in: pet-only weeks were the narrowness."""
+    assert "Most days the pets do activities a person would recognise" in ACTIVITY_INSTRUCTIONS
+    assert "a week of any one kind is too narrow" in ACTIVITY_INSTRUCTIONS
 
 
 def test_the_instructions_give_neither_cat_a_side():

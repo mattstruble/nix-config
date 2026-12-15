@@ -8,10 +8,13 @@ from datetime import UTC, date, datetime
 import pytest
 from forecats_pipeline import caption_stage
 from forecats_pipeline.caption_stage import (
+    _INDOOR_NIGHT_SKY_LIGHT,
+    _INDOOR_SKY_LIGHT,
     _NIGHT_SKY_LIGHT,
     _PLAYS,
     _BACKGROUNDS,
     _SKY_LIGHT,
+    _background_for,
     COMPOSITION_BY_RENDITION,
     PANEL_STYLE,
     draft_caption as _draft_caption,
@@ -19,7 +22,7 @@ from forecats_pipeline.caption_stage import (
     template_hash,
 )
 from conftest import two_pets
-from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, _classify_setting
 from forecats_pipeline.contracts import Household, Pet
 from forecats_pipeline.contracts import BANNER, PANEL, RENDITIONS, Rendition
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday, day_seed
@@ -231,6 +234,62 @@ def test_a_clear_evening_is_not_asked_for_a_blue_sky():
 def test_every_day_sky_has_a_night_counterpart():
     """A summary missing from the night table would silently render as daytime."""
     assert _SKY_LIGHT.keys() == _NIGHT_SKY_LIGHT.keys()
+    assert _INDOOR_SKY_LIGHT.keys() == _NIGHT_SKY_LIGHT.keys()
+    assert _INDOOR_NIGHT_SKY_LIGHT.keys() == _SKY_LIGHT.keys()
+
+
+# The nouns that put the weather on the floor: a ground-wet noun in an indoor
+# caption is what the renderer read as a floor feature, and the reason the whole
+# sky came indoors on days like Dec 3.
+GROUND_WET_NOUNS = ("puddle", "glossy", "wet surface", "blanketing the ground", "glazing everything")
+
+
+def indoor_scene(**over):
+    """A scene whose Setting places it inside, with the dry floor the brief must name."""
+    from forecats_pipeline.contracts import Scene
+
+    base = dict(
+        activity="batting raindrops off the window",
+        foreground="both on hind legs at the glass",
+        background="a living room, a rag rug over dry wooden boards",
+        setting="indoors",
+    )
+    return Scene(**{**base, **over})
+
+
+def test_an_indoor_rainy_day_reads_the_weather_through_the_window():
+    """The forecast is keyed by the Setting: indoors gets the glass, never the ground."""
+    day = context()
+    outdoor = _draft_caption(day, two_pets(), table_scene(day, two_pets())).text
+    indoor = _draft_caption(day, two_pets(), indoor_scene()).text
+
+    forecast = [line for line in indoor.splitlines() if "The forecast:" in line][0]
+    assert "window" in forecast or "glass" in forecast
+    assert not any(noun in indoor.casefold() for noun in GROUND_WET_NOUNS), indoor
+    # The outdoor caption keeps the phrasing where the weather is.
+    assert "rippled puddles" in outdoor
+
+
+def test_an_indoor_night_rainy_day_also_reads_through_the_window():
+    """Night changes the light, not the medium: indoors after dark is still the glass."""
+    day = context(weather=weather(condition=WeatherCondition.RAIN, is_daylight_at_panel_time=False))
+
+    indoor = _draft_caption(day, two_pets(), indoor_scene()).text
+
+    forecast = [line for line in indoor.splitlines() if "The forecast:" in line][0]
+    assert "window" in forecast or "glass" in forecast
+    assert not any(noun in indoor.casefold() for noun in GROUND_WET_NOUNS), indoor
+
+
+def test_an_indoor_caption_of_any_sky_never_names_wet_ground():
+    """Every sky's indoor phrasing is the window's, so no condition can leak the ground in."""
+    spellings = {condition.value for condition in WeatherCondition}
+
+    assert spellings <= set(_INDOOR_SKY_LIGHT), spellings - set(_INDOOR_SKY_LIGHT)
+    assert spellings <= set(_INDOOR_NIGHT_SKY_LIGHT), spellings - set(_INDOOR_NIGHT_SKY_LIGHT)
+    for table in (_INDOOR_SKY_LIGHT, _INDOOR_NIGHT_SKY_LIGHT):
+        for sky, phrase in table.items():
+            assert not any(noun in phrase.casefold() for noun in GROUND_WET_NOUNS), f"{sky}: {phrase}"
 
 
 def test_two_festivals_one_day_do_not_list_the_same_lamp_twice():
@@ -555,11 +614,58 @@ def test_a_surface_this_stage_has_no_frame_for_is_refused():
 
 def test_the_weather_is_told_where_it_happens():
     """Rain that lands on the living-room floor is the model reading the sky's
-    phrase as interior decor: the caption states the boundary."""
+    phrase as interior decor: the caption states the boundary.
+
+    The boundary is where the weather is, not where the cats are: the old
+    wording made indoors the default in every caption and the sky the far side
+    of glass, and 21 of 23 panels came out indoors.
+    """
     caption = draft_caption(context(), two_pets())
 
     assert "The weather happens outside" in caption.text
-    assert "never indoors" in caption.text
+    assert "indoors unless" not in caption.text
+    assert "may be set indoors or" in caption.text
+
+
+def test_the_fallback_backgrounds_can_still_take_the_cats_out():
+    """A fallback night has no brief to force it out, so the table itself must be
+    able to reach the half-outdoor target: no sky's default is a room with a
+    window. The thunderstorm is the exception the pipeline's exemption shares —
+    its day may stay indoors.
+    """
+    for sky in _BACKGROUNDS:
+        if sky == "thunderstorm":
+            continue
+        for season in ("winter", "spring", "summer", "autumn", "any"):
+            background = _background_for(sky, season)
+            assert _classify_setting(background) == "outdoors", f"{sky}/{season}: {background}"
+
+
+# The furniture a fallback play must not name on a sky whose background is
+# outdoors: the caption puts the Setting and the foreground in one prompt, so a
+# room noun beside a garden background sends the model two places at once. The
+# list is words, not a classifier — a play may name a prop the list misses and
+# still be indoors, which is why the sky it guards is the whole table's.
+INDOOR_NOUNS = (
+    "sofa", "windowsill", "window ledge", "radiator", "bookshelf", "by the fire",
+    "blanket fort", "cushion", "armchair", "best chair", "laundry", "warm room",
+    "living room", "up the wall", "the rug",
+)
+
+
+def test_no_fallback_play_on_an_outdoor_sky_is_indoor():
+    """A background moved outdoors drags its plays with it.
+
+    "In a snow-covered yard" beside "from a warm room" is the contradiction the
+    reworded defaults exist to end. The thunderstorm is the exempt sky: its
+    brief never carries the outdoors requirement and its plays stay indoors.
+    """
+    for sky, by_season in _PLAYS.items():
+        if sky == "thunderstorm":
+            continue
+        for play in (p for group in by_season.values() for p in group):
+            named = [noun for noun in INDOOR_NOUNS if noun in play.casefold()]
+            assert not named, f"{sky} play names {named}: {play}"
 
 
 def test_the_identities_carry_who_the_cats_are():
@@ -604,6 +710,31 @@ def test_the_household_pins_amber_eyes_and_two_cats():
     )
 
 
+def test_the_setting_line_reflects_scene_setting_when_present():
+    """scene.setting is prefixed to the background in the Setting: line."""
+    from forecats_pipeline.contracts import Scene
+
+    invented = Scene(
+        activity="Building a snow cat",
+        foreground="The two of them wearing red knit scarves",
+        background="a snow-covered front garden with a picket fence",
+        setting="outdoors",
+    )
+    caption = _draft_caption(context(), two_pets(), invented)
+
+    assert "Setting: outdoors — a snow-covered front garden" in caption.text
+
+
+def test_the_setting_line_falls_back_to_background_when_setting_is_empty():
+    """A table scene carries no setting; the background alone fills the Setting: line."""
+    caption = draft_caption(context(), two_pets())  # table_scene has no setting
+    setting_line = caption.text.split("Setting: ")[1].split("\n")[0]
+
+    assert not setting_line.startswith("indoors")
+    assert not setting_line.startswith("outdoors")
+    assert "garden" in setting_line or "yard" in setting_line or "pavement" in setting_line
+
+
 def test_the_identity_order_rotates_so_neither_cat_owns_the_left():
     """First-mentioned goes left: Milo was first in every list and owned the left half of a week."""
     household = load_household(HOUSEHOLD_FILE)
@@ -612,7 +743,32 @@ def test_the_identity_order_rotates_so_neither_cat_owns_the_left():
         caption = _draft_caption(
             context(for_day=day), household, table_scene(context(for_day=day), household)
         )
-        first = caption.text.split("- ", 2)[1].split(",")[0]
-        orders.add(first)
-        assert f"{first} is" in caption.text  # photo line follows the same order
+        first_line = caption.text.split("The pets:\n", 1)[1].splitlines()[0]
+        orders.add(re.match(r"- \S+ is (\w+):", first_line).group(1))
     assert orders == {"Milo", "Mochi"}
+
+
+def test_each_cat_carries_one_contrast_line_binding_its_photo_name_and_markings():
+    """The renderer obeys nouns, not prohibitions.
+
+    The 2026-11-26 panels carried the negative "never give Mochi Milo's white
+    markings" rule and still drew both cats with Milo's white, because nothing
+    positively bound a photo to a cat's markings. Each cat now carries one
+    affirmative line doing that binding: the photo filename, the name, and the
+    markings stated as presence. The name-to-photo binding stays explicit per
+    line, so the per-day order rotation cannot untether a photo from its cat.
+    """
+    household = load_household(HOUSEHOLD_FILE)
+    text = draft_caption(context(), household).text
+    block = text.split("The pets:\n", 1)[1].split("\n\n", 1)[0]
+    lines = [line for line in block.splitlines() if line.startswith("- ")]
+
+    assert len(lines) == len(household.pets), "one contrast line per cat"
+    for pet in household.pets:
+        bound = [
+            line
+            for line in lines
+            if line.startswith(f"- {pet.reference_photo.name} is {pet.name}:")
+        ]
+        assert len(bound) == 1, f"{pet.name} is bound to its photo on {len(bound)} lines"
+        assert pet.visual_description.strip() in bound[0], "the line carries the markings"

@@ -154,7 +154,10 @@ def _scrub(parts: SplitResult, text: str) -> str:
     components = {
         spelling
         for component in _address_components(parts).values()
-        for spelling in (component, unquote(component))
+        # errors="replace" asked for by name: the stdlib default is already
+        # replace and this call never raised; naming it keeps the scrub total if
+        # that default ever moves.
+        for spelling in (component, unquote(component, errors="replace"))
     }
     for component in sorted((c for c in components if len(c) > 1), key=len, reverse=True):
         text = text.replace(component, "<redacted>")

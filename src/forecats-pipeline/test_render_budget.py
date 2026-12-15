@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 from forecats_pipeline import render_budget
-from forecats_pipeline.activity_stage import BRIEF_OCCASIONS
+from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, SCENE_CALLS_PER_NIGHTLY
 from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
 from forecats_pipeline.render_budget import (
     BUDGET_FILE_NAME,
@@ -34,7 +34,7 @@ def test_the_published_budget_is_the_sum_of_the_constants_it_names():
     on_disk = json.loads(CHECKED_IN.read_text(encoding="utf-8"))
 
     expected = math.ceil(
-        (1 + BRIEF_OCCASIONS) * MODEL_CALL_TIMEOUT_SECONDS
+        (SCENE_CALLS_PER_NIGHTLY + BRIEF_OCCASIONS) * MODEL_CALL_TIMEOUT_SECONDS
         + GATHER_HTTP_SECONDS
         + len(RENDITIONS) * RENDER_TIMEOUT_SECONDS
         + HEADROOM_SECONDS

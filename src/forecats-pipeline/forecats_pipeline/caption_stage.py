@@ -96,14 +96,16 @@ DEFAULT_BODY_POSE = (
 
 # Where the weather happens. Without this the model reads "steady rain, rippled
 # puddles" as a floor feature and drew the cats standing in a puddle in the
-# middle of the house, under a ceiling. The cats are indoors unless the scene
-# takes them out, and the sky stays on the far side of the glass.
+# middle of the house, under a ceiling. Whether the scene itself is indoors or
+# outdoors is not this clause's to decide — the earlier wording made indoors the
+# default and the sky's far side the exception, and twenty-three of the last
+# panels came out that way.
 WEATHER_IS_OUTSIDE = (
-    "The weather happens outside. The cats are indoors unless the activity\n"
-    "takes them out: the rain, snow or storm belongs beyond a window, out in\n"
-    "the yard or under an awning — never indoors, and never under the same roof\n"
-    "as the cats unless they have gone out into it. A wet floor indoors is\n"
-    "forbidden too: the ground can only look wet where the weather itself is."
+    "The weather happens outside. The scene itself may be set indoors or\n"
+    "outdoors, but the rain, snow or storm belongs out there only — never\n"
+    "indoors, and never under the same roof as the cats. A wet floor indoors\n"
+    "is forbidden too: the ground can only look wet where the weather itself\n"
+    "is."
 )
 
 _TEMPLATE = """{action_lead}
@@ -113,7 +115,7 @@ You are an AI artist creating a daily weather illustration of {n_pets} pet cats,
 The pets:
 {identities}
 
-You are given {n_pets} input images: {photo_names}. Use them only as a reference for each cat's face, coat and markings. The pose, the camera and the setting belong to today, not to the photos.
+You are given {n_pets} input images, one for each cat above. Use them only as a reference for each cat's face, coat and markings. The pose, the camera and the setting belong to today, not to the photos.
 {consistency}
 Today is {date}, at {location}. The forecast: {weather}.
 {occasion}The scene they are in:
@@ -157,6 +159,24 @@ _SKY_LIGHT = {
     "unknown": "ambiguous light, the sky half seen through cloud",
 }
 
+# The same weather read from indoors: the forecast describes it through the
+# glass, because the ground-wet nouns above were read as floor features — an
+# indoor rainy-day caption said "rippled puddles" and the renderer put the
+# ripples on the floor. The keys are the same conditions as the tables below.
+_INDOOR_SKY_LIGHT = {
+    "clear": "bright warm sunlight streaming through the window",
+    "mainly-clear": "soft warm sunlight under a mostly clear sky seen through the window",
+    "partly-cloudy": "dappled sunlight moving across the room as cloud drifts past the window",
+    "overcast": "cool even light through the window under a heavy grey sky",
+    "fog": "the world beyond the window gone soft and hazy with mist",
+    "drizzle": "fine rain streaking the window",
+    "rain": "steady rain streaking the window, the gutters running beyond the glass",
+    "freezing-precipitation": "sleet ticking against the window and icing the glass",
+    "snow": "falling snow beyond the window, hushing the world outside",
+    "thunderstorm": "a flash of lightning beyond the window and a dark electric sky",
+    "unknown": "ambiguous light, the sky half seen through cloud beyond the window",
+}
+
 # The same weather after dark. A separate table rather than a suffix, because
 # night changes what the light is without changing what falls from the sky.
 _NIGHT_SKY_LIGHT = {
@@ -173,18 +193,34 @@ _NIGHT_SKY_LIGHT = {
     "unknown": "the sky half seen through night cloud",
 }
 
+_INDOOR_NIGHT_SKY_LIGHT = {
+    "clear": "cool moonlight through the window and a deep blue sky scattered with stars",
+    "mainly-clear": "moonlight thinning through high cloud beyond the window",
+    "partly-cloudy": "moonlight at the window opening and closing behind drifting cloud",
+    "overcast": "flat dim light through the window under a low grey night sky",
+    "fog": "mist beyond the window, the far shapes gone soft in the dark",
+    "drizzle": "fine rain streaking the window, glinting in the lamplight outside",
+    "rain": "rain running down the window through pools of lamplight beyond the glass",
+    "freezing-precipitation": "sleet ticking against the window under a streetlight outside",
+    "snow": "snow falling beyond the window through the glow of a porch light",
+    "thunderstorm": "lightning splitting a black sky beyond the window",
+    "unknown": "the sky half seen through night cloud beyond the window",
+}
+
 # Where the day happens, per sky. Written out because the model is otherwise
 # obliged to invent a room from the activity, and does so literally.
 _BACKGROUNDS: dict[str, dict[str, str]] = {
     "snow": {
         "winter": "a snow-covered front garden with a picket fence, bare birch trees, "
         "a shovelled stone path, and warm light in the windows of the house behind",
-        "any": "open ground under a low winter sky, with a fence line and bare trees",
+        "any": "a snow-covered yard under a low winter sky, with a fence line and "
+        "bare trees",
     },
     "clear": {
-        "any": "a bright room with a window looking out over rooftops under a clear sky",
-        "winter": "a bright cold living room with a fire laid ready, thick rugs, and "
-        "snow visible through a big window",
+        "any": "an open sunny yard under a clear sky, a fence line, dry grass and a "
+        "wide blue afternoon",
+        "winter": "a snow-covered front garden under a low winter sun, bare birch trees, "
+        "a shovelled stone path, and snow piled against the fence",
         "spring": "a garden coming back to life: new green, blossom on the branch of a "
         "tree, an open door with the mat still wet",
         "summer": "a sunny back garden with a spinning sprinkler, an inflatable pool, "
@@ -192,12 +228,12 @@ _BACKGROUNDS: dict[str, dict[str, str]] = {
         "autumn": "a garden mid-turn: a pile of raked leaves, conkers on the path, a "
         "ladder against the gutter and a grey-warm sky",
     },
-    "mainly-clear": {"any": "a bright room with a window looking out over rooftops and "
-        "a sky that has just cleared"},
+    "mainly-clear": {"any": "a garden where the cloud has just broken, warm light "
+        "patching the lawn and the path drying"},
     "partly-cloudy": {"any": "a garden under moving cloud, patches of sun crossing the "
         "lawn and the hedge bending slightly"},
-    "overcast": {"any": "a grey afternoon through the front window, the garden flat and "
-        "still, the room warm and lit by contrast"},
+    "overcast": {"any": "a front garden under a flat grey sky, the lawn even and "
+        "still, the hedges dark with damp"},
     "fog": {"any": "a garden with the far half missing, the fence posts fading out into "
         "white, the near ones sharp and wet"},
     "drizzle": {"any": "a doorstep and a garden going soft and grey under a fine rain, "
@@ -208,7 +244,8 @@ _BACKGROUNDS: dict[str, dict[str, str]] = {
         "the air hard and grey"},
     "thunderstorm": {"any": "a room lit by a flash through the window, the garden beyond "
         "it silver and bending"},
-    "unknown": {"any": "an ordinary day, the sky not quite committed"},
+    "unknown": {"any": "an ordinary day in the garden or on the pavement, the sky "
+        "not quite committed"},
 }
 
 # What the two of them get up to, per sky and season. The date picks one, so a
@@ -216,13 +253,13 @@ _BACKGROUNDS: dict[str, dict[str, str]] = {
 _PLAYS: dict[str, dict[str, tuple[str, ...]]] = {
     "clear": {
         "winter": (
-            "drag every cushion into the rectangle of winter sun and fight over the best one",
-            "stalk snow-globes from the top of the sofa",
-            "wrestle over a crumpled ball of string on the rug",
-            "bat the snow off the window from the warm side, leaving clean paw-shaped holes",
+            "stomp a row of boot-shaped paw prints down the shovelled path",
+            "dig a tunnel into the snowbank and argue over who crawls through it",
+            "flick snow off the fence rail with one paw and recoil from the cold",
+            "chase the falling snowflakes with one outstretched paw",
         ),
         "spring": (
-            "bounce on the windowsill watching birds go past",
+            "bounce on the new grass and scatter the sparrows feeding there",
             "wallow in a patch of new grass that has just dried off",
             "ambush the falling petals of a blossom branch",
             "chase a butterfly across the lawn and miss badly",
@@ -236,15 +273,15 @@ _PLAYS: dict[str, dict[str, tuple[str, ...]]] = {
         "autumn": (
             "pounce into a pile of raked leaves and scatter them",
             "hunt a drifting leaf across the pavement",
-            "hoard conkers under the sofa",
-            "drag the good blanket off the chair and pile it by the fire, badly",
+            "hoard conkers in the deepest corner of the leaf pile",
+            "bury each other in the raked-leaf pile until only eyes show",
         ),
     },
     "mainly-clear": {
         "any": (
-            "stack the socks they stole from the laundry basket into a tower they keep knocking over",
-            "race a sunbeam up the wall",
-            "patrol the top of the bookshelves for a better view",
+            "race the patch of sun crossing the lawn and pin it with both paws",
+            "patrol the fence line for anything crossing their territory",
+            "dig in the flower bed they are firmly not supposed to dig in",
         )
     },
     "partly-cloudy": {
@@ -257,8 +294,8 @@ _PLAYS: dict[str, dict[str, tuple[str, ...]]] = {
     "overcast": {
         "any": (
             "push a toy mouse under the front door, then go and fetch it again",
-            "build a fort out of every cushion in the house",
-            "have a slow wrestling match on the best chair",
+            "bat at the soap bubble the grey light caught in the garden",
+            "herd a wandering beetle off the path and back into the hedge",
         )
     },
     "fog": {
@@ -276,7 +313,7 @@ _PLAYS: dict[str, dict[str, tuple[str, ...]]] = {
     "rain": {
         "any": (
             "jump into a puddle on the pavement, badly, on purpose",
-            "watch the rain from a window ledge under a blanket",
+            "stomp one perfect puddle and inspect the damage",
             "bat raindrops off the outside of the glass",
         )
     },
@@ -285,13 +322,13 @@ _PLAYS: dict[str, dict[str, tuple[str, ...]]] = {
             "have a snowball fight behind a small snow-cat they have built",
             "sled down the garden steps on a baking tray",
             "wear tiny mittens and fail to walk in it",
-            "catch snowflakes off the windowsill from a warm room",
+            "bury their paws in the deep new snow and shake it off, indignantly",
         )
     },
     "freezing-precipitation": {
         "any": (
             "lick the first icy railing of the year and immediately regret it",
-            "huddle under one blanket on the radiator",
+            "test the ice glaze with one cautious paw and retreat",
         )
     },
     "thunderstorm": {
@@ -432,16 +469,17 @@ def draft_caption(
         action_lead=action_lead,
         n_pets=len(household.pets),
         identities=_identities(household, context.for_day),
-        photo_names=_photo_names(household, context.for_day),
         consistency=_consistency(household),
         weather_is_outside=WEATHER_IS_OUTSIDE,
         composition=composition,
         composition_clause=composition_clause,
         date=context.for_day.strftime("%-d %B %Y"),
         location=location,
-        weather=_forecast(weather),
+        weather=_forecast(weather, scene.setting),
         occasion=_occasion(context.occasions),
-        background=scene.background,
+        background=(
+            f"{scene.setting} — {scene.background}" if scene.setting else scene.background
+        ),
         style=style,
     )
     return Caption(text=text, template_hash=template_hash(), style=style)
@@ -498,30 +536,22 @@ def _day_pets(household: Household, for_day: date) -> tuple:
 
 
 def _identities(household: Household, for_day: date) -> str:
-    """Each name, its kind, how it looks, and who it is.
+    """One affirmative line per cat, binding its photo, its name and its markings.
 
-    The personality was already in `household.yaml` and never reached the model:
-    the identity block carried only the visual description, so the render knew
-    the markings and not the character — the owner asked for the personalities
-    the household had written, and upstream's own examples do the same thing
-    (each description blends the look with the likes). The looks stay first:
-    identity is what stops the brothers merging, and character is what the
-    activity brief does not say about who does what.
+    The renderer obeys nouns, not prohibitions: the 2026-11-26 panels carried
+    the negative "never give Mochi Milo's white markings" rule and still drew
+    both cats with Milo's white, because no line positively said which photo was
+    which cat. So each line states the binding as presence — the contrast the
+    negative consistency rules back up, not the other way round. The personality
+    rides along because the activity brief does not say who does what.
     """
     lines = []
     for pet in _day_pets(household, for_day):
-        line = f"- {pet.name}, {pet.kind}: {pet.visual_description.strip()}"
+        line = f"- {pet.reference_photo.name} is {pet.name}: {pet.visual_description.strip()}"
         if pet.personality and pet.personality.strip():
             line += f" {pet.name} is {pet.personality.strip()}"
         lines.append(line)
     return "\n".join(lines)
-
-
-def _photo_names(household: Household, for_day: date) -> str:
-    """The reference files, named, so a photo can be bound to a name."""
-    return ", ".join(
-        f"{pet.reference_photo.name} is {pet.name}" for pet in _day_pets(household, for_day)
-    )
 
 
 def _consistency(household: Household) -> str:
@@ -536,8 +566,16 @@ def _consistency(household: Household) -> str:
     return "Rules about who is who:\n" + "\n".join(f"- {rule}" for rule in negatives) + "\n"
 
 
-def _forecast(weather: WeatherToday) -> str:
-    table = _SKY_LIGHT if weather.is_daylight_at_panel_time else _NIGHT_SKY_LIGHT
+def _forecast(weather: WeatherToday, setting: str) -> str:
+    # Keyed by the scene's Setting: an indoor scene is told the weather through
+    # the window, and never the ground-wet nouns, whose ripple and sheen the
+    # renderer reads as floor features.
+    if setting.casefold() == "indoors":
+        table = (
+            _INDOOR_SKY_LIGHT if weather.is_daylight_at_panel_time else _INDOOR_NIGHT_SKY_LIGHT
+        )
+    else:
+        table = _SKY_LIGHT if weather.is_daylight_at_panel_time else _NIGHT_SKY_LIGHT
     light = table.get(weather.summary.casefold(), table["unknown"])
     return f"{weather.summary.replace('-', ' ')}, {light}"
 
