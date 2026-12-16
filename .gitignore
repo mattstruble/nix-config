@@ -17,3 +17,5 @@ src/swapk8s/swapk8s
 
 # e-ink frame credentials (filled in by hand, device-local)
 /eink/secrets.yaml
+
+.pi/
