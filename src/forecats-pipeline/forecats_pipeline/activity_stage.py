@@ -599,6 +599,13 @@ def _parse(answer: str) -> Scene | None:
         setting = _classify_setting(parts["background"]) or "indoors"
     parts["setting"] = setting
     parts["setting_explicit"] = setting_explicit
+    # A Style the token cap cut mid-sentence would otherwise be cached and
+    # published as a broken directive; parts strips the trailing period, so the
+    # completeness check reads the raw match. A well-formed Style is sentences
+    # and ends with a terminator; anything else drops to the caption's name.
+    raw_style = (match.group("style") or "").strip()
+    if parts.get("style") and not raw_style.endswith((".", "!", "?")):
+        parts["style"] = ""
     fields = ("activity", "foreground", "background", "composition", "pose", "setting", "setting_explicit", "style")
     return Scene(**{k: v for k, v in parts.items() if k in fields})
 

@@ -899,6 +899,27 @@ def test_the_generator_is_told_the_style_the_day_will_be_drawn_in(tmp_path: Path
     assert stub.seen_styles == [styles[seed % len(styles)]]
 
 
+def test_the_sidecar_records_the_style_directives_the_picture_was_made_with(
+    tmp_path: Path,
+):
+    """The directives are how the picture was made, recorded beside the style
+    name: a re-render reproduces the pair, which is what makes the sidecar a
+    record of this panel rather than of some other run."""
+    scene = Scene(
+        activity="an ambush from behind the sofa",
+        foreground="two cats and a feather wand",
+        background="a sunlit living room",
+        style="Thick, dark lead cames; light glows from behind the panels.",
+    )
+    published = run(tmp_path, generator=StubGenerator(scene))
+
+    record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
+    assert (
+        record["style_directives"]
+        == "Thick, dark lead cames; light glows from behind the panels."
+    )
+
+
 def test_the_sidecar_names_a_private_feed_by_its_label_not_its_address(
     tmp_path, monkeypatch, capsys
 ):

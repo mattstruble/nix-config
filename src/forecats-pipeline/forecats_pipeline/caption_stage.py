@@ -126,7 +126,7 @@ Setting: {background}
 
 Compose the picture as: {composition}.
 
-The art style should be: {style}
+{style_block}
 
 Make the weather unmistakable in the picture, and keep the scene lively for the time of year.
 
@@ -439,6 +439,16 @@ def draft_caption(
         ) from None
     weather = context.weather
     style = style_for_day(household, context.for_day)
+    # The caption carries the scene's Style directives beside the name because
+    # the encoder executes concrete language and guesses from a label: that is
+    # the whole reason the style-director field exists. A scene with no
+    # directives (the table's) keeps the name alone.
+    directives = scene.style
+    style_block = (
+        f"The art style is {style}. How the picture is made: {directives}"
+        if directives
+        else f"The art style is {style}."
+    )
     # The scene's own composition — invented with the activity — or the default
     # for a table scene, which has nobody to ask.
     composition = scene.composition or DEFAULT_COMPOSITION
@@ -481,7 +491,7 @@ def draft_caption(
         background=(
             f"{scene.setting} — {scene.background}" if scene.setting else scene.background
         ),
-        style=style,
+        style_block=style_block,
     )
     return Caption(text=text, template_hash=template_hash(), style=style)
 

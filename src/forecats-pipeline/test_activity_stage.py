@@ -415,6 +415,39 @@ def test_a_style_carrying_an_escape_arrives_scrubbed(tmp_path, monkeypatch):
     assert "le [2Jad cames" in scene.style
 
 
+def test_a_truncated_style_is_dropped_not_published(tmp_path, monkeypatch):
+    """A Style the token cap cut mid-sentence is dropped to the name anchor,
+    not cached and rendered as a broken "how the picture is made" line."""
+    truncated = (
+        "Setting: outdoors, Activity: Hauling a sled, Foreground: Milo pulls the "
+        "harness while Mochi grips the sled's edge, Background: a snow-covered "
+        "front garden, Style: Thick dark lead cames divide the scene, and light "
+        "glows from beh"
+    )
+    scene = generator(tmp_path, Gateway(truncated), monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert scene is not None
+    assert scene.style == ""
+
+
+def test_airborne_language_in_the_style_field_is_not_refused(tmp_path, monkeypatch):
+    """The _AIRBORNE guard covers the body fields (Foreground, Pose), not the
+    Style: medium direction is not a body pose. Pinned so the exemption is a
+    decision, not an accident."""
+    airborne = ANSWER_WITH_STYLE.replace(
+        "The cats are silhouettes of deep navy glass",
+        "The cats float through the air as deep navy glass",
+    )
+    scene = generator(tmp_path, Gateway(airborne), monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert scene is not None
+    assert "float" in scene.style
+
+
 def test_the_brief_asks_for_hands_and_forbids_sitting():
     """The owner's comparison: the control wore hats and rolled snowballs, ours sat.
 
