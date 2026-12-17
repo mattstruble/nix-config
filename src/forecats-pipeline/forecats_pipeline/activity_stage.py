@@ -327,25 +327,34 @@ class ActivityGenerator:
         household: Household,
         *,
         upcoming: tuple[str, ...] = (),
+        style: str = "",
     ) -> Scene | None:
         """A scene for the day, or None when the model could not be asked.
 
         `upcoming` is the countdown — "Halloween is in 5 days" — and it is the only
         way the generator learns that a blank calendar is actually a busy week.
 
+        `style` is the day's art style as a medium instruction: the scene is
+        invented for the medium instead of repainted afterward. An empty style
+        (a caller with no style to name) briefs without the medium line.
+
         None is the honest answer and the caller has a fallback for it. A
-        generated scene is cached against the date, so re-rendering a date
-        reproduces the picture its own provenance describes instead of drawing a
-        new one under the same seed.
+        generated scene is cached against the date and the style together, so
+        re-rendering a date reproduces the picture its own provenance describes
+        instead of drawing a new one under the same seed; a date whose style
+        changed is a different picture and asks again. Cache keys written before
+        the style existed are bare dates and never match: they are ignored, not
+        migrated, and a re-render of such a day draws a fresh scene — which is
+        the point of the key change.
         """
-        key = context.for_day.isoformat()
+        key = f"{context.for_day.isoformat()}\x1f{style}"
         if self._cache_path and key in self._cache:
             return Scene(**self._cache[key])
 
         scene: Scene | None = None
         outdoors_required = self._outdoors_required(context)
         for _attempt in range(SCENE_CALLS_PER_NIGHTLY):
-            scene = self._ask(context, household, upcoming, outdoors_required)
+            scene = self._ask(context, household, upcoming, outdoors_required, style)
             # A parse failure ends the night here: there is no parsed scene to
             # check against the history, and the table is the fallback.
             if scene is None:
@@ -361,7 +370,7 @@ class ActivityGenerator:
         if scene is None:
             return None
 
-        self._remember(context.for_day, scene)
+        self._remember(context.for_day, scene, style)
         return scene
 
     def _outdoors_required(self, context: DayContext) -> bool:
@@ -381,10 +390,11 @@ class ActivityGenerator:
         household: Household,
         upcoming: tuple[str, ...],
         outdoors_required: bool = False,
+        style: str = "",
     ) -> Scene | None:
         weather = context.weather
         request = (
-            f"{_brief(context, household, weather, upcoming, outdoors_required)}\n\n"
+            f"{_brief(context, household, weather, upcoming, outdoors_required, style)}\n\n"
             f"Already used:\n{self._recent()}"
         )
         body = {
@@ -429,7 +439,7 @@ class ActivityGenerator:
     def _recent(self) -> str:
         return "\n".join(self._history[-self._history_length :]) or "(none yet)"
 
-    def _remember(self, for_day: date, scene: Scene) -> None:
+    def _remember(self, for_day: date, scene: Scene, style: str = "") -> None:
         # The pose rides in the history line so the no-repeat window covers it
         # too: a week of distinct activities around one repeated pose is still
         # a week of the same picture. The Setting rides with it so the outdoor
@@ -460,7 +470,10 @@ class ActivityGenerator:
         self._history = self._history[-self._history_length :]
         _write_json(self._history_path, self._history)
         if self._cache_path:
-            self._cache[for_day.isoformat()] = {
+            # The same key scene_for reads: a date whose style changed is a
+            # different picture, and a cache entry must live under the key that
+            # will look for it.
+            self._cache[f"{for_day.isoformat()}\x1f{style}"] = {
                 "activity": scene.activity,
                 "foreground": scene.foreground,
                 "background": scene.background,
@@ -477,6 +490,7 @@ def _brief(
     weather,
     upcoming: tuple[str, ...] = (),
     outdoors_required: bool = False,
+    style: str = "",
 ) -> str:
     lines = [
         f"The pets are: {', '.join(f'{pet.name} ({pet.kind})' for pet in household.pets)}.",
@@ -484,6 +498,21 @@ def _brief(
     ]
     if weather is not None:
         lines.append(f"The forecast is: {weather.summary.replace('-', ' ')}.")
+    if style:
+        # The medium is the visual language of the whole picture, not the place
+        # the scene happens: a style that read as a location dragged the Setting
+        # indoors and fought the outdoor balance. The worked example does the
+        # disambiguating the way WEATHER_IS_OUTSIDE does for weather — by showing
+        # the separation in a concrete picture, not by asserting it.
+        lines.append(
+            f"The panel is drawn in this style: {style}. The style is the visual "
+            "language of the whole picture — its shapes, outlines, palette, light "
+            "— not the place the scene happens. The scene stays where the day puts "
+            "it, including outdoors when the day says outdoors; the picture is "
+            "simply made as the style. An outdoor snow-shovelling scene drawn as "
+            "stained glass is leaded panels of jewel colour with light glowing "
+            "through, and the cats are still shovelling in the yard, in the snow."
+        )
     if outdoors_required:
         lines.append(
             "Hard requirement: the recent history has run too far indoors. "

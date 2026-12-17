@@ -12,6 +12,7 @@ from forecats_pipeline.activity_stage import (
     _classify_setting,
     _line_setting,
     _outdoor_share,
+    _parse,
 )
 from forecats_pipeline.caption_stage import _background_for
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday
@@ -250,6 +251,80 @@ def test_a_generated_scene_is_reused_when_a_date_is_re_rendered(tmp_path, monkey
 
     assert gateway.calls == 1, "a re-render must not invent a different day"
     assert second is not None and second.activity == "Building a snow cat"
+
+
+def test_the_style_reaches_the_brief_as_a_medium_instruction(tmp_path, monkeypatch):
+    """The scene is invented for the medium, not repainted afterward.
+
+    The medium line separates the visual language of the picture from the place
+    the scene happens — a style that read as a location dragged the Setting
+    indoors and fought the outdoor balance — and the token cap for the answer is
+    untouched: a longer brief that truncates the answer is the silent table
+    fallback again.
+    """
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), style="cathedral stained glass window"
+    )
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "The panel is drawn in this style: cathedral stained glass window." in brief
+    assert "not the place the scene happens" in brief
+    assert gateway.bodies[-1]["max_tokens"] == 600
+
+
+def test_no_style_means_no_medium_line(tmp_path, monkeypatch):
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    assert "drawn in this style" not in brief
+
+
+def test_the_cache_key_splits_by_style(tmp_path, monkeypatch):
+    """A date whose style changed is a different picture and asks again."""
+    gateway = SequencedGateway([ANSWER, ANSWER_TWO])
+    gen = generator(tmp_path, gateway, monkeypatch)
+    gen.scene_for(day(), two_pets(), style="linocut print")
+    gen.scene_for(day(), two_pets(), style="watercolor")
+    assert gateway.calls == 2
+
+    gen.scene_for(day(), two_pets(), style="linocut print")
+    assert gateway.calls == 2, "the first style's scene is still cached under its own key"
+
+
+def test_a_cache_key_written_before_the_style_existed_is_ignored(tmp_path, monkeypatch):
+    """Bare-date keys are ignored, not migrated.
+
+    A re-render of a day cached under the old key draws a fresh scene under the
+    new one — which is the point of the key change, not a bug to fix later.
+    """
+    gateway = SequencedGateway([ANSWER])
+    (tmp_path / "activity-cache.json").write_text(
+        json.dumps(
+            {"2026-01-14": {"activity": "Old scene", "foreground": "f", "background": "b"}}
+        ),
+        encoding="utf-8",
+    )
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets(), style="pixar")
+
+    assert gateway.calls == 1
+    assert scene is not None and scene.activity == "Building a snow cat"
+
+
+def test_the_medium_instruction_cannot_parse_as_a_scene_answer(tmp_path, monkeypatch):
+    """A brief echoed back verbatim is no answer.
+
+    The worked example in the medium line must not accidentally satisfy the
+    strict parser: an echo that parsed would publish the example as the day's
+    scene instead of falling back.
+    """
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets(), style="stained glass")
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+
+    assert _parse(brief) is None
 
 
 def test_the_brief_asks_for_hands_and_forbids_sitting():
