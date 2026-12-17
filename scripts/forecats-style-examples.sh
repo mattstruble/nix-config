@@ -38,7 +38,7 @@ SD_CLI_BINARY=sd-cli
 RUN_TIMEOUT=60m
 OUTDIR=""
 
-usage() { sed -n '2,24p' "$0"; }
+usage() { sed -n '2,21p' "$0"; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -63,6 +63,7 @@ OUT="$OUTDIR/out"
 mkdir -p "$OUT" "$LOGDIR"
 
 # --- the tools the run needs, checked before a single render is attempted ---
+date -d "$DAY" +%Y-%m-%d >/dev/null 2>&1 || { echo "not a date: --day $DAY" >&2; exit 1; }
 command -v yq      >/dev/null 2>&1 || { echo "yq is required to read the style list" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required to synthesize the scratch households" >&2; exit 1; }
 python3 -c "import yaml" 2>/dev/null || {
@@ -107,17 +108,26 @@ BIN="$REPO_ROOT/result/bin/forecats-pipeline"
 # shipped file being touched. The style is passed as an argv, never interpolated
 # into an expression, because the descriptive entries carry commas. The reference
 # photos are absolute paths, so a household written beside the output still opens.
+[ -r "$HOUSEHOLD_FILE" ] || { echo "household file not readable: $HOUSEHOLD_FILE" >&2; exit 1; }
 mapfile -t STYLES < <(yq '.art_styles[]' "$HOUSEHOLD_FILE")
 [ "${#STYLES[@]}" -gt 0 ] || { echo "no art_styles in $HOUSEHOLD_FILE" >&2; exit 1; }
 
 echo "gallery: ${#STYLES[@]} styles, day $DAY ($WEATHER $HIGH/$LOW), card $RENDER_GPU"
 echo "output:  $OUT"
 
+declare -A seen=()
 failures=0
 i=0
 for style in "${STYLES[@]}"; do
   i=$((i + 1))
   slug=$(printf '%s' "$style" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '-' | sed 's/^-*//; s/-*$//')
+  # two entries that normalise to one slug would silently overwrite each
+  # other's household and day, so a draft list is refused, not truncated
+  if [ -n "${seen[$slug]:-}" ]; then
+    echo "duplicate slug '$slug' ('${seen[$slug]}' and '$style'); rename one entry" >&2
+    exit 1
+  fi
+  seen[$slug]="$style"
   household_scratch="$OUT/$slug.household.yaml"
   python3 - "$HOUSEHOLD_FILE" "$household_scratch" "$style" <<'PY'
 import sys, yaml
@@ -151,8 +161,10 @@ PY
     > "$LOGDIR/$slug.log" 2>&1 &
   render_pid=$!
   printf '%s\n' "$render_pid" > "$run_dir/pid"
-  wait "$render_pid"
-  rc=$?
+  # a bare `wait` is a simple command under set -e, so a failed render would
+  # abort the gallery before rc was ever read; the || puts wait outside errexit
+  rc=0
+  wait "$render_pid" || rc=$?
 
   if [ "$rc" -eq 0 ]; then
     echo "== [$i] done in $((SECONDS - started))s: $(tail -1 "$LOGDIR/$slug.log")"
