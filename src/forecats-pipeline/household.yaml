@@ -129,7 +129,7 @@ art_styles:
   - art deco
   - charcoal sketch
   # unrendered additions accepted on the batch pattern: named, heavily
-  # represented, concrete; re-render with the gallery script before trusting
+  # represented, concrete; render on a canonical day before trusting
   # a new entry the next batch has not covered
   - renaissance painting
   - Norman Rockwell
