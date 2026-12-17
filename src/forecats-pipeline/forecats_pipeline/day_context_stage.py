@@ -227,8 +227,12 @@ def _unusable_weather(source_day: WeatherDay) -> str | None:
     A quantity the source did not report is not zero. `WeatherToday` has no
     way to say "unknown", so an answer missing precipitation is refused here
     and the next provider gets its turn, rather than arriving at the renderer
-    as a dry day.
+    as a dry day. The hourly series is judged here too: a day whose shape was
+    never reported is not a day, and a provider that cannot produce one is a
+    provider this chain should move past.
     """
+    if not source_day.hourly:
+        return "the source reported no hourly series for this day"
     if source_day.precipitation_mm is None:
         return "the source reported no precipitation amount for this day"
     if source_day.precipitation_probability_pct is None:

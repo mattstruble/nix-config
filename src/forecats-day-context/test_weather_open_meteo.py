@@ -5,7 +5,7 @@ on 2026-11-16 for the coordinates this suite calls New York. It is used as
 returned, so the shape under test is the shape that arrives.
 """
 
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -176,6 +176,86 @@ def _payload(**daily: object) -> dict:
     }
     block.update(daily)
     return {"daily": block}
+
+
+def _payload_with_hours(**hourly: object) -> dict:
+    """A readable answer carrying an hourly block for the same day.
+
+    Synthetic rather than captured: the fixture this suite reads was captured
+    before the hourly variables were asked for, so the shape under test here is
+    written down rather than observed.
+    """
+    hours = {
+        "time": [f"{CAPTURED_FIRST_DAY.isoformat()}T{hour:02d}:00" for hour in range(24)],
+        "weather_code": [3] * 24,
+        "precipitation_probability": [1] * 24,
+        "precipitation": [0.0] * 24,
+    }
+    hours.update(hourly)
+    return {**_payload(), "hourly": hours}
+
+
+def test_the_day_arrives_with_the_hours_that_shape_it(stub_fetcher, new_york):
+    day = OpenMeteoWeatherProvider(
+        stub_fetcher(payload=_payload_with_hours())
+    ).fetch_weather(new_york, CAPTURED_FIRST_DAY).value
+
+    assert len(day.hourly) == 24
+    assert day.hourly[0].at == datetime(2026, 11, 16, 0, 0, tzinfo=new_york.zone)
+    assert day.hourly[-1].at.hour == 23
+    assert all(row.condition is WeatherCondition.OVERCAST for row in day.hourly)
+    # 0.0 per row is the source answering "dry" for the hour, not silence.
+    assert all(row.precipitation_mm == 0.0 for row in day.hourly)
+
+
+def test_an_hour_the_source_did_not_answer_is_not_an_hour_of_nothing(stub_fetcher, new_york):
+    hours = _payload_with_hours(precipitation=[None, 0.0] + [0.0] * 22)
+    day = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    ).value
+
+    assert day.hourly[0].precipitation_mm is None
+    assert day.hourly[1].precipitation_mm == 0.0
+
+
+def test_the_hours_of_a_neighbouring_day_are_not_carried(stub_fetcher, new_york):
+    hours = _payload_with_hours(
+        time=["2026-11-15T23:00"] + [f"{CAPTURED_FIRST_DAY.isoformat()}T{hour:02d}:00" for hour in range(24)],
+        weather_code=[0] + [3] * 24,
+        precipitation_probability=[0] * 25,
+        precipitation=[0.0] * 25,
+    )
+    day = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    ).value
+
+    assert len(day.hourly) == 24
+    assert all(row.condition is WeatherCondition.OVERCAST for row in day.hourly)
+
+
+def test_a_response_with_no_hourly_block_answers_a_day_without_a_series(stub_fetcher, new_york):
+    """The provider reports what arrived; refusing the day is the pipeline's
+    job, so a blank here is an empty series and not a failed fetch."""
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=_payload())).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert isinstance(outcome, Fetched)
+    assert outcome.value.hourly == ()
+
+
+def test_the_hourly_variables_ride_the_same_request_as_the_day(stub_fetcher, new_york):
+    """One request: a second fetch would be a second chance to disagree."""
+    feed = stub_fetcher(payload=_payload_with_hours())
+    OpenMeteoWeatherProvider(feed).fetch_weather(new_york, CAPTURED_FIRST_DAY)
+
+    query = parse_qs(urlparse(feed.requests[-1][0]).query)
+    assert set(query["hourly"][0].split(",")) == {
+        "weather_code",
+        "precipitation_probability",
+        "precipitation",
+    }
+    assert len(feed.requests) == 1
 
 
 @pytest.mark.parametrize(

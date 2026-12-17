@@ -5,7 +5,12 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 
-__all__ = ["WeatherCondition", "WeatherDay", "weather_condition_from_wmo"]
+__all__ = [
+    "WeatherCondition",
+    "WeatherDay",
+    "WeatherHour",
+    "weather_condition_from_wmo",
+]
 
 
 class WeatherCondition(StrEnum):
@@ -71,6 +76,32 @@ def weather_condition_from_wmo(code: int | None) -> WeatherCondition:
 
 
 @dataclass(frozen=True)
+class WeatherHour:
+    """One hour inside a day, as the hourly forecast answers it.
+
+    The same reading of a blank as on a day: `None` is a quantity the source
+    did not answer and `0.0` is one it answered "none".
+    """
+
+    at: datetime
+    condition: WeatherCondition
+    precipitation_mm: float | None = None
+    precipitation_probability_pct: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.precipitation_mm is not None and self.precipitation_mm < 0:
+            raise ValueError(f"precipitation_mm cannot be negative, got {self.precipitation_mm}")
+        if (
+            self.precipitation_probability_pct is not None
+            and not 0 <= self.precipitation_probability_pct <= 100
+        ):
+            raise ValueError(
+                f"precipitation_probability_pct must be within [0, 100], "
+                f"got {self.precipitation_probability_pct}"
+            )
+
+
+@dataclass(frozen=True)
 class WeatherDay:
     """One day of weather.
 
@@ -85,10 +116,13 @@ class WeatherDay:
     temperature_max_c: float
     precipitation_mm: float | None = None
     precipitation_probability_pct: int | None = None
-    precipitation_hours: float | None = None
     uv_index_max: float | None = None
     sunrise: datetime | None = None
     sunset: datetime | None = None
+    # An empty tuple is "this source gave no series", and it is the pipeline
+    # that refuses one: a provider that has no series to give still has to be
+    # able to hold a day, so the refusal lives where a day is judged usable.
+    hourly: tuple[WeatherHour, ...] = ()
 
     def __post_init__(self) -> None:
         # NaN fails every comparison below, and an infinite bound compares
@@ -116,10 +150,6 @@ class WeatherDay:
             raise ValueError(
                 f"precipitation_probability_pct must be within [0, 100], "
                 f"got {self.precipitation_probability_pct}"
-            )
-        if self.precipitation_hours is not None and not 0 <= self.precipitation_hours <= 24:
-            raise ValueError(
-                f"precipitation_hours must be within [0, 24], got {self.precipitation_hours}"
             )
         if self.sunrise and self.sunset and self.sunrise > self.sunset:
             raise ValueError("sunrise must not follow sunset")

@@ -39,7 +39,12 @@ from .observances import HolidayDay, Observance, ObservanceKind
 from .observances_united_states import UnitedStatesHolidayProvider
 from .schedule import CalendarDay, CalendarEvent, events_overlap
 from .schedule_ics import IcsCalendarProvider
-from .weather import WeatherCondition, WeatherDay, weather_condition_from_wmo
+from .weather import (
+    WeatherCondition,
+    WeatherDay,
+    WeatherHour,
+    weather_condition_from_wmo,
+)
 from .weather_home_assistant import HomeAssistantWeatherProvider
 from .weather_open_meteo import OpenMeteoWeatherProvider
 
@@ -65,6 +70,7 @@ __all__ = [
     "UrllibFetcher",
     "WeatherCondition",
     "WeatherDay",
+    "WeatherHour",
     "WeatherProvider",
     "events_overlap",
     "gather_day_context",

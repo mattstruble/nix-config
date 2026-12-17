@@ -11,9 +11,15 @@ same cat.
 '''
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 
-from day_context import Fetched, Location, WeatherCondition, WeatherDay
+from day_context import (
+    Fetched,
+    Location,
+    WeatherCondition,
+    WeatherDay,
+    WeatherHour,
+)
 
 __all__ = ["FixedWeatherProvider"]
 
@@ -80,9 +86,32 @@ class FixedWeatherProvider:
                 temperature_max_c=self._high,
                 precipitation_mm=self._defaults.precipitation_mm,
                 precipitation_probability_pct=self._defaults.precipitation_probability_pct,
+                hourly=_drawn_hours(day, location, self._condition, self._defaults),
             ),
             source=self.name,
             # Honest: this value really was produced now, and `fixed` in the
             # provenance says it was never a forecast about anything.
             fetched_at=datetime.now(UTC),
         )
+
+
+def _drawn_hours(
+    day: date, location: Location, condition: WeatherCondition, answer: _Answer
+) -> tuple[WeatherHour, ...]:
+    """The day's own shape, drawn flat: the condition held for every hour.
+
+    A day invented here has no morning to have rain in, so nothing is placed at
+    any particular hour and the day's precipitation is spread evenly over the
+    day. An arc drawn to look plausible would be a claim about a day that never
+    happened, and the pipeline would have nothing to refuse.
+    """
+    per_hour = answer.precipitation_mm / 24
+    return tuple(
+        WeatherHour(
+            at=datetime.combine(day, time(hour), tzinfo=location.zone),
+            condition=condition,
+            precipitation_mm=per_hour,
+            precipitation_probability_pct=answer.precipitation_probability_pct,
+        )
+        for hour in range(24)
+    )

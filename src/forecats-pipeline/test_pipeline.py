@@ -29,6 +29,7 @@ from conftest import (
     StubFeed,
     StubWeatherProvider,
     gradient_png,
+    hourly_shape,
     two_pets,
 )
 from day_context import (
@@ -162,6 +163,7 @@ def _rain() -> Fetched[WeatherDay]:
             temperature_max_c=7.5,
             precipitation_mm=12.0,
             precipitation_probability_pct=90,
+            hourly=hourly_shape(DAY, precipitation_mm=12.0, precipitation_probability_pct=90),
         ),
         source="open-meteo",
         fetched_at=MORNING,

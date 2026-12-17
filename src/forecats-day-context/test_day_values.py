@@ -17,6 +17,7 @@ from day_context import (
     ProviderFailure,
     WeatherCondition,
     WeatherDay,
+    WeatherHour,
     events_overlap,
     weather_condition_from_wmo,
 )
@@ -78,6 +79,17 @@ def test_zero_millimetres_is_a_forecast_of_dry_and_none_is_no_forecast():
     assert dry.precipitation_forecast_dry
     assert not unknown.precipitation_forecast_dry
     assert unknown.precipitation_mm is None
+
+
+def test_a_day_a_provider_cannot_shape_carries_no_series_at_all():
+    """An absent series is not an empty sky: the pipeline refuses a day without
+    one, so a provider that has no rows must be able to say so."""
+    assert WeatherDay(date(2026, 3, 8), WeatherCondition.CLEAR, 1.0, 2.0).hourly == ()
+
+
+def test_an_hour_cannot_report_precipitation_that_never_fell():
+    with pytest.raises(ValueError, match="precipitation_mm"):
+        WeatherHour(at=at(0), condition=WeatherCondition.RAIN, precipitation_mm=-0.5)
 
 
 def test_a_sky_the_source_did_not_name_is_not_assumed_clear():

@@ -7,7 +7,15 @@ provider failure could turn into an empty field.
 
 from datetime import date
 
-from conftest import DAY, DAY_ICS, FEED_URL, MORNING, StubFeed, StubWeatherProvider
+from conftest import (
+    DAY,
+    DAY_ICS,
+    FEED_URL,
+    MORNING,
+    StubFeed,
+    StubWeatherProvider,
+    hourly_shape,
+)
 from day_context import (
     Fetched,
     FailureKind,
@@ -15,6 +23,7 @@ from day_context import (
     ProviderFailure,
     WeatherCondition,
     WeatherDay,
+    WeatherHour,
 )
 from day_context.http_transport import TransportError
 from day_context.schedule_ics import IcsCalendarProvider
@@ -39,6 +48,7 @@ def fetched_weather(
     condition: WeatherCondition = WeatherCondition.RAIN,
     precipitation_mm: float | None = 12.0,
     precipitation_probability_pct: int | None = 90,
+    hourly: tuple[WeatherHour, ...] | None = None,
 ) -> Fetched[WeatherDay]:
     return Fetched(
         value=WeatherDay(
@@ -48,6 +58,11 @@ def fetched_weather(
             temperature_max_c=7.5,
             precipitation_mm=precipitation_mm,
             precipitation_probability_pct=precipitation_probability_pct,
+            hourly=(
+                hourly_shape(DAY, condition=condition)
+                if hourly is None
+                else hourly
+            ),
         ),
         source=source,
         fetched_at=MORNING,
@@ -70,6 +85,7 @@ def unhumane_sky(source: str = "open-meteo") -> StubWeatherProvider:
                 temperature_max_c=400.0,
                 precipitation_mm=12.0,
                 precipitation_probability_pct=90,
+                hourly=hourly_shape(DAY),
             ),
             source=source,
             fetched_at=MORNING,
@@ -146,6 +162,38 @@ def test_a_sky_that_did_not_report_precipitation_is_refused_not_dried_out(new_yo
     assert isinstance(refusal, PipelineRefusal)
     assert "open-meteo: no_data:" in refusal.reason
     assert "precipitation amount" in refusal.reason
+
+
+def test_a_sky_that_arrived_without_a_series_is_refused_not_shaped_by_the_renderer(
+    new_york: Location,
+):
+    """A day with no hourly rows is not a day: the stage refuses it and the
+    chain moves on, the way it does for a precipitation amount the source
+    never answered."""
+    shapeless = StubWeatherProvider("open-meteo", fetched_weather(hourly=()))
+    context = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[shapeless, sky("home-assistant")],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+
+    assert context.weather is not None
+    assert context.weather.source == "home-assistant"
+    assert context.weather_refusals == (
+        "open-meteo: no_data: the source reported no hourly series for this day",
+    )
+
+    alone = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[shapeless],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert isinstance(alone, PipelineRefusal)
+    assert "hourly series" in alone.reason
 
 
 def test_a_sky_with_an_impossible_temperature_fails_the_fetch(new_york: Location):
