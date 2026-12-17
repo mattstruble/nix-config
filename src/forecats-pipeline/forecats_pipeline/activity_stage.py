@@ -133,6 +133,40 @@ ACTIVITY_INSTRUCTIONS = (
     "only a day that has arrived may be shown as being celebrated."
 )
 
+_STYLE_DIRECTOR = (
+    "\n"
+    "\n"
+    "You are also the style director for today's panel, and the request names "
+    "the day's art style. Add one field to the end of that one-line answer:\n"
+    "Style: <two to four sentences of concrete directives for how the WHOLE "
+    "picture is made in this medium — the line quality, the palette, the light, "
+    "the texture, and how the scene is composed in it>\n"
+    "\n"
+    "The Style field is directions an illustrator could paint from: never a "
+    "label, and never just the style name repeated. Write Foreground and "
+    "Background so the scene is conceived IN the medium — if the medium is "
+    "stained glass the cats and the scene ARE glass, if pixel art they ARE "
+    "pixels — not a realistic scene with a filter dropped over it. The style is "
+    "the visual language of the whole picture, NOT the place the scene happens: "
+    "a medium that suggests interiors (stained-glass windows, cathedral light) "
+    "must not drag the scene indoors. The scene stays where the day puts it; "
+    "the medium does not move it.\n"
+)
+
+
+def _system_prompt(style: str) -> str:
+    """The scene instructions, plus the style-director layer when a style is named.
+
+    The layer is what makes adherence a scene-invention problem: gemma fleshes
+    the day's style out into concrete "how the picture is made" directives and
+    conceives the scene in the medium, instead of receiving a label the encoder
+    cannot execute. With no style named there is nothing to direct.
+    """
+    if not style:
+        return ACTIVITY_INSTRUCTIONS
+    return ACTIVITY_INSTRUCTIONS + _STYLE_DIRECTOR
+
+
 # Both cats airborne is the render the owner named twice: mid-leap drew as
 # levitation. A pose the brief suspends in the air is not a pose, so the brief
 # is refused and the grounded rotation answers instead. "In the air" is
@@ -147,7 +181,8 @@ _ANSWER = re.compile(
     r"(?:Setting:\s*(?P<setting>[A-Za-z]+)\s*,\s*)?"
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
     r"Background:\s*(?P<background>.*?)(?:,\s*Composition:\s*(?P<composition>.*?))?"
-    r"(?:,\s*Pose:\s*(?P<pose>.*))?$",
+    r"(?:,\s*Pose:\s*(?P<pose>.*?))?"
+    r"(?:,\s*Style:\s*(?P<style>.*))?$",
     re.DOTALL,
 )
 
@@ -327,25 +362,34 @@ class ActivityGenerator:
         household: Household,
         *,
         upcoming: tuple[str, ...] = (),
+        style: str = "",
     ) -> Scene | None:
         """A scene for the day, or None when the model could not be asked.
 
         `upcoming` is the countdown — "Halloween is in 5 days" — and it is the only
         way the generator learns that a blank calendar is actually a busy week.
 
+        `style` is the day's art style as a medium instruction: the scene is
+        invented for the medium instead of repainted afterward. An empty style
+        (a caller with no style to name) briefs without the medium line.
+
         None is the honest answer and the caller has a fallback for it. A
-        generated scene is cached against the date, so re-rendering a date
-        reproduces the picture its own provenance describes instead of drawing a
-        new one under the same seed.
+        generated scene is cached against the date and the style together, so
+        re-rendering a date reproduces the picture its own provenance describes
+        instead of drawing a new one under the same seed; a date whose style
+        changed is a different picture and asks again. Cache keys written before
+        the style existed are bare dates and never match: they are ignored, not
+        migrated, and a re-render of such a day draws a fresh scene — which is
+        the point of the key change.
         """
-        key = context.for_day.isoformat()
+        key = f"{context.for_day.isoformat()}\x1f{style}"
         if self._cache_path and key in self._cache:
             return Scene(**self._cache[key])
 
         scene: Scene | None = None
         outdoors_required = self._outdoors_required(context)
         for _attempt in range(SCENE_CALLS_PER_NIGHTLY):
-            scene = self._ask(context, household, upcoming, outdoors_required)
+            scene = self._ask(context, household, upcoming, outdoors_required, style)
             # A parse failure ends the night here: there is no parsed scene to
             # check against the history, and the table is the fallback.
             if scene is None:
@@ -361,7 +405,7 @@ class ActivityGenerator:
         if scene is None:
             return None
 
-        self._remember(context.for_day, scene)
+        self._remember(context.for_day, scene, style)
         return scene
 
     def _outdoors_required(self, context: DayContext) -> bool:
@@ -381,24 +425,25 @@ class ActivityGenerator:
         household: Household,
         upcoming: tuple[str, ...],
         outdoors_required: bool = False,
+        style: str = "",
     ) -> Scene | None:
         weather = context.weather
         request = (
-            f"{_brief(context, household, weather, upcoming, outdoors_required)}\n\n"
+            f"{_brief(context, household, weather, upcoming, outdoors_required, style)}\n\n"
             f"Already used:\n{self._recent()}"
         )
         body = {
             "model": self._model,
             "messages": [
-                {"role": "system", "content": ACTIVITY_INSTRUCTIONS},
+                {"role": "system", "content": _system_prompt(style)},
                 {"role": "user", "content": request},
             ],
-            # Sized so the six-field answer fits with room: 420 truncated a
+            # Sized so the seven-field answer fits with room: 420 truncated a
             # four-field answer mid-Background and the strict parser then
             # published the table, so a cap under the content is what a week's
-            # fallback rate was — and the Setting field makes answers longer
-            # still.
-            "max_tokens": 600,
+            # fallback rate was — and the Setting, Composition, Pose and Style
+            # fields each make answers longer still.
+            "max_tokens": 900,
             "temperature": 0.9,
         }
         try:
@@ -429,7 +474,7 @@ class ActivityGenerator:
     def _recent(self) -> str:
         return "\n".join(self._history[-self._history_length :]) or "(none yet)"
 
-    def _remember(self, for_day: date, scene: Scene) -> None:
+    def _remember(self, for_day: date, scene: Scene, style: str = "") -> None:
         # The pose rides in the history line so the no-repeat window covers it
         # too: a week of distinct activities around one repeated pose is still
         # a week of the same picture. The Setting rides with it so the outdoor
@@ -460,13 +505,17 @@ class ActivityGenerator:
         self._history = self._history[-self._history_length :]
         _write_json(self._history_path, self._history)
         if self._cache_path:
-            self._cache[for_day.isoformat()] = {
+            # The same key scene_for reads: a date whose style changed is a
+            # different picture, and a cache entry must live under the key that
+            # will look for it.
+            self._cache[f"{for_day.isoformat()}\x1f{style}"] = {
                 "activity": scene.activity,
                 "foreground": scene.foreground,
                 "background": scene.background,
                 "composition": scene.composition,
                 "pose": scene.pose,
                 "setting": scene.setting,
+                "style": scene.style,
             }
             _write_json(self._cache_path, self._cache)
 
@@ -477,6 +526,7 @@ def _brief(
     weather,
     upcoming: tuple[str, ...] = (),
     outdoors_required: bool = False,
+    style: str = "",
 ) -> str:
     lines = [
         f"The pets are: {', '.join(f'{pet.name} ({pet.kind})' for pet in household.pets)}.",
@@ -484,6 +534,11 @@ def _brief(
     ]
     if weather is not None:
         lines.append(f"The forecast is: {weather.summary.replace('-', ' ')}.")
+    if style:
+        # The medium separation and the Style field are defined by the system
+        # instructions (_STYLE_DIRECTOR); the brief only names the day's style,
+        # so the rules cannot drift from the field they govern.
+        lines.append(f"Today's art style is: {style}.")
     if outdoors_required:
         lines.append(
             "Hard requirement: the recent history has run too far indoors. "
@@ -544,7 +599,14 @@ def _parse(answer: str) -> Scene | None:
         setting = _classify_setting(parts["background"]) or "indoors"
     parts["setting"] = setting
     parts["setting_explicit"] = setting_explicit
-    fields = ("activity", "foreground", "background", "composition", "pose", "setting", "setting_explicit")
+    # A Style the token cap cut mid-sentence would otherwise be cached and
+    # published as a broken directive; parts strips the trailing period, so the
+    # completeness check reads the raw match. A well-formed Style is sentences
+    # and ends with a terminator; anything else drops to the caption's name.
+    raw_style = (match.group("style") or "").strip()
+    if parts.get("style") and not raw_style.endswith((".", "!", "?")):
+        parts["style"] = ""
+    fields = ("activity", "foreground", "background", "composition", "pose", "setting", "setting_explicit", "style")
     return Scene(**{k: v for k, v in parts.items() if k in fields})
 
 

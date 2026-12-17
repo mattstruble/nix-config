@@ -24,7 +24,7 @@ from day_context.weather_open_meteo import OpenMeteoWeatherProvider
 
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, ActivityGenerator
 from forecats_pipeline.calendar_feeds import MultiFeedCalendarProvider, upcoming_occasions
-from forecats_pipeline.caption_stage import draft_caption, table_scene
+from forecats_pipeline.caption_stage import draft_caption, style_for_day, table_scene
 from forecats_pipeline.contracts import (
     PANEL,
     RENDITIONS,
@@ -211,8 +211,12 @@ def run_nightly(
     # activity is invented to fit the pose rather than fight it: "standing on
     # hind legs, paws raised" and "building a fort" agree, while the pose
     # arriving after the activity was the sitting-cat failure.
+    # The day's style travels to the generator as a medium instruction: the
+    # scene is invented for the medium instead of repainted afterward. The same
+    # pure function the caption stage reads, so brief and caption name one style.
+    style = style_for_day(household, day)
     scene = (
-        generator.scene_for(context, household, upcoming=upcoming)
+        generator.scene_for(context, household, upcoming=upcoming, style=style)
         if generator
         else None
     )

@@ -831,13 +831,18 @@ class StubGenerator:
     """An `ActivityGenerator` whose answer was written down before the test ran.
 
     `None` is what a gateway that refused answers with, and holding the two apart
-    is the behaviour the tests below are about.
+    is the behaviour the tests below are about. The style it is asked about is
+    recorded, so a test can check the brief and the caption name one style.
     """
 
     def __init__(self, answer: Scene | None) -> None:
         self._answer = answer
+        self.seen_styles: list[str] = []
 
-    def scene_for(self, context, household, *, upcoming: tuple[str, ...] = ()) -> Scene | None:
+    def scene_for(
+        self, context, household, *, upcoming: tuple[str, ...] = (), style: str = ""
+    ) -> Scene | None:
+        self.seen_styles.append(style)
         return self._answer
 
 
@@ -875,6 +880,44 @@ def test_a_scene_a_model_invented_is_recorded_as_one(tmp_path: Path):
     run(tmp_path / "panels", generator=StubGenerator(INVENTED))
 
     assert sidecar(tmp_path)["scene"] == {"source": "model", "why": None}
+
+
+def test_the_generator_is_told_the_style_the_day_will_be_drawn_in(tmp_path: Path):
+    """Brief and caption name one style: the pipeline hands the day's to both.
+
+    The style the generator is asked about is read back from the published
+    sidecar's own seed, the same way the sidecar-style test does — one number
+    for both surfaces, checked against itself.
+    """
+    stub = StubGenerator(INVENTED)
+    published = run(tmp_path / "panels", generator=stub)
+
+    record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
+    styles = two_pets().art_styles
+    seed = record["renditions"][PANEL.name]["seed"]
+
+    assert stub.seen_styles == [styles[seed % len(styles)]]
+
+
+def test_the_sidecar_records_the_style_directives_the_picture_was_made_with(
+    tmp_path: Path,
+):
+    """The directives are how the picture was made, recorded beside the style
+    name: a re-render reproduces the pair, which is what makes the sidecar a
+    record of this panel rather than of some other run."""
+    scene = Scene(
+        activity="an ambush from behind the sofa",
+        foreground="two cats and a feather wand",
+        background="a sunlit living room",
+        style="Thick, dark lead cames; light glows from behind the panels.",
+    )
+    published = run(tmp_path, generator=StubGenerator(scene))
+
+    record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
+    assert (
+        record["style_directives"]
+        == "Thick, dark lead cames; light glows from behind the panels."
+    )
 
 
 def test_the_sidecar_names_a_private_feed_by_its_label_not_its_address(

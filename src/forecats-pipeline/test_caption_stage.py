@@ -391,7 +391,20 @@ def test_a_day_is_drawn_in_one_of_the_household_styles():
     caption = draft_caption(context(), two_pets())
 
     assert caption.style in two_pets().art_styles
-    assert f"The art style should be: {caption.style}" in caption.text
+    assert f"The art style is {caption.style}." in caption.text
+    assert "How the picture is made" not in caption.text
+
+
+def test_the_caption_carries_the_scenes_style_directives():
+    """The Style field is the concrete language the encoder executes; the
+    caption must carry it beside the name, not just the name."""
+    scene = indoor_scene(
+        style="Thick, dark lead cames divide every shape; light glows from behind the panels."
+    )
+    caption = draft_caption(context(), two_pets(), scene)
+
+    assert "How the picture is made: Thick, dark lead cames" in caption.text
+    assert f"The art style is {caption.style}." in caption.text
 
 
 def test_the_style_and_the_seed_come_from_one_number():

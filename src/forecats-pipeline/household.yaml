@@ -96,16 +96,44 @@ consistency_rules:
 # The camera, the bodies and the place are the generator's to invent each day
 # against the twenty-day history — rotations of them repeated on day N+k and
 # mashed unrelated parts together. Only the styles stay a list here.
-# Upstream's default list is one- and two-word style NAMES — comic book, anime,
-# pixar, watercolor, ghibli, disney — and the owner's read through six of our
-# descriptive sentences was "the styles aren't apparent": a name is a strong,
-# compact signal a model was trained on, a sentence is a dilution of one. This
-# list keeps two of the descriptive ones the owner's renders showed (a linocut
-# and the woodblock) and takes upstream's names for the rest.
+#
+# The list is the owner's set, pruned by outputs: each entry was rendered on a
+# canonical day and kept only if the style came through with the cats'
+# identity held (the 2026-12-16 and 2026-12-17 batches). The scene generator
+# fleshes every name out into concrete how-the-picture-is-made directives, so
+# compact artist and style names work; a generic category term the encoder
+# does not know (bare "stained glass") rendered as a plain outlined cartoon,
+# and the entry shipped as the dense phrase that worked instead.
 art_styles:
+  # the 2026-12-16 validation batch
   - pixar
   - ghibli
   - watercolor
   - comic book
   - linocut print, thick carved lines, high-contrast flat blocks, limited ink palette
   - ukiyo-e woodblock print, flat planes of colour, firm outlines, stylised weather
+  # the 2026-12-17 validation batch (low-poly 3D pruned by the owner)
+  - Van Gogh
+  - Monet
+  - Mary Blair
+  - Beatrix Potter
+  - Bob Ross
+  - Gustav Klimt
+  - Jackson Pollock
+  - film noir
+  - retro cel anime
+  - claymation
+  - Stardew Valley
+  - cathedral stained glass window
+  - art nouveau
+  - art deco
+  - charcoal sketch
+  # unrendered additions accepted on the batch pattern: named, heavily
+  # represented, concrete; re-render with the gallery script before trusting
+  # a new entry the next batch has not covered
+  - renaissance painting
+  - Norman Rockwell
+  - Rembrandt
+  - J.M.W. Turner
+  - Matisse cut-out
+  - needle felting

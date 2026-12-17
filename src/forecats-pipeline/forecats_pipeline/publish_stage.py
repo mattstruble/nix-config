@@ -503,6 +503,10 @@ def publish_panel(
             "timezone": context.timezone,
             "template_hash": caption.template_hash,
             "style": caption.style,
+            # How the picture was made, beside the style name: the directives a
+            # re-render of this date reproduces, so the sidecar explains the
+            # picture and not only the medium it was drawn in.
+            "style_directives": scene.style,
 # Who invented the scene, and why the table answered instead of a model: the
 # run prints the same fact, and the pod that prints it is deleted once the
 # claimer has read the Job's verdict.

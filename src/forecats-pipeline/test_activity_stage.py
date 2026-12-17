@@ -12,6 +12,7 @@ from forecats_pipeline.activity_stage import (
     _classify_setting,
     _line_setting,
     _outdoor_share,
+    _parse,
 )
 from forecats_pipeline.caption_stage import _background_for
 from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday
@@ -250,6 +251,201 @@ def test_a_generated_scene_is_reused_when_a_date_is_re_rendered(tmp_path, monkey
 
     assert gateway.calls == 1, "a re-render must not invent a different day"
     assert second is not None and second.activity == "Building a snow cat"
+
+
+def test_the_style_is_named_in_the_brief_and_the_director_rules_in_the_instructions(
+    tmp_path, monkeypatch
+):
+    """The scene is invented for the medium, not repainted afterward.
+
+    The brief names the day's style; the system instructions carry the
+    style-director layer — the Style field and the separation of the picture's
+    visual language from the place the scene happens (a style that read as a
+    location dragged the Setting indoors and fought the outdoor balance). The
+    token cap carries the seventh field: a longer brief that truncates the
+    answer is the silent table fallback again.
+    """
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), style="cathedral stained glass window"
+    )
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    system = gateway.bodies[-1]["messages"][0]["content"]
+    assert "Today's art style is: cathedral stained glass window." in brief
+    assert "the place the scene happens" in system
+    assert gateway.bodies[-1]["max_tokens"] == 900
+
+
+def test_no_style_means_no_style_director_layer(tmp_path, monkeypatch):
+    """With no style named there is nothing to direct: the brief names none and
+    the system instructions carry no style-director layer."""
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+    system = gateway.bodies[-1]["messages"][0]["content"]
+    assert "Today's art style is" not in brief
+    assert "style director" not in system
+
+
+def test_the_cache_key_splits_by_style(tmp_path, monkeypatch):
+    """A date whose style changed is a different picture and asks again."""
+    gateway = SequencedGateway([ANSWER, ANSWER_TWO])
+    gen = generator(tmp_path, gateway, monkeypatch)
+    gen.scene_for(day(), two_pets(), style="linocut print")
+    gen.scene_for(day(), two_pets(), style="watercolor")
+    assert gateway.calls == 2
+
+    gen.scene_for(day(), two_pets(), style="linocut print")
+    assert gateway.calls == 2, "the first style's scene is still cached under its own key"
+
+
+def test_a_cache_key_written_before_the_style_existed_is_ignored(tmp_path, monkeypatch):
+    """Bare-date keys are ignored, not migrated.
+
+    A re-render of a day cached under the old key draws a fresh scene under the
+    new one — which is the point of the key change, not a bug to fix later.
+    """
+    gateway = SequencedGateway([ANSWER])
+    (tmp_path / "activity-cache.json").write_text(
+        json.dumps(
+            {"2026-01-14": {"activity": "Old scene", "foreground": "f", "background": "b"}}
+        ),
+        encoding="utf-8",
+    )
+
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets(), style="pixar")
+
+    assert gateway.calls == 1
+    assert scene is not None and scene.activity == "Building a snow cat"
+
+
+def test_the_medium_instruction_cannot_parse_as_a_scene_answer(tmp_path, monkeypatch):
+    """A brief echoed back verbatim is no answer.
+
+    The brief the style-director layer reads must not accidentally satisfy the
+    strict parser: an echo that parsed would publish the brief as the day's
+    scene instead of falling back.
+    """
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets(), style="stained glass")
+    brief = gateway.bodies[-1]["messages"][-1]["content"]
+
+    assert _parse(brief) is None
+
+
+ANSWER_WITH_STYLE = (
+    "Setting: outdoors, Activity: Hauling a sled, Foreground: Milo is mid-stride "
+    "leaning into a harness while Mochi grips the sled's edge with both paws, "
+    "Background: a snow-covered front garden with a picket fence, Composition: a "
+    "low angle from the snow, Pose: the two bodies angled forward in a shared "
+    "diagonal pull, Style: Thick, dark lead cames divide every shape into "
+    "translucent jewel-toned panes of cobalt and icy cerulean. Light glows from "
+    "behind the panels, casting caustic patterns across the snow. The cats are "
+    "silhouettes of deep navy glass against the bright drifts."
+)
+
+
+def test_a_seven_field_answer_parses_with_its_style_directives(tmp_path, monkeypatch):
+    """The Style field is the heart of the brief: concrete directives, not a label."""
+    gateway = Gateway(ANSWER_WITH_STYLE)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert scene is not None
+    assert scene.activity == "Hauling a sled"
+    assert "lead cames" in scene.style
+    assert "jewel-toned" in scene.style
+
+
+def test_an_answer_without_a_style_field_parses_with_an_empty_style(tmp_path, monkeypatch):
+    """Style is droppable like Pose: an answer that omits it still renders, the
+    caption falling back to the style name anchor."""
+    scene = generator(tmp_path, Gateway(ANSWER), monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert scene is not None
+    assert scene.style == ""
+
+
+def test_a_cached_scene_reproduces_its_style_directives(tmp_path, monkeypatch):
+    """The directives ride in the cache value, so a re-render reproduces the
+    picture its own provenance describes."""
+    gateway = Gateway(ANSWER_WITH_STYLE)
+    generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    second = generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert gateway.calls == 1, "a re-render must not ask again"
+    assert second is not None and "lead cames" in second.style
+
+
+def test_the_style_director_layer_requires_the_style_field_and_the_separation(
+    tmp_path, monkeypatch
+):
+    """The load-bearing pieces of the instructions: the Style field spec and the
+    separation clause. Behavioural weight sits on the parser and the live batch,
+    not on exhaustive prose assertions."""
+    gateway = Gateway()
+    generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    system = gateway.bodies[-1]["messages"][0]["content"]
+    assert "Style: <two to four sentences" in system
+    assert "the medium does not move it" in system
+
+
+def test_a_style_carrying_an_escape_arrives_scrubbed(tmp_path, monkeypatch):
+    escaped = ANSWER_WITH_STYLE.replace("lead cames", "le" + chr(27) + "[2Jad cames")
+    gateway = Gateway(escaped)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert scene is not None
+    assert scene.style.isprintable()
+    assert "le [2Jad cames" in scene.style
+
+
+def test_a_truncated_style_is_dropped_not_published(tmp_path, monkeypatch):
+    """A Style the token cap cut mid-sentence is dropped to the name anchor,
+    not cached and rendered as a broken "how the picture is made" line."""
+    truncated = (
+        "Setting: outdoors, Activity: Hauling a sled, Foreground: Milo pulls the "
+        "harness while Mochi grips the sled's edge, Background: a snow-covered "
+        "front garden, Style: Thick dark lead cames divide the scene, and light "
+        "glows from beh"
+    )
+    scene = generator(tmp_path, Gateway(truncated), monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert scene is not None
+    assert scene.style == ""
+
+
+def test_airborne_language_in_the_style_field_is_not_refused(tmp_path, monkeypatch):
+    """The _AIRBORNE guard covers the body fields (Foreground, Pose), not the
+    Style: medium direction is not a body pose. Pinned so the exemption is a
+    decision, not an accident."""
+    airborne = ANSWER_WITH_STYLE.replace(
+        "The cats are silhouettes of deep navy glass",
+        "The cats float through the air as deep navy glass",
+    )
+    scene = generator(tmp_path, Gateway(airborne), monkeypatch).scene_for(
+        day(), two_pets(), style="stained glass"
+    )
+
+    assert scene is not None
+    assert "float" in scene.style
 
 
 def test_the_brief_asks_for_hands_and_forbids_sitting():
