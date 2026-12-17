@@ -1,14 +1,20 @@
 """What the sky did on one day, at one place."""
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 
 __all__ = [
+    "CERTAINTY_PCT",
+    "PRECIPITATION_COVERAGE_FLOOR_HOURS",
+    "MajorWeather",
+    "PrecipitationPhase",
     "WeatherCondition",
     "WeatherDay",
     "WeatherHour",
+    "derive_major_weather",
     "weather_condition_from_wmo",
 ]
 
@@ -62,6 +68,34 @@ _WMO_CONDITIONS: dict[int, WeatherCondition] = {
     96: WeatherCondition.THUNDERSTORM,
     99: WeatherCondition.THUNDERSTORM,
 }
+
+
+# The severity order the derived major weather is picked by: thunderstorm
+# above snow and freezing rain, above rain, above drizzle. Non-precipitating
+# conditions and UNKNOWN score 0, so an hour that reports precipitation under
+# an unnamed sky cannot outvote a real precipitating one.
+_CONDITION_SEVERITY: dict[WeatherCondition, int] = {
+    WeatherCondition.THUNDERSTORM: 4,
+    WeatherCondition.SNOW: 3,
+    WeatherCondition.FREEZING_PRECIPITATION: 3,
+    WeatherCondition.RAIN: 2,
+    WeatherCondition.DRIZZLE: 1,
+    WeatherCondition.CLEAR: 0,
+    WeatherCondition.MAINLY_CLEAR: 0,
+    WeatherCondition.PARTLY_CLOUDY: 0,
+    WeatherCondition.OVERCAST: 0,
+    WeatherCondition.FOG: 0,
+    WeatherCondition.UNKNOWN: 0,
+}
+
+# Below this many precipitating hours a short event would outvote the day's
+# sky. Whole hours, not "a fifth of the day": over 24 hours a fraction is
+# 4.8, and four integer readings of it disagree at exactly one testable case.
+PRECIPITATION_COVERAGE_FLOOR_HOURS = 5
+
+# A phase's peak chance at or above this rung is stated flat, below it "chance
+# of"; unvalidated until a sample of recent dates has been run through it.
+CERTAINTY_PCT = 60
 
 
 def weather_condition_from_wmo(code: int | None) -> WeatherCondition:
@@ -158,3 +192,106 @@ class WeatherDay:
     def precipitation_forecast_dry(self) -> bool:
         """True only when the source positively said nothing will fall."""
         return self.precipitation_mm == 0.0
+
+
+@dataclass(frozen=True)
+class PrecipitationPhase:
+    """A contiguous run of hours that received precipitation.
+
+    `precipitation_probability_pct` is the peak over the phase's own hours,
+    never the day's maximum: an hour with 0.00mm falling carries a chance the
+    phase did not have.
+    """
+
+    condition: WeatherCondition
+    starts_at: datetime
+    ends_at: datetime
+    precipitation_mm: float
+    precipitation_probability_pct: int | None
+
+    def __post_init__(self) -> None:
+        if self.starts_at > self.ends_at:
+            raise ValueError(f"a phase cannot start after it ends: {self.starts_at} > {self.ends_at}")
+
+
+@dataclass(frozen=True)
+class MajorWeather:
+    """The day's major weather and its precipitating phases.
+
+    On a day below the coverage floor `condition` is the dominant sky while
+    `phases` is not empty, so a caller that names only the phases never names
+    the major weather.
+    """
+
+    condition: WeatherCondition
+    phases: tuple[PrecipitationPhase, ...]
+
+
+def derive_major_weather(hourly: Sequence[WeatherHour]) -> MajorWeather:
+    """The day's major weather and precipitating phases, from its hourly rows.
+
+    The major weather is the most severe condition among the hours that
+    received precipitation, when those hours reach the coverage floor, and
+    the dominant sky otherwise. A day with no series is refused, not derived:
+    the pipeline judges an absent series unusable before this is reached.
+    """
+    if not hourly:
+        raise ValueError("a day with no hourly series has no derivable major weather")
+    ordered = sorted(hourly, key=lambda hour: hour.at)
+    phases = _phases(ordered)
+    precipitating = [hour for hour in ordered if _precipitated(hour)]
+    if len(precipitating) >= PRECIPITATION_COVERAGE_FLOOR_HOURS:
+        return MajorWeather(_most_severe(precipitating), phases)
+    return MajorWeather(_dominant_condition(ordered), phases)
+
+
+def _precipitated(hour: WeatherHour) -> bool:
+    # None is the source's silence, not an answer of "nothing fell".
+    return hour.precipitation_mm is not None and hour.precipitation_mm > 0.0
+
+
+def _phases(ordered: Sequence[WeatherHour]) -> tuple[PrecipitationPhase, ...]:
+    phases: list[PrecipitationPhase] = []
+    run: list[WeatherHour] = []
+    for hour in ordered:
+        if _precipitated(hour):
+            run.append(hour)
+        elif run:
+            phases.append(_phase(run))
+            run = []
+    if run:
+        phases.append(_phase(run))
+    return tuple(phases)
+
+
+def _phase(run: list[WeatherHour]) -> PrecipitationPhase:
+    chances = [
+        hour.precipitation_probability_pct
+        for hour in run
+        if hour.precipitation_probability_pct is not None
+    ]
+    return PrecipitationPhase(
+        condition=_most_severe(run),
+        starts_at=run[0].at,
+        ends_at=run[-1].at,
+        precipitation_mm=sum(hour.precipitation_mm or 0.0 for hour in run),
+        precipitation_probability_pct=max(chances) if chances else None,
+    )
+
+
+def _most_severe(hours: Sequence[WeatherHour]) -> WeatherCondition:
+    # Strictly greater keeps the earlier condition when two tie on severity.
+    best = hours[0].condition
+    for hour in hours[1:]:
+        if _CONDITION_SEVERITY[hour.condition] > _CONDITION_SEVERITY[best]:
+            best = hour.condition
+    return best
+
+
+def _dominant_condition(hours: Sequence[WeatherHour]) -> WeatherCondition:
+    counts: dict[WeatherCondition, int] = {}
+    for hour in hours:
+        counts[hour.condition] = counts.get(hour.condition, 0) + 1
+    # `max` returns the first maximum in insertion order, so a tie goes to the
+    # condition the day showed first.
+    return max(counts, key=lambda condition: counts[condition])

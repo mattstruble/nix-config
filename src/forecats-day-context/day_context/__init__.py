@@ -40,15 +40,22 @@ from .observances_united_states import UnitedStatesHolidayProvider
 from .schedule import CalendarDay, CalendarEvent, events_overlap
 from .schedule_ics import IcsCalendarProvider
 from .weather import (
+    CERTAINTY_PCT,
+    PRECIPITATION_COVERAGE_FLOOR_HOURS,
+    MajorWeather,
+    PrecipitationPhase,
     WeatherCondition,
     WeatherDay,
     WeatherHour,
+    derive_major_weather,
     weather_condition_from_wmo,
 )
 from .weather_home_assistant import HomeAssistantWeatherProvider
 from .weather_open_meteo import OpenMeteoWeatherProvider
 
 __all__ = [
+    "CERTAINTY_PCT",
+    "PRECIPITATION_COVERAGE_FLOOR_HOURS",
     "CalendarDay",
     "CalendarEvent",
     "CalendarProvider",
@@ -62,9 +69,11 @@ __all__ = [
     "HttpFetcher",
     "IcsCalendarProvider",
     "Location",
+    "MajorWeather",
     "Observance",
     "ObservanceKind",
     "OpenMeteoWeatherProvider",
+    "PrecipitationPhase",
     "ProviderFailure",
     "UnitedStatesHolidayProvider",
     "UrllibFetcher",
@@ -72,6 +81,7 @@ __all__ = [
     "WeatherDay",
     "WeatherHour",
     "WeatherProvider",
+    "derive_major_weather",
     "events_overlap",
     "gather_day_context",
     "weather_condition_from_wmo",
