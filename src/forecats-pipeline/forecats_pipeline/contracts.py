@@ -357,6 +357,13 @@ class Scene:
     # for the classifier guess: a model-explicit "indoors" at an unlisted place
     # is knowledge, not a rendering fallback.
     setting_explicit: bool = False
+    # How the whole picture is made in the day's art style: the concrete
+    # "how the picture is made" directives the scene writer fleshes the style
+    # out into — line quality, palette, light, texture, composition-in-medium —
+    # never the style name itself. The caption will read this for the "How the
+    # picture is made" section; a scene with no style named (the table's, or a
+    # cache written before the field existed) carries the empty string.
+    style: str = ""
 
     def __post_init__(self) -> None:
         # These fields are a model's answer whenever the activity stage ran, and
@@ -364,7 +371,7 @@ class Scene:
         # sequence; they are put in the image prompt and written to the artefact,
         # so the scrub belongs to the constructor and holds with no researcher in
         # the run.
-        for name in ("activity", "foreground", "background", "pose", "composition", "setting"):
+        for name in ("activity", "foreground", "background", "pose", "composition", "setting", "style"):
             object.__setattr__(self, name, printable_text(getattr(self, name)))
 
 
