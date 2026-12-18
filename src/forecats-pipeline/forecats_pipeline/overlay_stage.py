@@ -142,9 +142,13 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     numbers_font = fit_to_width(hi, font_path, _FONT_PX, budget)
     numbers_font_lo = fit_to_width(lo, font_path, _FONT_PX, budget)
     numbers_w = max(numbers_font.getlength(hi), numbers_font_lo.getlength(lo))
-    # Words column: the wider of the two composed lines.
-    words_font = fit_to_width(line_one, font_path, _FONT_PX, budget)
-    words_font_two = fit_to_width(line_two, font_path, _FONT_PX, budget)
+    # The words column is fitted against what is left after the numbers column's
+    # measured width, not the whole budget: two columns fitted independently can
+    # each reach past their share and sum beyond the panel, and chip_rect then
+    # returns a negative x0 the composite cannot honour.
+    words_budget = budget - numbers_w
+    words_font = fit_to_width(line_one, font_path, _FONT_PX, words_budget)
+    words_font_two = fit_to_width(line_two, font_path, _FONT_PX, words_budget)
     words_w = max(words_font.getlength(line_one), words_font_two.getlength(line_two))
 
     x0, y0, chip_w, chip_h = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)

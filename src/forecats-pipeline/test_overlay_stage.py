@@ -175,6 +175,43 @@ def test_the_chip_fits_the_panel_at_the_widest_condition(width, height):
     assert y >= 0
 
 
+def test_the_two_fitted_columns_sum_inside_the_narrowest_panel(monkeypatch, tmp_path):
+    """The columns share one budget: at the narrowest size the suite renders,
+    the widths the renderer actually measures sum inside the room the panel
+    leaves, so chip_rect's x0 cannot go negative."""
+    width, height = min(SIZES, key=lambda size: size[0])
+    panel = flat_panel(tmp_path, width, height)
+    subject = weather(
+        temperature_high_c=-100.0,
+        temperature_low_c=-100.0,
+        chip_lines=(longest_words(), "Clearing by afternoon"),
+    )
+
+    budgets: dict[str, float] = {}
+    measured: dict[str, float] = {}
+    real_fit = overlay_stage.fit_to_width
+
+    def spy(text, font_path, size, max_width):
+        font = real_fit(text, font_path, size, max_width)
+        budgets[text] = max_width
+        measured[text] = font.getlength(text)
+        return font
+
+    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
+    overlay_forecast(panel, subject, font_path=FONT)
+
+    hi, lo = "HI -100°", "LO -100°"
+    numbers_w = max(measured[hi], measured[lo])
+    words_w = max(measured[line] for line in subject.chip_lines)
+
+    # The words lines are fitted against the whole budget less the numbers
+    # column's measured width — one shared budget, not two whole ones.
+    assert budgets[hi] - numbers_w == budgets[subject.chip_lines[0]]
+    assert numbers_w + words_w <= width - overlay_stage._FIXED_PX
+    x0, _, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+    assert x0 >= 0 and x0 + chip_w <= width
+
+
 def test_the_widest_bounded_numbers_line_keeps_the_chips_type_size():
     """Both bounds at the extremes `WeatherToday` admits: even that line keeps
     the chip's type size in the room the widest panel leaves."""
