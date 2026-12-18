@@ -250,6 +250,46 @@ def test_the_words_room_is_clamped_when_the_numbers_column_takes_it_all(monkeypa
     assert x0 >= 0 and x0 + chip_w <= width
 
 
+def test_no_word_is_drawn_when_the_numbers_column_takes_the_budget(tmp_path):
+    """At the width where the numbers column alone consumes the budget the
+    words column is refused, not squeezed in: the chip is one flat opaque
+    rectangle, so a word cut to the chip would leave half a glyph on the fill.
+    What renders is the numbers column on flat parchment, and nothing at all
+    in the room the words column would have taken."""
+    width, height = 76, 480
+    panel = flat_panel(tmp_path, width, height)
+    subject = weather(
+        temperature_high_c=-100.0,
+        temperature_low_c=-100.0,
+        chip_lines=(longest_words(), "Clearing by afternoon"),
+    )
+    rendered = drawn_chip(subject, panel)
+
+    # The same measurements the renderer makes at this width, so the band the
+    # test reads is the words column's room and not a guess at it.
+    numbers_room = width - overlay_stage._FIXED_PX
+    numbers_w = max(
+        fit_to_width(line, FONT, overlay_stage._FONT_PX, numbers_room).getlength(line)
+        for line in ("HI -100°", "LO -100°")
+    )
+    words_w = max(
+        fit_to_width(line, FONT, overlay_stage._FONT_PX, 0).getlength(line)
+        for line in subject.chip_lines
+    )
+    x0, y0, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+
+    pad, line_h = overlay_stage._PAD_PX, overlay_stage._LINE_H_PX
+    words_x = x0 + pad + int(numbers_w) + overlay_stage._WORD_GAP_PX
+    # The words column's room, in the two text rows and clear of the outline:
+    # every pixel is the flat fill, so no glyph — whole or half — was drawn.
+    for line_center in (pad + line_h // 2, pad + line_h + line_h // 2):
+        for x in range(words_x, x0 + chip_w - overlay_stage._OUTLINE_PX):
+            for dy in range(-8, 9):
+                assert rendered.getpixel((x, y0 + line_center + dy)) == _PARCHMENT, (
+                    f"a word was drawn at {(x, y0 + line_center + dy)}"
+                )
+
+
 def test_the_widest_bounded_numbers_line_keeps_the_chips_type_size():
     """Both bounds at the extremes `WeatherToday` admits: even that line keeps
     the chip's type size in the room the widest panel leaves."""

@@ -84,9 +84,7 @@ def chip_rect(
     anyone knows the forecast.
     """
     # Capped at the panel because a wider box gives x0 below zero, and a negative
-    # x0 is a composite with nowhere to put the box: at a width where a column
-    # cannot fit even at the shrink floor the text spills past the chip rather
-    # than the chip past the panel.
+    # x0 is a composite with nowhere to put the box.
     chip_w = min(width, int(_FIXED_PX + numbers_w + words_w))
     chip_h = 2 * _LINE_H_PX + 2 * _PAD_PX
     return (width - chip_w) // 2, height - _MARGIN_PX - chip_h, chip_w, chip_h
@@ -178,9 +176,13 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     # Stacked HI / LO column.
     draw.text((x_numbers, y_line1), hi, font=numbers_font, fill=_INK, anchor="lm")
     draw.text((x_numbers, y_line2), lo, font=numbers_font_lo, fill=_INK, anchor="lm")
-    # Two composed lines: event clause on top, tail below.
-    draw.text((x_words, y_line1), line_one, font=words_font, fill=_INK, anchor="lm")
-    draw.text((x_words, y_line2), line_two, font=words_font_two, fill=_INK, anchor="lm")
+    # Words that do not fit the room the panel left them are not drawn, because
+    # the chip is one flat opaque rectangle and a word cut to it is half a glyph
+    # on the art.
+    if words_w <= words_budget:
+        # Two composed lines: event clause on top, tail below.
+        draw.text((x_words, y_line1), line_one, font=words_font, fill=_INK, anchor="lm")
+        draw.text((x_words, y_line2), line_two, font=words_font_two, fill=_INK, anchor="lm")
 
     canvas.alpha_composite(chip, (x0, y0))
 
