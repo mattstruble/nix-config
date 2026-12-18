@@ -1454,4 +1454,3 @@ def test_the_entry_point_renders_with_no_host_and_no_ssh_credentials(tmp_path: P
         str(pictures / "mochi.jpg"),
     ]
     assert renditions[BANNER.name]["seed"] == renditions[PANEL.name]["seed"]
-

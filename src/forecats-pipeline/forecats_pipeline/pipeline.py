@@ -635,10 +635,10 @@ def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[W
     """The sky the run asks about.
 
     `--weather` replaces the question entirely, which is the only way to draw
-    a season outside the 92-days-back / 16-days-ahead window. The flag's label is mapped to the enum
-    here, the one boundary between the command line's strings and the typed
-    values; the argparse choices and the enum's members are one list, so the
-    mapping cannot drift from what the flag accepts.
+    a season outside the 92-days-back / 16-days-ahead window. The flag's label
+    is mapped to the enum here, the one boundary between the command line's
+    strings and the typed values; the argparse choices and the enum's members
+    are one list, so the mapping cannot drift from what the flag accepts.
     """
     if args.weather:
         return [

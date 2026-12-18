@@ -293,4 +293,3 @@ def _dominant_condition(hours: Sequence[WeatherHour]) -> WeatherCondition:
     # `max` returns the first maximum in insertion order, so a tie goes to the
     # condition the day showed first.
     return max(counts, key=lambda condition: counts[condition])
-
