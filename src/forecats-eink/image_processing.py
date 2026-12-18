@@ -1,10 +1,8 @@
 """Crop and Spectra6 render pass, ported from jwardbond/forecats `image_processing.py`.
 
-Upstream calls this from Home Assistant; the module itself never imported Home
-Assistant, so it runs unchanged for any Python caller. Two upstream behaviours
-are deliberately not preserved: an unknown display profile and an unparsable
-target size each returned the input untouched, which ships an un-dithered image
-to a 6-colour panel. Both raise here.
+Two upstream behaviours are deliberately not preserved: an unknown display
+profile and an unparsable target size each returned the input untouched, which
+ships an un-dithered image to a 6-colour panel. Both raise here.
 """
 
 from dataclasses import dataclass

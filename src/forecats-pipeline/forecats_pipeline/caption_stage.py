@@ -208,6 +208,20 @@ _INDOOR_NIGHT_SKY_LIGHT = {
     "unknown": "the sky half seen through night cloud beyond the window",
 }
 
+# Read off the same field the sky tables above are picked by, and stated after the
+# scene's own words because those are the generator's: the published 2026-12-12
+# prompt put "a bright room with a window looking out over rooftops" one line under
+# "moonlight thinning through high cloud", and the picture followed the room.
+# Phrased as presence, because a clause naming the light it forbids hands that
+# noun back to the picture, and without a room of its own: it rides on every night
+# panel, the outdoor skies included, and "the only light in the room is a lamp"
+# asserts a room in a snow-covered yard — the spatial contradiction the indoor and
+# outdoor sky tables exist to keep out of a prompt.
+_NIGHT_SCENE = (
+    "It is night: the sky is the night sky, and every light in the picture is a "
+    "lamp's or the moon's. Nothing in this picture is brightly lit."
+)
+
 # Where the day happens, per sky. Written out because the model is otherwise
 # obliged to invent a room from the activity, and does so literally.
 _BACKGROUNDS: dict[str, dict[str, str]] = {
@@ -488,9 +502,7 @@ def draft_caption(
         location=location,
         weather=_forecast(weather, scene.setting),
         occasion=_occasion(context.occasions),
-        background=(
-            f"{scene.setting} — {scene.background}" if scene.setting else scene.background
-        ),
+        background=_setting_line(scene, weather.is_daylight_at_panel_time),
         style_block=style_block,
     )
     return Caption(text=text, template_hash=template_hash(), style=style)
@@ -575,6 +587,11 @@ def _consistency(household: Household) -> str:
     if not negatives:
         return ""
     return "Rules about who is who:\n" + "\n".join(f"- {rule}" for rule in negatives) + "\n"
+
+
+def _setting_line(scene: Scene, daylight: bool) -> str:
+    line = f"{scene.setting} — {scene.background}" if scene.setting else scene.background
+    return line if daylight else f"{line} {_NIGHT_SCENE}"
 
 
 def _forecast(weather: WeatherToday, setting: str) -> str:

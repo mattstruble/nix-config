@@ -53,11 +53,11 @@ construction rather than by the suite being careful.
 
 ## Secrets
 
-Two providers take a secret as a constructor argument and never read it from
-the environment: the Home Assistant token, and the ICS feed URL — which is a
-secret because it carries a bearer token, whoever published it. Keeping them
-out of module scope is what lets this package be imported, and its tests run,
-on a machine that has neither.
+One provider takes a secret as a constructor argument and never reads it from
+the environment: the ICS feed URL — which is a secret because it carries a
+bearer token, whoever published it. Keeping it out of module scope is what lets
+this package be imported, and its tests run, on a machine that has no such
+secret.
 
 ## Layout
 

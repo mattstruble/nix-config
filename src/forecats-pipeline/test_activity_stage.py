@@ -114,6 +114,8 @@ def day(summary="snow", on=date(2026, 1, 14), occasions=()) -> DayContext:
             temperature_low_c=-7.0,
             precipitation_mm=6.0,
             precipitation_probability_pct=85,
+            chip_lines=("Snow", "snow continuing after dark"),
+            phases=(),
             is_daylight_at_panel_time=True,
             source="fixed",
             fetched_at=datetime(2026, 1, 1, tzinfo=UTC),

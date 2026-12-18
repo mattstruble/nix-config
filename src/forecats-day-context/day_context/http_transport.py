@@ -253,8 +253,8 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
     """Follow a redirect only while it stays on the scheme, host and port asked for.
 
     `urllib` sends the original request's headers again at the new host, so a
-    feed — or anything between here and it — could move a Home Assistant bearer
-    token to a host of its choosing with one `Location` header.
+    feed — or anything between here and it — could move a bearer token to a
+    host of its choosing with one `Location` header.
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):

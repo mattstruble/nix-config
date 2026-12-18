@@ -19,8 +19,12 @@ import day_context
 PACKAGE = Path(__file__).parent / "day_context"
 
 # The vocabulary of everything this module is not. A match is not a style
-# complaint; it means a concept from downstream has moved into the answer.
-FORBIDDEN_VOCABULARY = re.compile(r"\b(pet|pets|prompt|prompts|image|images)\b", re.IGNORECASE)
+# complaint; it means a concept from downstream has moved into the answer. The
+# chip's wording lives in the pipeline beside the font that measures it; the
+# word here keeps the next chip concept from crossing back in unnoticed.
+FORBIDDEN_VOCABULARY = re.compile(
+    r"\b(pet|pets|prompt|prompts|image|images|chip)\b", re.IGNORECASE
+)
 
 SOCKET_GUARD = """
 import socket, sys

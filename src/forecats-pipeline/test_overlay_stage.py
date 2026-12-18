@@ -7,17 +7,21 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from day_context import WeatherCondition
+from day_context import (
+    MajorWeather,
+    PrecipitationPhase,
+    WeatherCondition,
+)
 from PIL import Image, ImageChops, ImageFont
 
 from forecats_pipeline import overlay_stage
-from forecats_pipeline.contracts import WeatherToday, weather_words
+from forecats_pipeline.chip import CERTAINTY_PCT, compose_chip_lines
+from forecats_pipeline.contracts import WeatherToday
 from forecats_pipeline.overlay_stage import (
     _INK,
     _PARCHMENT,
     chip_rect,
     fit_to_width,
-    glyph_tile,
     overlay_forecast,
 )
 
@@ -38,6 +42,8 @@ def weather(**over) -> WeatherToday:
         temperature_low_c=1.5,
         precipitation_mm=12.0,
         precipitation_probability_pct=90,
+        chip_lines=("Rain", "Clearing by afternoon"),
+        phases=(),
         is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
@@ -75,46 +81,34 @@ def drawn_chip(weather_today: WeatherToday, panel: Path) -> Image.Image:
 
 
 def longest_words() -> str:
-    return max((weather_words(c) for c in WeatherCondition), key=len)
+    """The widest clause the composer hands the chip: every condition over a day
+    that rained its whole length, one rung under the certainty word, because the
+    hedged noun is the widest form the composer writes."""
+    day = [datetime(2026, 11, 18, hour, tzinfo=UTC) for hour in range(24)]
+    return max(_clause(condition, day[0], day[-1]) for condition in WeatherCondition)
+
+
+def _clause(condition: WeatherCondition, starts_at: datetime, ends_at: datetime) -> str:
+    return compose_chip_lines(
+        MajorWeather(
+            condition,
+            (
+                PrecipitationPhase(
+                    condition=condition,
+                    starts_at=starts_at,
+                    ends_at=ends_at,
+                    precipitation_mm=12.0,
+                    precipitation_probability_pct=CERTAINTY_PCT - 1,
+                ),
+            ),
+        )
+    )[0]
 
 
 def chip_bbox(image: Image.Image, base: tuple[int, ...] | None = None) -> tuple[int, int, int, int]:
     """The drawn chip as (x, y, chip_w, chip_h)."""
     left, top, right, bottom = chip_pixels(image, base).getbbox()
     return left, top, right - left, bottom - top
-
-
-# ---------------------------------------------------------------- glyphs
-
-
-@pytest.mark.parametrize("condition", list(WeatherCondition))
-def test_every_condition_selects_a_glyph_with_ink(condition):
-    tile = glyph_tile(condition)
-    assert tile.size == (256, 256)
-    assert tile.getchannel("A").getbbox() is not None
-
-
-def test_the_glyphs_shared_by_design_are_exactly_those_pairs():
-    """Drizzle with rain and snow with freezing rain each draw one glyph; no others do."""
-    conditions = list(WeatherCondition)
-    tiles = {c: glyph_tile(c).tobytes() for c in conditions}
-    shared = [
-        (a, b)
-        for i, a in enumerate(conditions)
-        for b in conditions[i + 1 :]
-        if tiles[a] == tiles[b]
-    ]
-    assert shared == [
-        (WeatherCondition.DRIZZLE, WeatherCondition.RAIN),
-        (WeatherCondition.FREEZING_PRECIPITATION, WeatherCondition.SNOW),
-    ]
-
-
-def test_the_undescibed_condition_draws_the_plain_cloud():
-    """The enum's own `unknown` member is the plain cloud. A bare string never
-    reaches the glyph: a caller holding a label maps it to the enum at its own
-    boundary, where a misspelt label fails instead of drawing the unknown sky."""
-    assert glyph_tile(WeatherCondition.UNKNOWN).getchannel("A").getbbox() is not None
 
 
 # ---------------------------------------------------------------- fit-to-width
@@ -129,7 +123,7 @@ def test_a_line_wider_than_its_limit_shrinks_instead_of_overflowing():
 
 
 def test_a_line_that_already_fits_keeps_its_size():
-    assert fit_to_width("HI 9° · LO 1°", FONT, 40, 400).size == 40
+    assert fit_to_width("HI 9°", FONT, 40, 400).size == 40
 
 
 def _fitted_lines(
@@ -149,16 +143,18 @@ def _fitted_lines(
 
 
 @pytest.mark.parametrize("width, height", SIZES)
-def test_no_condition_wording_is_squeezed_to_fit(monkeypatch, tmp_path, width, height):
-    """The longest wording the one mapping carries is drawn at the chip's type
-    size, never shrunk, at every panel size the pipeline renders."""
+def test_no_composed_clause_is_squeezed_to_fit(monkeypatch, tmp_path, width, height):
+    """The widest clause the composer writes is drawn at the chip's type size,
+    never shrunk, at every panel size the pipeline renders."""
     panel = flat_panel(tmp_path, width, height)
 
     for condition in WeatherCondition:
-        words = weather_words(condition)
-        drawn = [line for line in _fitted_lines(monkeypatch, weather(condition=condition), panel) if line[0] == words]
+        day = [datetime(2026, 11, 18, hour, tzinfo=UTC) for hour in range(24)]
+        clause = _clause(condition, day[0], day[-1])
+        subject = weather(chip_lines=(clause, "Clearing by afternoon"))
+        drawn = [line for line in _fitted_lines(monkeypatch, subject, panel) if line[0] == clause]
 
-        assert len(drawn) == 1, f"{words!r} was drawn {len(drawn)} times"
+        assert len(drawn) == 1, f"{clause!r} was drawn {len(drawn)} times"
         text, size, room = drawn[0]
         assert size == overlay_stage._FONT_PX, f"{text!r} was drawn at {size} in {room:.0f}px"
         assert fit_to_width(text, FONT, size, room).getlength(text) <= room
@@ -169,7 +165,7 @@ def test_the_chip_fits_the_panel_at_the_widest_condition(width, height):
     """Auto-sizing keeps the longest wording whole: the chip it grows to still
     sits inside the panel at every rendered size."""
     font = ImageFont.truetype(str(FONT), overlay_stage._FONT_PX)
-    numbers_w = font.getlength("HI -100° · LO 100°")
+    numbers_w = font.getlength("HI -100°")
     words_w = font.getlength(longest_words())
 
     x, y, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
@@ -178,11 +174,127 @@ def test_the_chip_fits_the_panel_at_the_widest_condition(width, height):
     assert y >= 0
 
 
+def test_the_two_fitted_columns_sum_inside_the_narrowest_panel(monkeypatch, tmp_path):
+    """The columns share one budget: at the narrowest size the suite renders,
+    the widths the renderer actually measures sum inside the room the panel
+    leaves, so chip_rect's x0 cannot go negative."""
+    width, height = min(SIZES, key=lambda size: size[0])
+    panel = flat_panel(tmp_path, width, height)
+    subject = weather(
+        temperature_high_c=-100.0,
+        temperature_low_c=-100.0,
+        chip_lines=(longest_words(), "Clearing by afternoon"),
+    )
+
+    budgets: dict[str, float] = {}
+    measured: dict[str, float] = {}
+    real_fit = overlay_stage.fit_to_width
+
+    def spy(text, font_path, size, max_width):
+        font = real_fit(text, font_path, size, max_width)
+        budgets[text] = max_width
+        measured[text] = font.getlength(text)
+        return font
+
+    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
+    overlay_forecast(panel, subject, font_path=FONT)
+
+    hi, lo = "HI -100°", "LO -100°"
+    numbers_w = max(measured[hi], measured[lo])
+    words_w = max(measured[line] for line in subject.chip_lines)
+
+    # The words lines are fitted against the whole budget less the numbers
+    # column's measured width — one shared budget, not two whole ones.
+    assert budgets[hi] - numbers_w == budgets[subject.chip_lines[0]]
+    assert numbers_w + words_w <= width - overlay_stage._FIXED_PX
+    x0, _, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+    assert x0 >= 0 and x0 + chip_w <= width
+
+
+def test_the_words_room_is_clamped_when_the_numbers_column_takes_it_all(monkeypatch, tmp_path):
+    """A panel narrower than the numbers column at the shrink floor, where the
+    budget left over is negative: the room the words column is fitted against is
+    zero rather than negative, and the chip still sits inside the panel."""
+    width, height = 76, 480
+    panel = flat_panel(tmp_path, width, height)
+    subject = weather(
+        temperature_high_c=-100.0,
+        temperature_low_c=-100.0,
+        chip_lines=(longest_words(), "Clearing by afternoon"),
+    )
+
+    budgets: dict[str, float] = {}
+    measured: dict[str, float] = {}
+    real_fit = overlay_stage.fit_to_width
+
+    def spy(text, font_path, size, max_width):
+        font = real_fit(text, font_path, size, max_width)
+        budgets[text] = max_width
+        measured[text] = font.getlength(text)
+        return font
+
+    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
+    overlay_forecast(panel, subject, font_path=FONT)
+
+    hi, lo = "HI -100°", "LO -100°"
+    numbers_w = max(measured[hi], measured[lo])
+    words_w = max(measured[line] for line in subject.chip_lines)
+
+    # The case that used to hand the words lines a negative room: the numbers
+    # column, returned at the floor, is wider than the room the panel leaves.
+    assert numbers_w > width - overlay_stage._FIXED_PX
+    assert budgets[subject.chip_lines[0]] == 0
+    assert budgets[subject.chip_lines[1]] == 0
+
+    x0, _, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+    assert x0 >= 0 and x0 + chip_w <= width
+
+
+def test_no_word_is_drawn_when_the_numbers_column_takes_the_budget(tmp_path):
+    """At the width where the numbers column alone consumes the budget the
+    words column is refused, not squeezed in: the chip is one flat opaque
+    rectangle, so a word cut to the chip would leave half a glyph on the fill.
+    What renders is the numbers column on flat parchment, and nothing at all
+    in the room the words column would have taken."""
+    width, height = 76, 480
+    panel = flat_panel(tmp_path, width, height)
+    subject = weather(
+        temperature_high_c=-100.0,
+        temperature_low_c=-100.0,
+        chip_lines=(longest_words(), "Clearing by afternoon"),
+    )
+    rendered = drawn_chip(subject, panel)
+
+    # The same measurements the renderer makes at this width, so the band the
+    # test reads is the words column's room and not a guess at it.
+    numbers_room = width - overlay_stage._FIXED_PX
+    numbers_w = max(
+        fit_to_width(line, FONT, overlay_stage._FONT_PX, numbers_room).getlength(line)
+        for line in ("HI -100°", "LO -100°")
+    )
+    words_w = max(
+        fit_to_width(line, FONT, overlay_stage._FONT_PX, 0).getlength(line)
+        for line in subject.chip_lines
+    )
+    x0, y0, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+
+    pad, line_h = overlay_stage._PAD_PX, overlay_stage._LINE_H_PX
+    words_x = x0 + pad + int(numbers_w) + overlay_stage._WORD_GAP_PX
+    # The words column's room, in the two text rows and clear of the outline:
+    # every pixel is the flat fill, so no glyph — whole or half — was drawn.
+    for line_center in (pad + line_h // 2, pad + line_h + line_h // 2):
+        for x in range(words_x, x0 + chip_w - overlay_stage._OUTLINE_PX):
+            for dy in range(-8, 9):
+                assert rendered.getpixel((x, y0 + line_center + dy)) == _PARCHMENT, (
+                    f"a word was drawn at {(x, y0 + line_center + dy)}"
+                )
+
+
 def test_the_widest_bounded_numbers_line_keeps_the_chips_type_size():
     """Both bounds at the extremes `WeatherToday` admits: even that line keeps
     the chip's type size in the room the widest panel leaves."""
     budget = 1440 - overlay_stage._FIXED_PX
-    line = "HI -100° · LO 100°"
+    line = "HI -100°"
 
     font = fit_to_width(line, FONT, overlay_stage._FONT_PX, budget)
 
@@ -341,37 +453,13 @@ def test_with_a_font_the_overlay_draws_and_keeps_the_panel_size(tmp_path):
 # ---------------------------------------------------------------- what the chip says
 
 
-def _words_line(monkeypatch, subject: WeatherToday) -> str:
-    """The one words line the chip draws — the line that is not a number."""
+def test_the_chip_draws_both_composed_lines(monkeypatch):
+    """The chip draws both composed lines: the event clause and the tail."""
+    subject = weather(chip_lines=("Rain then chance of snow", "Clearing by 2pm"))
+
     words = [text for text, _, _ in _fitted_lines(monkeypatch, subject) if "°" not in text]
-    assert len(words) == 1, f"the chip drew {len(words)} words lines"
-    return words[0]
-
-
-@pytest.mark.parametrize("condition", list(WeatherCondition))
-def test_the_words_are_the_shared_mapping_of_the_days_condition(monkeypatch, condition):
-    """The chip and the published page phrase a sky through the one mapping,
-    and the chip passes the day's condition."""
-    subject = weather(condition=condition)
-
-    assert _words_line(monkeypatch, subject) == weather_words(condition)
-
-
-@pytest.mark.parametrize("daily", list(WeatherCondition))
-def test_the_glyph_is_the_days_condition(monkeypatch, daily):
-    """The composite happens at ~03:00 and the chip describes the day, not the
-    hour it was drawn at, so the glyph the chip asks for is the day's condition."""
-    glyphs: list[WeatherCondition] = []
-    real_glyph = overlay_stage.glyph_tile
-
-    def spy(condition):
-        glyphs.append(condition)
-        return real_glyph(condition)
-
-    monkeypatch.setattr(overlay_stage, "glyph_tile", spy)
-    overlay_forecast(VENDORED_PANEL, weather(condition=daily), font_path=FONT)
-
-    assert glyphs == [daily]
+    assert "Rain then chance of snow" in words
+    assert "Clearing by 2pm" in words
 
 
 def test_the_days_bounds_are_the_only_numbers_the_chip_draws(monkeypatch):
@@ -381,10 +469,8 @@ def test_the_days_bounds_are_the_only_numbers_the_chip_draws(monkeypatch):
         condition=WeatherCondition.SNOW, temperature_high_c=3.0, temperature_low_c=-2.0
     )
 
-    assert [text for text, _, _ in _fitted_lines(monkeypatch, subject)] == [
-        "HI 3° · LO -2°",
-        weather_words(subject.condition),
-    ]
+    numbers = [text for text, _, _ in _fitted_lines(monkeypatch, subject) if "°" in text]
+    assert numbers == ["HI 3°", "LO -2°"]
 
 
 @pytest.mark.parametrize("daylight", [True, False], ids=["day", "night"])
@@ -397,3 +483,13 @@ def test_the_chip_does_not_move_when_the_hour_moves(daylight):
     assert overlay_forecast(VENDORED_PANEL, hour_to_hour, font_path=FONT) == overlay_forecast(
         VENDORED_PANEL, weather(condition=WeatherCondition.SNOW), font_path=FONT
     )
+
+
+def test_the_chip_height_is_constant_regardless_of_content():
+    """The chip's height does not vary with the text: it is two lines plus
+    padding, always the same, because the caption's bottom-clearance clause is
+    written before anyone knows the forecast."""
+    _, _, _, h1 = chip_rect(800, 480, numbers_w=50.0, words_w=200.0)
+    _, _, _, h2 = chip_rect(800, 480, numbers_w=72.0, words_w=450.0)
+
+    assert h1 == h2

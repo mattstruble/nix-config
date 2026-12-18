@@ -1,10 +1,10 @@
 '''Stage 3b: paint the day's forecast as one rounded parchment chip at the panel's bottom middle.
 
-A panel under one auto-sized chip: the condition glyph, the day's high and low,
-and the day's condition in words, on a single line. The chip is two tones — one
-flat opaque fill and one ink — because the Spectra6 dither renders a gradient,
-a texture or any transparency as mottling; the rounded corners reveal the art,
-they do not blend it.
+A panel under one auto-sized chip: a stacked HI/LO numbers column on the left,
+and the day's two composed lines — the event clause and the tail — on the right.
+The chip is two tones — one flat opaque fill and one ink — because the Spectra6
+dither renders a gradient, a texture or any transparency as mottling; the rounded
+corners reveal the art, they do not blend it.
 
 The numbers come from the `DayContext` and never from the model, for one
 reason: a model that can render `16°` can render `86°`, and a wrong temperature
@@ -24,31 +24,29 @@ drawn and the base render's own bytes come back unchanged.
 '''
 
 from io import BytesIO
-from math import cos, pi, sin
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from day_context import WeatherCondition
-from forecats_pipeline.contracts import Occasion, WeatherToday, weather_words
+from forecats_pipeline.contracts import Occasion, WeatherToday
 
-__all__ = ["chip_rect", "fit_to_width", "glyph_tile", "overlay_forecast", "panel_occasion"]
+__all__ = ["chip_rect", "fit_to_width", "overlay_forecast", "panel_occasion"]
 
 # The chip is sized in pixels and auto-sized to its content, not in fractions of
 # the panel: it is a caption on the art, and the art is the picture.
 _FONT_PX = 15
 _PAD_PX = 10
 _GAP_PX = 10
-# The optical gap between the numbers column and the words column is twice the
-# gap after the glyph; the owner-approved preview carries it, so it is named
-# rather than written as a bare doubling.
+# The optical gap between the numbers column and the words column.
 _WORD_GAP_PX = 2 * _GAP_PX
 _MARGIN_PX = 12
-_GLYPH_H_PX = _FONT_PX + 6
-# The chip's non-text width: padding both sides, the glyph column and the three
-# gaps. chip_rect and the fit budget both read this, so a layout change cannot
+# Height allocated for one line of text including leading. Two lines stacked
+# give the chip its content-independent height.
+_LINE_H_PX = _FONT_PX + 6
+# The chip's non-text width: padding both sides and the gap between columns.
+# chip_rect and the fit budget both read this, so a layout change cannot
 # leave one of them spelling the same sum differently.
-_FIXED_PX = 2 * _PAD_PX + _GLYPH_H_PX + _GAP_PX + _WORD_GAP_PX
+_FIXED_PX = 2 * _PAD_PX + _WORD_GAP_PX
 
 # The outline goes around the whole chip: a rule on the top edge only would leave
 # a floating chip's bottom edge bare.
@@ -60,8 +58,6 @@ _OUTLINE_PX = 2
 # panel.
 _PARCHMENT = (241, 232, 210)
 _INK = (36, 27, 18)
-
-_GLYPH_TILE = 256
 
 
 def panel_occasion(occasions: tuple[Occasion, ...]) -> str | None:
@@ -78,14 +74,19 @@ def chip_rect(
 ) -> tuple[int, int, int, int]:
     """The chip's placement as (x, y, chip_w, chip_h).
 
-    The chip is auto-sized to its content on one line: the caller measures the
-    HI/LO line and the words line and passes their widths, and the chip is the
-    glyph, the two lines, the gaps and the padding, so no line is ever shrunk
-    into a fixed column. Centred horizontally, its bottom edge _MARGIN_PX above
-    the panel's bottom edge.
+    The chip is auto-sized to its content: the caller measures the HI/LO column
+    and the words column and passes their widths, and the chip is the two
+    columns, the gap and the padding. Centred horizontally, its bottom edge
+    _MARGIN_PX above the panel's bottom edge, and never wider than the panel.
+
+    The height is constant — two text lines plus padding — and never varies with
+    the content, because the caption's bottom-clearance clause is written before
+    anyone knows the forecast.
     """
-    chip_w = int(_FIXED_PX + numbers_w + words_w)
-    chip_h = _GLYPH_H_PX + 2 * _PAD_PX
+    # Capped at the panel because a wider box gives x0 below zero, and a negative
+    # x0 is a composite with nowhere to put the box.
+    chip_w = min(width, int(_FIXED_PX + numbers_w + words_w))
+    chip_h = 2 * _LINE_H_PX + 2 * _PAD_PX
     return (width - chip_w) // 2, height - _MARGIN_PX - chip_h, chip_w, chip_h
 
 
@@ -132,16 +133,27 @@ def overlay_forecast(
 
 def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> None:
     width, height = canvas.size
-    hi_lo = f"HI {round(weather.temperature_high_c)}° · LO {round(weather.temperature_low_c)}°"
-    words = weather_words(weather.condition)
+    hi = f"HI {round(weather.temperature_high_c)}°"
+    lo = f"LO {round(weather.temperature_low_c)}°"
+    line_one = weather.chip_lines[0]
+    line_two = weather.chip_lines[1]
 
-    # The room the panel leaves for one line beside the glyph and the other
-    # line: a line only shrinks in a panel too narrow to carry the chip.
+    # The room the panel leaves for the text columns beside the gap and padding.
     budget = width - _FIXED_PX
-    numbers_font = fit_to_width(hi_lo, font_path, _FONT_PX, budget)
-    words_font = fit_to_width(words, font_path, _FONT_PX, budget)
-    numbers_w = numbers_font.getlength(hi_lo)
-    words_w = words_font.getlength(words)
+    # Numbers column: the wider of the two stacked lines.
+    numbers_font = fit_to_width(hi, font_path, _FONT_PX, budget)
+    numbers_font_lo = fit_to_width(lo, font_path, _FONT_PX, budget)
+    numbers_w = max(numbers_font.getlength(hi), numbers_font_lo.getlength(lo))
+    # The words column is fitted against what is left after the numbers column's
+    # measured width, not the whole budget: two columns fitted independently can
+    # each reach past their share and sum beyond the panel.
+    # Clamped at zero because a numbers column wider than the room the panel
+    # leaves would hand fit_to_width a negative width no font size fits, and the
+    # shrink floor would be the only thing stopping that loop.
+    words_budget = max(0, budget - numbers_w)
+    words_font = fit_to_width(line_one, font_path, _FONT_PX, words_budget)
+    words_font_two = fit_to_width(line_two, font_path, _FONT_PX, words_budget)
+    words_w = max(words_font.getlength(line_one), words_font_two.getlength(line_two))
 
     x0, y0, chip_w, chip_h = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
 
@@ -155,133 +167,24 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
         width=_OUTLINE_PX,
     )
 
-    middle = chip_h // 2
-    glyph = glyph_tile(weather.condition).resize(
-        (_GLYPH_H_PX, _GLYPH_H_PX), Image.LANCZOS
-    )
-    chip.paste(glyph, (_PAD_PX, middle - _GLYPH_H_PX // 2), glyph)
+    # Vertical centers for the two lines within the chip.
+    y_line1 = _PAD_PX + _LINE_H_PX // 2
+    y_line2 = _PAD_PX + _LINE_H_PX + _LINE_H_PX // 2
+    x_numbers = _PAD_PX
+    x_words = _PAD_PX + int(numbers_w) + _WORD_GAP_PX
 
-    draw.text(
-        (_PAD_PX + _GLYPH_H_PX + _GAP_PX, middle),
-        hi_lo,
-        font=numbers_font,
-        fill=_INK,
-        anchor="lm",
-    )
-    # The glyph and the words are the day's condition through the one mapping the
-    # published page uses, so a thunderstorm glyph never sits beside "Snow
-    # falling".
-    draw.text(
-        (_PAD_PX + _GLYPH_H_PX + _GAP_PX + int(numbers_w) + _WORD_GAP_PX, middle),
-        words,
-        font=words_font,
-        fill=_INK,
-        anchor="lm",
-    )
+    # Stacked HI / LO column.
+    draw.text((x_numbers, y_line1), hi, font=numbers_font, fill=_INK, anchor="lm")
+    draw.text((x_numbers, y_line2), lo, font=numbers_font_lo, fill=_INK, anchor="lm")
+    # Words that do not fit the room the panel left them are not drawn, because
+    # the chip is one flat opaque rectangle and a word cut to it is half a glyph
+    # on the art.
+    if words_w <= words_budget:
+        # Two composed lines: event clause on top, tail below.
+        draw.text((x_words, y_line1), line_one, font=words_font, fill=_INK, anchor="lm")
+        draw.text((x_words, y_line2), line_two, font=words_font_two, fill=_INK, anchor="lm")
 
     canvas.alpha_composite(chip, (x0, y0))
-
-
-# ---------------------------------------------------------------- glyphs
-# Each glyph draws into a 256x256 RGBA tile; the chip scales the tile down.
-# Every part is the one ink: on the flat fill a light or saturated fill is a
-# shape the dither cannot resolve, and the shapes alone carry the condition.
-
-
-def _new_tile() -> Image.Image:
-    return Image.new("RGBA", (_GLYPH_TILE, _GLYPH_TILE), (0, 0, 0, 0))
-
-
-def _sun(tile: Image.Image, cx: int, cy: int, r: int) -> None:
-    d = ImageDraw.Draw(tile)
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_INK)
-    for i in range(8):
-        angle = i * pi / 4
-        x0, y0 = cx + cos(angle) * r * 1.35, cy + sin(angle) * r * 1.35
-        x1, y1 = cx + cos(angle) * r * 1.8, cy + sin(angle) * r * 1.8
-        d.line((x0, y0, x1, y1), fill=_INK, width=14)
-
-
-def _cloud(tile: Image.Image, cx: int, cy: int, s: int) -> None:
-    d = ImageDraw.Draw(tile)
-    d.ellipse((cx - s, cy - s * 0.55, cx + s * 0.1, cy + s * 0.55), fill=_INK)
-    d.ellipse((cx - s * 0.45, cy - s, cx + s * 0.55, cy), fill=_INK)
-    d.ellipse((cx, cy - s * 0.45, cx + s, cy + s * 0.55), fill=_INK)
-    d.rectangle((cx - s * 0.6, cy, cx + s * 0.7, cy + s * 0.55), fill=_INK)
-
-
-def _drops(tile: Image.Image, cy: int) -> None:
-    d = ImageDraw.Draw(tile)
-    for x in (96, 128, 160):
-        d.line((x + 6, cy, x - 4, cy + 40), fill=_INK, width=12)
-
-
-def _flakes(tile: Image.Image, cy: int) -> None:
-    d = ImageDraw.Draw(tile)
-    for x in (96, 128, 160):
-        d.line((x - 10, cy + 10, x + 10, cy + 30), fill=_INK, width=8)
-        d.line((x - 10, cy + 30, x + 10, cy + 10), fill=_INK, width=8)
-        d.line((x, cy, x, cy + 40), fill=_INK, width=8)
-
-
-def _bolt(tile: Image.Image, cy: int) -> None:
-    ImageDraw.Draw(tile).polygon(
-        (
-            (140, cy),
-            (110, cy + 44),
-            (132, cy + 44),
-            (112, cy + 84),
-            (162, cy + 34),
-            (138, cy + 34),
-            (160, cy),
-        ),
-        fill=_INK,
-    )
-
-
-def _fog(tile: Image.Image, cy: int) -> None:
-    d = ImageDraw.Draw(tile)
-    for i, y in enumerate((cy, cy + 26, cy + 52)):
-        d.rounded_rectangle((70 + i * 12, y, 186 - i * 12, y + 14), radius=7, fill=_INK)
-
-
-def glyph_tile(condition: WeatherCondition) -> Image.Image:
-    """One glyph per condition; the sky the day's condition names.
-
-    Only the enum: a caller holding a bare condition string maps it here, so a
-    misspelt label fails at that boundary instead of silently drawing the
-    plain cloud. The enum's own `unknown` member draws that plain cloud — a
-    sky the source did not describe gets no invented one. The chip states the
-    day whatever the panel's clock says, so there is no night variant.
-    """
-    tile = _new_tile()
-    match condition.value:
-        case "clear":
-            _sun(tile, 128, 128, 62)
-        case "mainly-clear":
-            _sun(tile, 150, 100, 44)
-            _cloud(tile, 110, 160, 58)
-        case "partly-cloudy":
-            _sun(tile, 156, 96, 42)
-            _cloud(tile, 108, 158, 62)
-        case "overcast":
-            _cloud(tile, 100, 130, 56)
-            _cloud(tile, 156, 118, 44)
-        case "fog":
-            _cloud(tile, 128, 96, 52)
-            _fog(tile, 150)
-        case "drizzle" | "rain":
-            _cloud(tile, 128, 100, 60)
-            _drops(tile, 168)
-        case "snow" | "freezing-precipitation":
-            _cloud(tile, 128, 100, 60)
-            _flakes(tile, 168)
-        case "thunderstorm":
-            _cloud(tile, 128, 92, 62)
-            _bolt(tile, 148)
-        case _:
-            _cloud(tile, 128, 128, 60)
-    return tile
 
 
 def _as_png(canvas: Image.Image) -> bytes:

@@ -899,6 +899,9 @@ def _prompt_record(
         "seed": _panel_of(renditions.to_publish).seed,
         "style": caption.style,
         "activity": scene.activity,
+        # The page carries the chip's own two lines and not a phrase over the day's
+        # condition: the panel and this file are the two surfaces that phrase one
+        # sky, and a page that disagreed with the chip is a bug a viewer can read.
         "weather_words": context.weather.forecast_words if context.weather else None,
         "occasion": panel_occasion(context.occasions),
         "renditions": {

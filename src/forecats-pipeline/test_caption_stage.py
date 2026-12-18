@@ -10,6 +10,7 @@ from forecats_pipeline import caption_stage
 from forecats_pipeline.caption_stage import (
     _INDOOR_NIGHT_SKY_LIGHT,
     _INDOOR_SKY_LIGHT,
+    _NIGHT_SCENE,
     _NIGHT_SKY_LIGHT,
     _PLAYS,
     _BACKGROUNDS,
@@ -49,6 +50,8 @@ def weather(**over) -> WeatherToday:
         temperature_low_c=1.5,
         precipitation_mm=12.0,
         precipitation_probability_pct=90,
+        chip_lines=("Rain", "rain continuing after dark"),
+        phases=(),
         is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
@@ -234,6 +237,73 @@ def test_every_day_sky_has_a_night_counterpart():
     assert _SKY_LIGHT.keys() == _NIGHT_SKY_LIGHT.keys()
     assert _INDOOR_SKY_LIGHT.keys() == _NIGHT_SKY_LIGHT.keys()
     assert _INDOOR_NIGHT_SKY_LIGHT.keys() == _SKY_LIGHT.keys()
+
+
+def _line(text: str, marker: str) -> str:
+    """The one line of a caption that carries `marker`."""
+    return [line for line in text.splitlines() if marker in line][0]
+
+
+def test_a_night_panel_is_not_asked_for_a_brightly_lit_room():
+    """The published 2026-12-12 prompt, two lines apart:
+
+        The forecast: mainly clear, moonlight thinning through high cloud.
+        Setting: a bright room with a window looking out over rooftops ...
+
+    The forecast clause read the hour and the scene line overruled it, and the
+    panel came out a bright indoor picture. The scene's own words are a model's
+    answer and are not ours to rewrite, so the hour rides on the line that names
+    the room.
+    """
+    night = context(
+        weather=weather(condition=WeatherCondition.MAINLY_CLEAR, is_daylight_at_panel_time=False)
+    )
+    scene = indoor_scene(background="a bright room with a window looking out over rooftops")
+
+    text = _draft_caption(night, two_pets(), scene).text
+    setting = _line(text, "Setting: ")
+
+    assert "moonlight" in _line(text, "The forecast: ")
+    assert "night" in setting and "lamp" in setting, setting
+    assert setting.endswith(_NIGHT_SCENE), "the hour rides on the line that names the room"
+
+
+def test_the_scene_line_is_told_the_hour_the_forecast_clause_already_read():
+    """One flag, two lines: the sky table and the Setting line cannot disagree.
+
+    Both a generated scene and the table's are checked, both ways round, so a sky
+    whose night table went missing cannot leave its scene in daylight either.
+    """
+    for condition in WeatherCondition:
+        for scene in (indoor_scene(), table_scene(context(), two_pets())):
+            texts = {
+                daylight: _draft_caption(
+                    context(
+                        weather=weather(
+                            condition=condition, is_daylight_at_panel_time=daylight
+                        )
+                    ),
+                    two_pets(),
+                    scene,
+                ).text
+                for daylight in (True, False)
+            }
+
+            assert "night" in _line(texts[False], "Setting: "), f"{condition}: {scene}"
+            assert _NIGHT_SCENE not in texts[True], f"{condition}: {scene}"
+
+
+def test_the_night_scene_clause_places_no_room_of_its_own():
+    """It rides on every night panel, the outdoor skies included.
+
+    "The only light in the room is a lamp" one line under "a snow-covered front
+    garden" is a room in a yard, which is the spatial contradiction the indoor and
+    outdoor sky tables exist to keep out of a prompt — so the clause names the
+    light and leaves the place to the scene's own words.
+    """
+    places = re.compile(r"\b(room|floor|wall|ceiling|window|indoors)\b")
+
+    assert not places.search(_NIGHT_SCENE), _NIGHT_SCENE
 
 
 # The nouns that put the weather on the floor: a ground-wet noun in an indoor

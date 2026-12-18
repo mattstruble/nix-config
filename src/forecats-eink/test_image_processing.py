@@ -85,10 +85,6 @@ def differing_pixels(left: Image.Image, right: Image.Image) -> int:
     return sum(1 for i in range(0, len(raw_left), 3) if raw_left[i : i + 3] != raw_right[i : i + 3])
 
 
-def test_module_imports_nothing_from_home_assistant():
-    assert "homeassistant" not in __import__("sys").modules
-
-
 def test_write_derivatives_writes_panel_and_full(tmp_path):
     source = synthetic_source()
 

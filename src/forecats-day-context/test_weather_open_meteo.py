@@ -5,7 +5,7 @@ on 2026-11-16 for the coordinates this suite calls New York. It is used as
 returned, so the shape under test is the shape that arrives.
 """
 
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -178,6 +178,105 @@ def _payload(**daily: object) -> dict:
     return {"daily": block}
 
 
+def _payload_with_hours(**hourly: object) -> dict:
+    """A readable answer carrying an hourly block for the same day.
+
+    Synthetic rather than captured: the fixture this suite reads was captured
+    before the hourly variables were asked for, so the shape under test here is
+    written down rather than observed.
+    """
+    hours = {
+        "time": [f"{CAPTURED_FIRST_DAY.isoformat()}T{hour:02d}:00" for hour in range(24)],
+        "weather_code": [3] * 24,
+        "precipitation_probability": [1] * 24,
+        "precipitation": [0.0] * 24,
+    }
+    hours.update(hourly)
+    return {**_payload(), "hourly": hours}
+
+
+def test_the_day_arrives_with_the_hours_that_shape_it(stub_fetcher, new_york):
+    day = OpenMeteoWeatherProvider(
+        stub_fetcher(payload=_payload_with_hours())
+    ).fetch_weather(new_york, CAPTURED_FIRST_DAY).value
+
+    assert len(day.hourly) == 24
+    assert day.hourly[0].at == datetime(2026, 11, 16, 0, 0, tzinfo=new_york.zone)
+    assert day.hourly[-1].at.hour == 23
+    assert all(row.condition is WeatherCondition.OVERCAST for row in day.hourly)
+    # 0.0 per row is the source answering "dry" for the hour, not silence.
+    assert all(row.precipitation_mm == 0.0 for row in day.hourly)
+
+
+def test_an_hour_the_source_did_not_answer_is_not_an_hour_of_nothing(stub_fetcher, new_york):
+    hours = _payload_with_hours(precipitation=[None, 0.0] + [0.0] * 22)
+    day = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    ).value
+
+    assert day.hourly[0].precipitation_mm is None
+    assert day.hourly[1].precipitation_mm == 0.0
+
+
+def test_an_hourly_stamp_for_the_day_that_will_not_parse_fails_rather_than_crashing(
+    stub_fetcher, new_york
+):
+    """A corrupt stamp for this day is a malformed answer, not a row to drop and
+    not a crash: it comes back as a failure the chain can move past."""
+    hours = _payload_with_hours(time=["2026-11-16T99:99"] + [f"{CAPTURED_FIRST_DAY.isoformat()}T{hour:02d}:00" for hour in range(1, 24)])
+
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert outcome.kind is FailureKind.MALFORMED
+    assert "hourly rows" in outcome.reason
+    # The parse error quotes the offending literal, and the reason is published
+    # beside the panel; the shape of the failure is named, not the string that
+    # caused it.
+    assert "2026-11-16T99:99" not in outcome.reason
+
+
+def test_the_hours_of_a_neighbouring_day_are_not_carried(stub_fetcher, new_york):
+    hours = _payload_with_hours(
+        time=["2026-11-15T23:00"] + [f"{CAPTURED_FIRST_DAY.isoformat()}T{hour:02d}:00" for hour in range(24)],
+        weather_code=[0] + [3] * 24,
+        precipitation_probability=[0] * 25,
+        precipitation=[0.0] * 25,
+    )
+    day = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    ).value
+
+    assert len(day.hourly) == 24
+    assert all(row.condition is WeatherCondition.OVERCAST for row in day.hourly)
+
+
+def test_a_response_with_no_hourly_block_answers_a_day_without_a_series(stub_fetcher, new_york):
+    """The provider reports what arrived; refusing the day is the pipeline's
+    job, so a blank here is an empty series and not a failed fetch."""
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=_payload())).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert isinstance(outcome, Fetched)
+    assert outcome.value.hourly == ()
+
+
+def test_the_hourly_variables_ride_the_same_request_as_the_day(stub_fetcher, new_york):
+    """One request: a second fetch would be a second chance to disagree."""
+    feed = stub_fetcher(payload=_payload_with_hours())
+    OpenMeteoWeatherProvider(feed).fetch_weather(new_york, CAPTURED_FIRST_DAY)
+
+    query = parse_qs(urlparse(feed.requests[-1][0]).query)
+    assert set(query["hourly"][0].split(",")) == {
+        "weather_code",
+        "precipitation_probability",
+        "precipitation",
+    }
+    assert len(feed.requests) == 1
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -188,6 +287,8 @@ def _payload(**daily: object) -> dict:
             {"temperature_2m_min": [14.0], "temperature_2m_max": [2.1]}, id="reversed-bounds"
         ),
         pytest.param({"precipitation_sum": [-1.0]}, id="negative-precipitation"),
+        pytest.param({"precipitation_sum": [float("nan")]}, id="nan-precipitation"),
+        pytest.param({"precipitation_sum": [float("inf")]}, id="infinite-precipitation"),
         pytest.param(
             {"sunrise": ["2026-11-16T16:44"], "sunset": ["2026-11-16T06:44"]},
             id="sunrise-after-sunset",
@@ -205,6 +306,52 @@ def test_an_answer_that_cannot_be_read_is_a_failed_fetch(stub_fetcher, new_york,
     assert not isinstance(outcome, Fetched)
     assert outcome.kind is FailureKind.MALFORMED
     assert CAPTURED_FIRST_DAY.isoformat() in outcome.reason
+
+
+@pytest.mark.parametrize(
+    "column,length",
+    [
+        pytest.param("precipitation", 23, id="short-precipitation"),
+        pytest.param("precipitation", 25, id="long-precipitation"),
+        pytest.param("precipitation_probability", 23, id="short-probability"),
+        pytest.param("precipitation_probability", 25, id="long-probability"),
+        pytest.param("weather_code", 23, id="short-weather-code"),
+        pytest.param("weather_code", 25, id="long-weather-code"),
+    ],
+)
+def test_an_hourly_column_whose_length_disagrees_with_time_is_refused(
+    stub_fetcher, new_york, column, length
+):
+    """A column sent at a different length than `time` is malformed: the rows
+    would carry hour labels from one array and readings from another."""
+    hours = _payload_with_hours(**{column: [3] * length})
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert outcome.kind is FailureKind.MALFORMED
+    assert "hourly rows" in outcome.reason
+
+
+def test_a_column_the_source_never_sent_stays_distinct_from_one_at_the_wrong_length(
+    stub_fetcher, new_york
+):
+    """A missing column is the source not answering — `None` readings, not a
+    malformed response. A column at the wrong length is refused."""
+    hours = _payload_with_hours()
+    del hours["hourly"]["precipitation"]
+    day = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    ).value
+
+    assert all(row.precipitation_mm is None for row in day.hourly)
+
+    hours = _payload_with_hours(precipitation=[0.0] * 23)
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert outcome.kind is FailureKind.MALFORMED
 
 
 def test_the_coordinates_asked_for_are_the_ones_the_place_carries(stub_fetcher, fixture_json):

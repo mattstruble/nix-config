@@ -22,10 +22,12 @@ from day_context import (
     ProviderFailure,
     WeatherDay,
     WeatherProvider,
+    derive_major_weather,
 )
 from day_context.http_transport import HttpFetcher
 from day_context.schedule import CalendarDay
 
+from forecats_pipeline.chip import compose_chip_lines
 from forecats_pipeline.contracts import (
     DayContext,
     Occasion,
@@ -227,12 +229,65 @@ def _unusable_weather(source_day: WeatherDay) -> str | None:
     A quantity the source did not report is not zero. `WeatherToday` has no
     way to say "unknown", so an answer missing precipitation is refused here
     and the next provider gets its turn, rather than arriving at the renderer
-    as a dry day.
+    as a dry day. The hourly series is judged here too: a day whose shape was
+    never reported is not a day, and a provider that cannot produce one is a
+    provider this chain should move past. The daily total is judged against the
+    hourly rows beside it, so a day the two describe differently is refused too.
     """
+    if not source_day.hourly:
+        return "the source reported no hourly series for this day"
     if source_day.precipitation_mm is None:
         return "the source reported no precipitation amount for this day"
     if source_day.precipitation_probability_pct is None:
         return "the source reported no precipitation probability for this day"
+    return _precipitation_disagreement(source_day)
+
+
+def _precipitation_disagreement(source_day: WeatherDay) -> str | None:
+    """Why the daily total and the hourly rows cannot both be true, or None.
+
+    The chip is drawn from the hourly rows and the sidecar publishes the daily
+    total, so the two must agree on whether the day received rain.
+
+    A series in which the source answered no hourly amount is refused rather
+    than read as a dry day: `None` is the source's silence and `0.0` is its
+    "none", and a dry chip composed from a series that never answered would
+    publish a dryness the source never stated. A total beside rows reporting
+    the opposite is the same contradiction seen from the other side.
+    """
+    if all(hour.precipitation_mm is None for hour in source_day.hourly):
+        return (
+            "the source answered no hourly precipitation amount for this day, "
+            "so there is no series to read the day's rain from"
+        )
+    hours_rained = any(
+        hour.precipitation_mm is not None and hour.precipitation_mm > 0.0
+        for hour in source_day.hourly
+    )
+    # The total is non-None here: `_unusable_weather` refuses a missing one before
+    # this runs, so this comparison never meets the source's silence.
+    daily_rained = source_day.precipitation_mm > 0.0
+    # The branch above returned when every row was silent, so at least one row
+    # answered here and the peak exists. The reason names both numbers because
+    # the comparison is an exact `> 0.0`: without them nothing in the record
+    # says whether the disagreement was a rounding artefact or a broken feed.
+    peak = max(
+        hour.precipitation_mm
+        for hour in source_day.hourly
+        if hour.precipitation_mm is not None
+    )
+    if daily_rained and not hours_rained:
+        return (
+            "the source reported a precipitation amount for the day but none of "
+            f"its hourly rows reported rain: {source_day.precipitation_mm}mm daily "
+            f"against a {peak}mm peak in the hourly rows"
+        )
+    if hours_rained and not daily_rained:
+        return (
+            "the source reported the day as dry but its hourly rows report rain: "
+            f"{source_day.precipitation_mm}mm daily against a {peak}mm peak in the "
+            "hourly rows"
+        )
     return None
 
 
@@ -242,14 +297,20 @@ def _weather_today(
     fetched_at: datetime,
     panel_time: datetime,
 ) -> WeatherToday:
+    major = derive_major_weather(source_day.hourly)
     return WeatherToday(
-        condition=source_day.condition,
+        # The derived major weather, not the provider's daily code: that code is
+        # the most severe hour of the day, so a three-hour snow window became the
+        # whole day's identity on an 11°C day.
+        condition=major.condition,
         # Both bounds, not the high alone: the panel's corner box shows a range,
         # and a viewer checks it against the same source the way forecats' does.
         temperature_high_c=source_day.temperature_max_c,
         temperature_low_c=source_day.temperature_min_c,
         precipitation_mm=source_day.precipitation_mm,
         precipitation_probability_pct=source_day.precipitation_probability_pct,
+        chip_lines=compose_chip_lines(major),
+        phases=major.phases,
         is_daylight_at_panel_time=_is_daylight(source_day, panel_time),
         source=source,
         fetched_at=fetched_at,

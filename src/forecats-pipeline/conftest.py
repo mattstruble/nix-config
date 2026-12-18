@@ -32,7 +32,7 @@ from datetime import UTC, date, datetime
 from io import BytesIO
 
 import pytest
-from day_context import Location
+from day_context import Location, WeatherCondition, WeatherHour
 from forecats_pipeline.contracts import Household, Pet
 from PIL import Image
 
@@ -122,6 +122,30 @@ def trickle_gateway() -> Iterator[str]:
         server.shutdown()
         server.server_close()
         accepting.join(timeout=10)
+
+
+def hourly_shape(
+    day: date,
+    *,
+    condition: WeatherCondition = WeatherCondition.RAIN,
+    precipitation_mm: float = 0.0,
+    precipitation_probability_pct: int = 0,
+) -> tuple[WeatherHour, ...]:
+    """One row per hour of the day, the day's precipitation spread evenly over them.
+
+    The stage reads only whether a series arrived at all; the rows carry the
+    day's own numbers so a stub sky is not contradicting itself.
+    """
+    per_hour = precipitation_mm / 24
+    return tuple(
+        WeatherHour(
+            at=datetime(day.year, day.month, day.day, hour, tzinfo=UTC),
+            condition=condition,
+            precipitation_mm=per_hour,
+            precipitation_probability_pct=precipitation_probability_pct,
+        )
+        for hour in range(24)
+    )
 
 
 class StubWeatherProvider:

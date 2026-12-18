@@ -9,10 +9,9 @@ express "I could not look" as "there was nothing".
 
 The pipeline this package ships with is Open-Meteo for the sky, a Google
 Calendar ICS feed for the schedule, and the United States federal rules for
-names. The alternatives that lost that contest are in this package too, and
+names. The alternative that lost that contest is in this package too, and
 `A-B-PROVIDERS.md` records what was measured and which way it fell:
 
-    HomeAssistantWeatherProvider  weather/home-assistant   -- fallback
     GoogleEventsCalendarProvider  schedule/google-events   -- fallback
 
 The Google fallback is deliberately not imported here. It is the only provider
@@ -39,11 +38,22 @@ from .observances import HolidayDay, Observance, ObservanceKind
 from .observances_united_states import UnitedStatesHolidayProvider
 from .schedule import CalendarDay, CalendarEvent, events_overlap
 from .schedule_ics import IcsCalendarProvider
-from .weather import WeatherCondition, WeatherDay, weather_condition_from_wmo
-from .weather_home_assistant import HomeAssistantWeatherProvider
+from .weather import (
+    CONDITION_SEVERITY,
+    PRECIPITATION_COVERAGE_FLOOR_HOURS,
+    MajorWeather,
+    PrecipitationPhase,
+    WeatherCondition,
+    WeatherDay,
+    WeatherHour,
+    derive_major_weather,
+    weather_condition_from_wmo,
+)
 from .weather_open_meteo import OpenMeteoWeatherProvider
 
 __all__ = [
+    "CONDITION_SEVERITY",
+    "PRECIPITATION_COVERAGE_FLOOR_HOURS",
     "CalendarDay",
     "CalendarEvent",
     "CalendarProvider",
@@ -53,19 +63,22 @@ __all__ = [
     "Fetched",
     "HolidayDay",
     "HolidayProvider",
-    "HomeAssistantWeatherProvider",
     "HttpFetcher",
     "IcsCalendarProvider",
     "Location",
+    "MajorWeather",
     "Observance",
     "ObservanceKind",
     "OpenMeteoWeatherProvider",
+    "PrecipitationPhase",
     "ProviderFailure",
     "UnitedStatesHolidayProvider",
     "UrllibFetcher",
     "WeatherCondition",
     "WeatherDay",
+    "WeatherHour",
     "WeatherProvider",
+    "derive_major_weather",
     "events_overlap",
     "gather_day_context",
     "weather_condition_from_wmo",
