@@ -103,11 +103,13 @@ class OpenMeteoWeatherProvider:
         # or a number beyond float's range — fails here instead of crashing the
         # provider or laundering into an empty series for the pipeline to
         # second-guess.
+        # The exception text stays out of the reason: a parse error quotes the
+        # upstream string that failed, and this reason is published beside the panel.
         try:
             hourly = _hourly_rows(payload, label, location.zone)
-        except (ValueError, OverflowError) as error:
+        except (ValueError, OverflowError):
             return as_malformed_failure(
-                self.name, f"the hourly rows for {label} cannot be read: {error}"
+                self.name, f"the hourly rows for {label} cannot be read"
             )
 
         # The conversions live inside the guard because a numeric literal beyond
@@ -135,8 +137,10 @@ class OpenMeteoWeatherProvider:
                 sunset=moment("sunset"),
                 hourly=hourly,
             )
-        except (ValueError, OverflowError) as error:
-            return as_malformed_failure(self.name, f"the {label} row cannot be read: {error}")
+        # As above: a parse or range error can quote the upstream literal that
+        # failed, and this reason is published beside the panel.
+        except (ValueError, OverflowError):
+            return as_malformed_failure(self.name, f"the {label} row cannot be read")
         return Fetched(report, self.name, datetime.now().astimezone())
 
     def _query(self, location: Location, day: date) -> str:

@@ -325,6 +325,28 @@ def test_a_dry_day_whose_hours_report_rain_is_refused_not_labelled_raining(new_y
     )
     assert isinstance(alone, PipelineRefusal)
     assert "reported the day as dry but its hourly rows report rain" in alone.reason
+    assert "0.0mm daily against a 0.5mm peak in the hourly rows" in alone.reason
+
+
+def test_a_wet_day_whose_hours_all_answered_dry_is_refused_not_dried_out(new_york: Location):
+    """The daily total says 12.0mm but every hourly row answered 0.0, not
+    silence; the stage refuses the day and names both numbers."""
+    dry_hours = hourly_shape(DAY, condition=WeatherCondition.CLEAR, precipitation_mm=0.0)
+    contradictory = StubWeatherProvider(
+        "open-meteo",
+        fetched_weather(condition=WeatherCondition.RAIN, precipitation_mm=12.0, hourly=dry_hours),
+    )
+
+    alone = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[contradictory],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert isinstance(alone, PipelineRefusal)
+    assert "none of its hourly rows reported rain" in alone.reason
+    assert "12.0mm daily against a 0.0mm peak in the hourly rows" in alone.reason
 
 
 def test_a_day_the_source_left_blank_is_not_the_same_as_a_day_it_called_dry(new_york: Location):

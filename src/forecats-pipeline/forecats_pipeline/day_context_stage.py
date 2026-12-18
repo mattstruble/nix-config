@@ -267,14 +267,26 @@ def _precipitation_disagreement(source_day: WeatherDay) -> str | None:
     # The total is non-None here: `_unusable_weather` refuses a missing one before
     # this runs, so this comparison never meets the source's silence.
     daily_rained = source_day.precipitation_mm > 0.0
+    # The branch above returned when every row was silent, so at least one row
+    # answered here and the peak exists. The reason names both numbers because
+    # the comparison is an exact `> 0.0`: without them nothing in the record
+    # says whether the disagreement was a rounding artefact or a broken feed.
+    peak = max(
+        hour.precipitation_mm
+        for hour in source_day.hourly
+        if hour.precipitation_mm is not None
+    )
     if daily_rained and not hours_rained:
         return (
             "the source reported a precipitation amount for the day but none of "
-            "its hourly rows reported rain"
+            f"its hourly rows reported rain: {source_day.precipitation_mm}mm daily "
+            f"against a {peak}mm peak in the hourly rows"
         )
     if hours_rained and not daily_rained:
         return (
-            "the source reported the day as dry but its hourly rows report rain"
+            "the source reported the day as dry but its hourly rows report rain: "
+            f"{source_day.precipitation_mm}mm daily against a {peak}mm peak in the "
+            "hourly rows"
         )
     return None
 

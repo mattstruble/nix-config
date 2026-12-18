@@ -230,7 +230,11 @@ def test_an_hourly_stamp_for_the_day_that_will_not_parse_fails_rather_than_crash
     )
 
     assert outcome.kind is FailureKind.MALFORMED
-    assert "hour must be in" in outcome.reason
+    assert "hourly rows" in outcome.reason
+    # The parse error quotes the offending literal, and the reason is published
+    # beside the panel; the shape of the failure is named, not the string that
+    # caused it.
+    assert "2026-11-16T99:99" not in outcome.reason
 
 
 def test_the_hours_of_a_neighbouring_day_are_not_carried(stub_fetcher, new_york):
