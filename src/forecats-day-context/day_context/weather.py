@@ -14,6 +14,7 @@ __all__ = [
     "WeatherCondition",
     "WeatherDay",
     "WeatherHour",
+    "compose_chip_lines",
     "derive_major_weather",
     "weather_condition_from_wmo",
 ]
@@ -295,3 +296,131 @@ def _dominant_condition(hours: Sequence[WeatherHour]) -> WeatherCondition:
     # `max` returns the first maximum in insertion order, so a tie goes to the
     # condition the day showed first.
     return max(counts, key=lambda condition: counts[condition])
+
+
+# Terse nouns for the chip's event clause. One noun per condition, used nowhere
+# else: the published page's `_WEATHER_WORDS` are phrases written for a sentence
+# and do not compose into an event clause. `snow` and "Snow falling" are one fact
+# at two lengths, so a terse noun cannot contradict the page.
+_CHIP_NOUNS: dict[WeatherCondition, str] = {
+    WeatherCondition.CLEAR: "Clear",
+    WeatherCondition.MAINLY_CLEAR: "Mainly clear",
+    WeatherCondition.PARTLY_CLOUDY: "Partly cloudy",
+    WeatherCondition.OVERCAST: "Overcast",
+    WeatherCondition.FOG: "Fog",
+    WeatherCondition.DRIZZLE: "Drizzle",
+    WeatherCondition.RAIN: "Rain",
+    WeatherCondition.FREEZING_PRECIPITATION: "Freezing rain",
+    WeatherCondition.SNOW: "Snow",
+    WeatherCondition.THUNDERSTORM: "Thunderstorm",
+    WeatherCondition.UNKNOWN: "Uncertain",
+}
+
+
+def compose_chip_lines(major: MajorWeather) -> tuple[str, str]:
+    """The chip's two lines, composed from the day's major weather.
+
+    Line one is the event clause: phases in chronological order, certainty words
+    on those below `CERTAINTY_PCT`, no time words. On a dry day it is the dominant
+    sky. When no phase carries the major weather the sky is named alongside the
+    phases, so the invariant — line one names the day's major weather — holds on
+    every input.
+
+    Line two is the tail: what the day is doing at its end. Never empty. The one
+    place a time word appears.
+
+    The clause names at most two conditions — phases sharing a condition are
+    merged first, and a sky prefix counts as one of the two — so no input can
+    produce a line wider than the measured worst case.
+    """
+    return _event_line(major), _tail(major)
+
+
+def _event_line(major: MajorWeather) -> str:
+    if not major.phases:
+        return _CHIP_NOUNS[major.condition]
+    merged = _merge(major.phases)
+    # The sky is named only when no phase carries it. A phase can carry a
+    # non-precipitating condition — the provider's weather_code and precipitation
+    # are independent fields — and naming the sky twice is the failure this check
+    # exists to prevent.
+    prefixed = not any(phase.condition is major.condition for phase in merged)
+    # The width bound: a sky prefix plus two hedged phases measures 572px at
+    # DejaVuSans-Bold 15px, over any stated budget, so a prefixed clause is
+    # capped at one phase and names at most two conditions like every other.
+    capped = _select(merged, 1 if prefixed else 2)
+    phrases = [_phase_phrase(phase) for phase in capped]
+    if prefixed:
+        phrases.insert(0, _CHIP_NOUNS[major.condition])
+    clause = " then ".join(phrases)
+    return clause[0].upper() + clause[1:]
+
+
+def _merge(phases: tuple[PrecipitationPhase, ...]) -> list[PrecipitationPhase]:
+    """Phases sharing a condition are merged into one, so the clause never names
+    the same noun twice. The merged phase keeps the earliest start and the peak
+    chance over every run it absorbed."""
+    runs: dict[WeatherCondition, list[PrecipitationPhase]] = {}
+    for phase in phases:
+        runs.setdefault(phase.condition, []).append(phase)
+    merged: list[PrecipitationPhase] = []
+    for condition, group in runs.items():
+        chances = [
+            phase.precipitation_probability_pct
+            for phase in group
+            if phase.precipitation_probability_pct is not None
+        ]
+        merged.append(
+            PrecipitationPhase(
+                condition=condition,
+                starts_at=min(phase.starts_at for phase in group),
+                ends_at=max(phase.ends_at for phase in group),
+                precipitation_mm=sum(phase.precipitation_mm for phase in group),
+                precipitation_probability_pct=max(chances) if chances else None,
+            )
+        )
+    return merged
+
+
+def _select(phases: list[PrecipitationPhase], cap: int) -> list[PrecipitationPhase]:
+    """The `cap` most consequential phases, in chronological order.
+
+    Severity decides; a tie goes to the phase that started first. Returned in
+    chronological order so the event clause reads as a sequence.
+    """
+    ranked = sorted(
+        phases,
+        key=lambda phase: (-_CONDITION_SEVERITY[phase.condition], phase.starts_at),
+    )
+    kept = ranked[:cap]
+    return sorted(kept, key=lambda phase: phase.starts_at)
+
+
+def _phase_phrase(phase: PrecipitationPhase) -> str:
+    noun = _CHIP_NOUNS[phase.condition].lower()
+    pct = phase.precipitation_probability_pct
+    if pct is not None and pct < CERTAINTY_PCT:
+        return f"chance of {noun}"
+    return noun
+
+
+def _tail(major: MajorWeather) -> str:
+    if not major.phases:
+        return "Dry throughout"
+    last = major.phases[-1]
+    hour = last.ends_at.hour
+    if hour < 12:
+        return f"Clearing by {_hour_label(hour)}"
+    if hour < 17:
+        return "Clearing by afternoon"
+    return f"{_CHIP_NOUNS[last.condition].lower()} continuing after dark"
+
+
+def _hour_label(hour: int) -> str:
+    if hour == 0:
+        return "12am"
+    if hour < 12:
+        return f"{hour}am"
+    if hour == 12:
+        return "12pm"
+    return f"{hour - 12}pm"

@@ -47,6 +47,7 @@ from .weather import (
     WeatherCondition,
     WeatherDay,
     WeatherHour,
+    compose_chip_lines,
     derive_major_weather,
     weather_condition_from_wmo,
 )
@@ -81,6 +82,7 @@ __all__ = [
     "WeatherDay",
     "WeatherHour",
     "WeatherProvider",
+    "compose_chip_lines",
     "derive_major_weather",
     "events_overlap",
     "gather_day_context",
