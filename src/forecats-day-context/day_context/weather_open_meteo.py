@@ -99,6 +99,17 @@ class OpenMeteoWeatherProvider:
             local = datetime.fromisoformat(value)
             return local.replace(tzinfo=location.zone) if local.tzinfo is None else local
 
+        # A corrupt hourly value — a stamp that names this day but will not parse,
+        # or a number beyond float's range — fails here instead of crashing the
+        # provider or laundering into an empty series for the pipeline to
+        # second-guess.
+        try:
+            hourly = _hourly_rows(payload, label, location.zone)
+        except (ValueError, OverflowError) as error:
+            return as_malformed_failure(
+                self.name, f"the hourly rows for {label} cannot be read: {error}"
+            )
+
         # The conversions live inside the guard because a numeric literal beyond
         # float's range raises OverflowError, not ValueError — JSON integers have
         # arbitrary precision, so 10**400 passes isinstance but overflows float().
@@ -122,7 +133,7 @@ class OpenMeteoWeatherProvider:
                 uv_index_max=number("uv_index_max"),
                 sunrise=moment("sunrise"),
                 sunset=moment("sunset"),
-                hourly=_hourly_rows(payload, label, location.zone),
+                hourly=hourly,
             )
         except (ValueError, OverflowError) as error:
             return as_malformed_failure(self.name, f"the {label} row cannot be read: {error}")
@@ -162,6 +173,9 @@ def _hourly_rows(payload: dict, label: str, zone: ZoneInfo) -> tuple[WeatherHour
 
     rows: list[WeatherHour] = []
     for index, stamp in enumerate(times):
+        # A stamp that is not this day — another day, or not a timestamp at all —
+        # is not a row of this day; a stamp that is this day but will not parse
+        # raises here, and the caller turns it into a malformed failure.
         if not isinstance(stamp, str) or not stamp.startswith(label):
             continue
         local = datetime.fromisoformat(stamp)

@@ -218,6 +218,21 @@ def test_an_hour_the_source_did_not_answer_is_not_an_hour_of_nothing(stub_fetche
     assert day.hourly[1].precipitation_mm == 0.0
 
 
+def test_an_hourly_stamp_for_the_day_that_will_not_parse_fails_rather_than_crashing(
+    stub_fetcher, new_york
+):
+    """A corrupt stamp for this day is a malformed answer, not a row to drop and
+    not a crash: it comes back as a failure the chain can move past."""
+    hours = _payload_with_hours(time=["2026-11-16T99:99"] + [f"{CAPTURED_FIRST_DAY.isoformat()}T{hour:02d}:00" for hour in range(1, 24)])
+
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert outcome.kind is FailureKind.MALFORMED
+    assert "hour must be in" in outcome.reason
+
+
 def test_the_hours_of_a_neighbouring_day_are_not_carried(stub_fetcher, new_york):
     hours = _payload_with_hours(
         time=["2026-11-15T23:00"] + [f"{CAPTURED_FIRST_DAY.isoformat()}T{hour:02d}:00" for hour in range(24)],
