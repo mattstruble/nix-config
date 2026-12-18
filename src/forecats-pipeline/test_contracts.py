@@ -32,6 +32,8 @@ def _weather(**over):
         temperature_low_c=-2.0,
         precipitation_mm=0.0,
         precipitation_probability_pct=10,
+        chip_lines=("Overcast", "Dry throughout"),
+        phases=(),
         is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=datetime(2026, 11, 18, 3, 0, tzinfo=UTC),
@@ -84,13 +86,27 @@ def test_dry_means_the_source_said_so_not_that_data_is_missing():
     assert _weather(precipitation_mm=0.3).is_dry is False
 
 
-def test_the_weather_word_mapping_covers_every_condition():
-    """The one mapping is total over the enum: no sky reaches a fallback guess."""
-    from forecats_pipeline import contracts
+def test_the_published_words_are_the_chips_own_two_lines():
+    """The page and the panel say one sky one way: the published string is the
+    chip's content and nothing else, so neither surface carries a phrase the
+    other does not."""
+    published = _weather(
+        chip_lines=("Rain then chance of snow", "Clearing by 2pm")
+    ).forecast_words
 
-    assert set(contracts._WEATHER_WORDS) == {condition.value for condition in WeatherCondition}
-    words = [_weather(condition=condition).forecast_words for condition in WeatherCondition]
-    assert len(set(words)) == len(WeatherCondition), "two skies reading the same words"
+    assert published == "Rain then chance of snow · Clearing by 2pm"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [("Rain",), ("Rain", ""), ("Rain", "   ")],
+    ids=["one-line", "empty-tail", "blank-tail"],
+)
+def test_a_chip_that_is_not_two_spoken_lines_is_refused(lines):
+    """A blank line is a day the panel does not describe, published as though it
+    were one."""
+    with pytest.raises(ValueError, match="two and neither is empty"):
+        _weather(chip_lines=lines)
 
 
 def test_summary_is_the_condition_and_not_a_second_field():
@@ -98,14 +114,6 @@ def test_summary_is_the_condition_and_not_a_second_field():
     never disagree with it."""
     for condition in WeatherCondition:
         assert _weather(condition=condition).summary == condition.value
-
-
-def test_the_days_words_and_the_shared_mapping_agree():
-    """The page's words are the one mapping read with the day's condition."""
-    from forecats_pipeline.contracts import weather_words
-
-    for condition in WeatherCondition:
-        assert _weather(condition=condition).forecast_words == weather_words(condition)
 
 
 def test_a_day_cannot_have_silently_lost_its_weather():

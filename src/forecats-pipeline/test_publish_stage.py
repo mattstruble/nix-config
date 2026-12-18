@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 from conftest import DAY, MORNING, REPORT_INBOX, gradient_png
-from day_context import WeatherCondition
+from day_context import PrecipitationPhase, WeatherCondition
 from forecats_pipeline import publish_stage
 from forecats_pipeline.contracts import (
     BANNER,
@@ -98,6 +98,17 @@ BANNER_PX = (192, 64)
 PANEL_PROMPT = "a rainy street, composed 5:3"
 BANNER_PROMPT = "a rainy street, composed 3:1"
 
+# The day's one precipitating phase, as the derivation answers it for the stub
+# sky below: the record that explains the composed chip lines in the sidecar.
+PHASE = PrecipitationPhase(
+    condition=WeatherCondition.RAIN,
+    starts_at=datetime(2026, 3, 8, 0, tzinfo=MORNING.tzinfo),
+    ends_at=datetime(2026, 3, 8, 23, tzinfo=MORNING.tzinfo),
+    precipitation_mm=12.0,
+    precipitation_probability_pct=90,
+)
+CHIP_LINES = ("Rain", "rain continuing after dark")
+
 
 def weather() -> WeatherToday:
     return WeatherToday(
@@ -106,6 +117,8 @@ def weather() -> WeatherToday:
         temperature_low_c=1.5,
         precipitation_mm=12.0,
         precipitation_probability_pct=90,
+        chip_lines=CHIP_LINES,
+        phases=(PHASE,),
         is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
@@ -354,6 +367,26 @@ def test_the_sidecar_writes_the_condition_as_its_value_not_its_member_name(tmp_p
     condition = provenance(tmp_path)["weather"]["condition"]
     assert condition == "rain"
     assert condition != "WeatherCondition.RAIN"
+
+
+def test_the_sidecar_carries_the_phases_and_no_hourly_rows(tmp_path: Path):
+    """The sidecar is written beside a panel on a volume, and `asdict` recurses:
+    a day's 24 hourly rows would ride into every file written there. The phases
+    are the compact record that explains a composed chip afterwards."""
+    publish(tmp_path)
+
+    record = provenance(tmp_path)["weather"]
+
+    assert record["phases"] == [
+        {
+            "condition": "rain",
+            "starts_at": PHASE.starts_at.isoformat(),
+            "ends_at": PHASE.ends_at.isoformat(),
+            "precipitation_mm": 12.0,
+            "precipitation_probability_pct": 90,
+        }
+    ]
+    assert "hourly" not in record
 
 
 def test_a_payload_filed_under_its_address_is_not_published(tmp_path: Path):
@@ -1448,7 +1481,7 @@ def test_the_prompt_artefact_is_the_public_half_of_the_sidecar(tmp_path: Path):
         "seed": 20260308,
         "style": "risograph",
         "activity": "an ambush from behind the sofa",
-        "weather_words": "Rain, wet ground",
+        "weather_words": "Rain · rain continuing after dark",
         "occasion": "Birthday dinner",
         "renditions": {
             "panel": {

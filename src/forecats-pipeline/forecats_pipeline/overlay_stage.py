@@ -1,7 +1,7 @@
 '''Stage 3b: paint the day's forecast as one rounded parchment chip at the panel's bottom middle.
 
 A panel under one auto-sized chip: the condition glyph, the day's high and low,
-and the day's condition in words, on a single line. The chip is two tones — one
+and the day's event clause, on a single line. The chip is two tones — one
 flat opaque fill and one ink — because the Spectra6 dither renders a gradient,
 a texture or any transparency as mottling; the rounded corners reveal the art,
 they do not blend it.
@@ -30,7 +30,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from day_context import WeatherCondition
-from forecats_pipeline.contracts import Occasion, WeatherToday, weather_words
+from forecats_pipeline.contracts import Occasion, WeatherToday
 
 __all__ = ["chip_rect", "fit_to_width", "glyph_tile", "overlay_forecast", "panel_occasion"]
 
@@ -133,7 +133,10 @@ def overlay_forecast(
 def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> None:
     width, height = canvas.size
     hi_lo = f"HI {round(weather.temperature_high_c)}° · LO {round(weather.temperature_low_c)}°"
-    words = weather_words(weather.condition)
+    # Only the first of the two composed lines: the chip's box is one line tall,
+    # and the tail rides on the value and in the published artefact until the box
+    # is two lines.
+    words = weather.chip_lines[0]
 
     # The room the panel leaves for one line beside the glyph and the other
     # line: a line only shrinks in a panel too narrow to carry the chip.
@@ -168,9 +171,9 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
         fill=_INK,
         anchor="lm",
     )
-    # The glyph and the words are the day's condition through the one mapping the
-    # published page uses, so a thunderstorm glyph never sits beside "Snow
-    # falling".
+    # The glyph and the words are the day's condition: the glyph asks for the
+    # major weather and the words are composed from it, so a thunderstorm glyph
+    # never sits beside a dry day's clause.
     draw.text(
         (_PAD_PX + _GLYPH_H_PX + _GAP_PX + int(numbers_w) + _WORD_GAP_PX, middle),
         words,

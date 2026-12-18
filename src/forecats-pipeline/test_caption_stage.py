@@ -49,6 +49,8 @@ def weather(**over) -> WeatherToday:
         temperature_low_c=1.5,
         precipitation_mm=12.0,
         precipitation_probability_pct=90,
+        chip_lines=("Rain", "rain continuing after dark"),
+        phases=(),
         is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,

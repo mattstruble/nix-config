@@ -5,7 +5,7 @@ tested here is the translation between them and `DayContext`, which is where a
 provider failure could turn into an empty field.
 """
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 from conftest import (
     DAY,
@@ -20,6 +20,7 @@ from day_context import (
     Fetched,
     FailureKind,
     Location,
+    PrecipitationPhase,
     ProviderFailure,
     WeatherCondition,
     WeatherDay,
@@ -59,7 +60,12 @@ def fetched_weather(
             precipitation_mm=precipitation_mm,
             precipitation_probability_pct=precipitation_probability_pct,
             hourly=(
-                hourly_shape(DAY, condition=condition)
+                hourly_shape(
+                    DAY,
+                    condition=condition,
+                    precipitation_mm=precipitation_mm or 0.0,
+                    precipitation_probability_pct=precipitation_probability_pct or 0,
+                )
                 if hourly is None
                 else hourly
             ),
@@ -109,12 +115,49 @@ def test_a_day_is_the_sky_plus_whatever_the_feed_shows(new_york: Location):
     assert context.weather is not None
     assert context.weather.summary == "rain"
     assert context.weather.condition == WeatherCondition.RAIN
-    assert context.weather.forecast_words == "Rain, wet ground"
+    assert context.weather.forecast_words == "Rain · rain continuing after dark"
     assert context.weather.temperature_high_c == 7.5
     marked = {occasion.title: occasion.all_day for occasion in context.occasions}
     assert marked["Overlap A"] is False
     assert marked["Weekly Sunday call"] is False
     assert marked["Two day all day trip"] is True
+
+
+def test_the_major_weather_is_derived_from_the_hours_and_the_lines_come_with_it(
+    new_york: Location,
+):
+    """The provider's daily code is the most severe hour of the day, so a
+    three-hour snow window became a whole day's identity on an 11°C day; the day
+    the pipeline draws is derived from the hours, and the chip's words are
+    composed from that same derivation."""
+    raining = hourly_shape(
+        DAY,
+        condition=WeatherCondition.RAIN,
+        precipitation_mm=12.0,
+        precipitation_probability_pct=90,
+    )
+
+    context = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[sky(condition=WeatherCondition.SNOW, hourly=raining)],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+
+    weather_today = context.weather
+    assert weather_today is not None
+    assert weather_today.condition == WeatherCondition.RAIN
+    assert weather_today.chip_lines == ("Rain", "rain continuing after dark")
+    assert weather_today.phases == (
+        PrecipitationPhase(
+            condition=WeatherCondition.RAIN,
+            starts_at=datetime(2026, 3, 8, 0, tzinfo=UTC),
+            ends_at=datetime(2026, 3, 8, 23, tzinfo=UTC),
+            precipitation_mm=12.0,
+            precipitation_probability_pct=90,
+        ),
+    )
 
 
 def test_the_fallback_sky_answers_and_the_primary_failure_stays_recorded(new_york: Location):

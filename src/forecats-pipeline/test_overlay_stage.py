@@ -7,11 +7,17 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from day_context import WeatherCondition
+from day_context import (
+    CERTAINTY_PCT,
+    MajorWeather,
+    PrecipitationPhase,
+    WeatherCondition,
+    compose_chip_lines,
+)
 from PIL import Image, ImageChops, ImageFont
 
 from forecats_pipeline import overlay_stage
-from forecats_pipeline.contracts import WeatherToday, weather_words
+from forecats_pipeline.contracts import WeatherToday
 from forecats_pipeline.overlay_stage import (
     _INK,
     _PARCHMENT,
@@ -38,6 +44,8 @@ def weather(**over) -> WeatherToday:
         temperature_low_c=1.5,
         precipitation_mm=12.0,
         precipitation_probability_pct=90,
+        chip_lines=("Rain", "Clearing by afternoon"),
+        phases=(),
         is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
@@ -75,7 +83,28 @@ def drawn_chip(weather_today: WeatherToday, panel: Path) -> Image.Image:
 
 
 def longest_words() -> str:
-    return max((weather_words(c) for c in WeatherCondition), key=len)
+    """The widest clause the composer hands the chip: every condition over a day
+    that rained its whole length, one rung under the certainty word, because the
+    hedged noun is the widest form the composer writes."""
+    day = [datetime(2026, 11, 18, hour, tzinfo=UTC) for hour in range(24)]
+    return max(_clause(condition, day[0], day[-1]) for condition in WeatherCondition)
+
+
+def _clause(condition: WeatherCondition, starts_at: datetime, ends_at: datetime) -> str:
+    return compose_chip_lines(
+        MajorWeather(
+            condition,
+            (
+                PrecipitationPhase(
+                    condition=condition,
+                    starts_at=starts_at,
+                    ends_at=ends_at,
+                    precipitation_mm=12.0,
+                    precipitation_probability_pct=CERTAINTY_PCT - 1,
+                ),
+            ),
+        )
+    )[0]
 
 
 def chip_bbox(image: Image.Image, base: tuple[int, ...] | None = None) -> tuple[int, int, int, int]:
@@ -149,16 +178,18 @@ def _fitted_lines(
 
 
 @pytest.mark.parametrize("width, height", SIZES)
-def test_no_condition_wording_is_squeezed_to_fit(monkeypatch, tmp_path, width, height):
-    """The longest wording the one mapping carries is drawn at the chip's type
-    size, never shrunk, at every panel size the pipeline renders."""
+def test_no_composed_clause_is_squeezed_to_fit(monkeypatch, tmp_path, width, height):
+    """The widest clause the composer writes is drawn at the chip's type size,
+    never shrunk, at every panel size the pipeline renders."""
     panel = flat_panel(tmp_path, width, height)
 
     for condition in WeatherCondition:
-        words = weather_words(condition)
-        drawn = [line for line in _fitted_lines(monkeypatch, weather(condition=condition), panel) if line[0] == words]
+        day = [datetime(2026, 11, 18, hour, tzinfo=UTC) for hour in range(24)]
+        clause = _clause(condition, day[0], day[-1])
+        subject = weather(chip_lines=(clause, "Clearing by afternoon"))
+        drawn = [line for line in _fitted_lines(monkeypatch, subject, panel) if line[0] == clause]
 
-        assert len(drawn) == 1, f"{words!r} was drawn {len(drawn)} times"
+        assert len(drawn) == 1, f"{clause!r} was drawn {len(drawn)} times"
         text, size, room = drawn[0]
         assert size == overlay_stage._FONT_PX, f"{text!r} was drawn at {size} in {room:.0f}px"
         assert fit_to_width(text, FONT, size, room).getlength(text) <= room
@@ -348,13 +379,12 @@ def _words_line(monkeypatch, subject: WeatherToday) -> str:
     return words[0]
 
 
-@pytest.mark.parametrize("condition", list(WeatherCondition))
-def test_the_words_are_the_shared_mapping_of_the_days_condition(monkeypatch, condition):
-    """The chip and the published page phrase a sky through the one mapping,
-    and the chip passes the day's condition."""
-    subject = weather(condition=condition)
+def test_the_chip_draws_the_event_clause_and_not_the_tail(monkeypatch):
+    """The box is one line tall, so the words column is line one; the tail rides
+    on the value and in the published artefact."""
+    subject = weather(chip_lines=("Rain then chance of snow", "Clearing by 2pm"))
 
-    assert _words_line(monkeypatch, subject) == weather_words(condition)
+    assert _words_line(monkeypatch, subject) == "Rain then chance of snow"
 
 
 @pytest.mark.parametrize("daily", list(WeatherCondition))
@@ -383,7 +413,7 @@ def test_the_days_bounds_are_the_only_numbers_the_chip_draws(monkeypatch):
 
     assert [text for text, _, _ in _fitted_lines(monkeypatch, subject)] == [
         "HI 3° · LO -2°",
-        weather_words(subject.condition),
+        subject.chip_lines[0],
     ]
 
 

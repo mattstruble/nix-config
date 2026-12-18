@@ -22,6 +22,8 @@ from day_context import (
     ProviderFailure,
     WeatherDay,
     WeatherProvider,
+    compose_chip_lines,
+    derive_major_weather,
 )
 from day_context.http_transport import HttpFetcher
 from day_context.schedule import CalendarDay
@@ -246,14 +248,20 @@ def _weather_today(
     fetched_at: datetime,
     panel_time: datetime,
 ) -> WeatherToday:
+    major = derive_major_weather(source_day.hourly)
     return WeatherToday(
-        condition=source_day.condition,
+        # The derived major weather, not the provider's daily code: that code is
+        # the most severe hour of the day, so a three-hour snow window became the
+        # whole day's identity on an 11°C day.
+        condition=major.condition,
         # Both bounds, not the high alone: the panel's corner box shows a range,
         # and a viewer checks it against the same source the way forecats' does.
         temperature_high_c=source_day.temperature_max_c,
         temperature_low_c=source_day.temperature_min_c,
         precipitation_mm=source_day.precipitation_mm,
         precipitation_probability_pct=source_day.precipitation_probability_pct,
+        chip_lines=compose_chip_lines(major),
+        phases=major.phases,
         is_daylight_at_panel_time=_is_daylight(source_day, panel_time),
         source=source,
         fetched_at=fetched_at,

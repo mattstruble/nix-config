@@ -29,7 +29,7 @@ from datetime import date, datetime
 from math import gcd, isfinite
 from pathlib import Path
 
-from day_context import WeatherCondition
+from day_context import PrecipitationPhase, WeatherCondition
 from image_processing import PANEL_SIZE
 
 # The bounds every temperature on the strip must sit within. A value outside
@@ -38,6 +38,11 @@ from image_processing import PANEL_SIZE
 # also keeps the drawn temperature short enough that the strip's shrink floor
 # is never reached for valid data.
 _HUMANE_TEMPERATURE_C = (-100.0, 100.0)
+
+# The chip's two lines go into the published artefact as one string, because the
+# page has one line for the day's weather; the separator is the one the chip's
+# own numbers column already reads.
+_LINE_SEPARATOR = " · "
 
 __all__ = [
     "BANNER",
@@ -57,7 +62,6 @@ __all__ = [
     "Household",
     "day_seed",
     "printable_text",
-    "weather_words",
 ]
 
 
@@ -101,15 +105,22 @@ class WeatherToday:
     a change to the published schema, and it is made deliberately.
     """
 
-    # The day's own condition: one representation for one fact, and every
-    # reading of it — the caption's sky tables, the day's published words —
-    # derives from this field. Never stored twice: two fields initialized from
-    # one source are two things that can disagree.
+    # The day's major weather: one representation for one fact, and every
+    # reading of it — the caption's sky tables, the picture's noun — derives from
+    # this field. Never stored twice: two fields initialized from one source are
+    # two things that can disagree.
     condition: WeatherCondition
     temperature_high_c: float
     temperature_low_c: float
     precipitation_mm: float
     precipitation_probability_pct: int
+    # The chip's two composed lines, and the one place either surface reads them
+    # from, so the panel and the page cannot phrase one sky two ways.
+    chip_lines: tuple[str, str]
+    # The day's precipitating phases, which are what explains the composed lines
+    # afterwards. The hourly rows stay off this value because `asdict` recurses,
+    # and a day's 24 rows would ride into every sidecar written on the volume.
+    phases: tuple[PrecipitationPhase, ...]
     is_daylight_at_panel_time: bool
     source: str
     fetched_at: datetime
@@ -142,6 +153,11 @@ class WeatherToday:
                 f"({self.temperature_high_c}); a panel that prints them the wrong "
                 "way round states a weather the sky did not forecast"
             )
+        if len(self.chip_lines) != 2 or not all(line.strip() for line in self.chip_lines):
+            raise ValueError(
+                "the chip's lines are two and neither is empty: a line that says "
+                "nothing publishes a day the panel does not describe"
+            )
 
     @property
     def is_dry(self) -> bool:
@@ -150,13 +166,14 @@ class WeatherToday:
 
     @property
     def forecast_words(self) -> str:
-        """The day's own condition, in the words a viewer reads.
+        """The day's arc in the words a viewer reads: the chip's two lines.
 
-        The published artefact carries this for the day's daily condition. The
-        wall's strip draws the same words through the same function, so the two
-        surfaces cannot phrase one sky two ways.
+        The published artefact carries this beside the picture, as one string
+        rather than as the two lines the chip draws them on. It is the chip's own
+        content and not a phrase over `condition`, so the page and the panel say
+        the same day.
         """
-        return weather_words(self.condition)
+        return _LINE_SEPARATOR.join(self.chip_lines)
 
     @property
     def summary(self) -> str:
@@ -167,33 +184,6 @@ class WeatherToday:
         source is a second thing that can disagree.
         """
         return self.condition.value
-
-
-def weather_words(condition: WeatherCondition) -> str:
-    """One condition in the words a viewer reads.
-
-    One mapping, called with whichever condition the surface is about. Both
-    surfaces that carry the day — the published page and the wall's strip — pass
-    the day's condition, so neither can phrase one sky two ways.
-    """
-    return _WEATHER_WORDS.get(condition.value, condition.value.replace("-", " ").title())
-
-
-# One line of words per condition, keyed by `WeatherCondition`'s value — the
-# same field the glyph and the strip's words branch on.
-_WEATHER_WORDS = {
-    "clear": "Clear and bright",
-    "mainly-clear": "Mostly clear",
-    "partly-cloudy": "Partly cloudy",
-    "overcast": "Grey and overcast",
-    "fog": "Fog, low visibility",
-    "drizzle": "Light drizzle",
-    "rain": "Rain, wet ground",
-    "freezing-precipitation": "Freezing rain",
-    "snow": "Snow falling",
-    "thunderstorm": "Thunder and lightning",
-    "unknown": "Sky unknown",
-}
 
 
 @dataclass(frozen=True)
