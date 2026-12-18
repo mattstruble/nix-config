@@ -11,14 +11,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from day_context import (
-    CERTAINTY_PCT,
     MajorWeather,
     PrecipitationPhase,
     WeatherCondition,
     WeatherHour,
-    compose_chip_lines,
     derive_major_weather,
 )
+
+from forecats_pipeline.chip import CERTAINTY_PCT, _CHIP_NOUNS, compose_chip_lines
 
 NYC = ZoneInfo("America/New_York")
 
@@ -522,3 +522,9 @@ class TestUnknown:
     def test_unknown_never_raises(self):
         for condition in WeatherCondition:
             compose_chip_lines(major(condition))
+
+
+def test_every_condition_has_a_noun():
+    """A new condition missing from the noun table would surface as a KeyError
+    inside the composer rather than as a failure naming the table."""
+    assert set(_CHIP_NOUNS) == set(WeatherCondition)

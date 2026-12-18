@@ -39,21 +39,20 @@ from .observances_united_states import UnitedStatesHolidayProvider
 from .schedule import CalendarDay, CalendarEvent, events_overlap
 from .schedule_ics import IcsCalendarProvider
 from .weather import (
-    CERTAINTY_PCT,
+    CONDITION_SEVERITY,
     PRECIPITATION_COVERAGE_FLOOR_HOURS,
     MajorWeather,
     PrecipitationPhase,
     WeatherCondition,
     WeatherDay,
     WeatherHour,
-    compose_chip_lines,
     derive_major_weather,
     weather_condition_from_wmo,
 )
 from .weather_open_meteo import OpenMeteoWeatherProvider
 
 __all__ = [
-    "CERTAINTY_PCT",
+    "CONDITION_SEVERITY",
     "PRECIPITATION_COVERAGE_FLOOR_HOURS",
     "CalendarDay",
     "CalendarEvent",
@@ -79,7 +78,6 @@ __all__ = [
     "WeatherDay",
     "WeatherHour",
     "WeatherProvider",
-    "compose_chip_lines",
     "derive_major_weather",
     "events_overlap",
     "gather_day_context",

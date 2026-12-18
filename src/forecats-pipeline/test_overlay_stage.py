@@ -8,15 +8,14 @@ from pathlib import Path
 
 import pytest
 from day_context import (
-    CERTAINTY_PCT,
     MajorWeather,
     PrecipitationPhase,
     WeatherCondition,
-    compose_chip_lines,
 )
 from PIL import Image, ImageChops, ImageFont
 
 from forecats_pipeline import overlay_stage
+from forecats_pipeline.chip import CERTAINTY_PCT, compose_chip_lines
 from forecats_pipeline.contracts import WeatherToday
 from forecats_pipeline.overlay_stage import (
     _INK,

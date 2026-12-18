@@ -22,12 +22,12 @@ from day_context import (
     ProviderFailure,
     WeatherDay,
     WeatherProvider,
-    compose_chip_lines,
     derive_major_weather,
 )
 from day_context.http_transport import HttpFetcher
 from day_context.schedule import CalendarDay
 
+from forecats_pipeline.chip import compose_chip_lines
 from forecats_pipeline.contracts import (
     DayContext,
     Occasion,

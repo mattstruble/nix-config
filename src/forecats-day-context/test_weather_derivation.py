@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from day_context import (
+    CONDITION_SEVERITY,
     PRECIPITATION_COVERAGE_FLOOR_HOURS,
     WeatherCondition,
     WeatherHour,
@@ -198,3 +199,10 @@ def test_hours_out_of_order_are_derived_in_chronological_order():
 def test_a_day_with_no_series_is_refused_not_derived():
     with pytest.raises(ValueError, match="no hourly series"):
         derive_major_weather(())
+
+
+def test_every_condition_has_a_severity():
+    """A new condition missing from the severity table would surface as a
+    KeyError inside derive_major_weather rather than as a failure naming the
+    table."""
+    assert set(CONDITION_SEVERITY) == set(WeatherCondition)

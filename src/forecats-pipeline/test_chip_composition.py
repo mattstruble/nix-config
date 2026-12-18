@@ -25,16 +25,17 @@ import pytest
 from PIL import ImageFont
 
 from day_context import (
-    CERTAINTY_PCT,
     MajorWeather,
     PrecipitationPhase,
     WeatherCondition,
-    compose_chip_lines,
 )
+
+from forecats_pipeline.chip import CERTAINTY_PCT, compose_chip_lines
+from forecats_pipeline.overlay_stage import _FONT_PX
 
 NYC = ZoneInfo("America/New_York")
 FONT = Path(os.environ["FORECATS_PANEL_FONT"])
-FONT_PX = 15
+FONT_PX = _FONT_PX
 LINE_BUDGET_PX = 376.0
 CLAUSE_BUDGET_PX = 481.0
 
