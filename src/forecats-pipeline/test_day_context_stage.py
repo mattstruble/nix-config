@@ -81,6 +81,21 @@ def sky(source: str = "open-meteo", **over) -> StubWeatherProvider:
     return StubWeatherProvider(source, fetched_weather(source, **over))
 
 
+def blank_hours(*, condition: WeatherCondition = WeatherCondition.RAIN) -> tuple[WeatherHour, ...]:
+    """One row per hour with both precipitation fields left blank — the shape a
+    response with no precipitation column produces: the hour's time and sky are
+    there, the amounts are `None`, the source's silence rather than a "none"."""
+    return tuple(
+        WeatherHour(
+            at=datetime(DAY.year, DAY.month, DAY.day, hour, tzinfo=UTC),
+            condition=condition,
+            precipitation_mm=None,
+            precipitation_probability_pct=None,
+        )
+        for hour in range(24)
+    )
+
+
 def unhumane_sky(source: str = "open-meteo") -> StubWeatherProvider:
     """A provider whose answer carries an impossible high."""
     return StubWeatherProvider(
@@ -93,7 +108,7 @@ def unhumane_sky(source: str = "open-meteo") -> StubWeatherProvider:
                 temperature_max_c=400.0,
                 precipitation_mm=12.0,
                 precipitation_probability_pct=90,
-                hourly=hourly_shape(DAY),
+                hourly=hourly_shape(DAY, precipitation_mm=12.0, precipitation_probability_pct=90),
             ),
             source=source,
             fetched_at=MORNING,
@@ -242,6 +257,104 @@ def test_a_sky_that_arrived_without_a_series_is_refused_not_shaped_by_the_render
     )
     assert isinstance(alone, PipelineRefusal)
     assert "hourly series" in alone.reason
+
+
+def test_a_wet_day_whose_hours_answered_no_precipitation_is_refused_not_dried_out(
+    new_york: Location,
+):
+    """The hourly block answered time rows with no precipitation column, so every
+    hour's amount is blank; `derive_major_weather` finds no phase and the chip
+    would read "Dry throughout" beside a wet daily total. The stage refuses the
+    day and the chain moves on, instead of publishing the two skies."""
+    blank = StubWeatherProvider(
+        "open-meteo", fetched_weather(precipitation_mm=12.0, hourly=blank_hours())
+    )
+
+    with_fallback = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[blank, sky("hourly-fallback")],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert with_fallback.weather is not None
+    assert with_fallback.weather.source == "hourly-fallback"
+    assert "open-meteo: no_data:" in with_fallback.weather_refusals[0]
+
+    alone = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[blank],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert isinstance(alone, PipelineRefusal)
+    assert "no hourly precipitation amount" in alone.reason
+
+
+def test_a_dry_day_whose_hours_report_rain_is_refused_not_labelled_raining(new_york: Location):
+    """The daily total says 0.0mm but the hourly rows report precipitating hours;
+    the stage refuses the day rather than label a dry day as raining."""
+    raining = hourly_shape(
+        DAY,
+        condition=WeatherCondition.RAIN,
+        precipitation_mm=12.0,
+        precipitation_probability_pct=90,
+    )
+    contradictory = StubWeatherProvider(
+        "open-meteo",
+        fetched_weather(condition=WeatherCondition.CLEAR, precipitation_mm=0.0, hourly=raining),
+    )
+
+    with_fallback = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[contradictory, sky("hourly-fallback")],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert with_fallback.weather is not None
+    assert with_fallback.weather.source == "hourly-fallback"
+
+    alone = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[contradictory],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert isinstance(alone, PipelineRefusal)
+    assert "reported the day as dry but its hourly rows report rain" in alone.reason
+
+
+def test_a_day_the_source_left_blank_is_not_the_same_as_a_day_it_called_dry(new_york: Location):
+    """`None` is the source's silence and `0.0` is its "none", and the two are not
+    collapsed: a day whose hourly amounts were left blank is refused even beside a
+    dry total, while a day the source answered dry is published."""
+    blank = StubWeatherProvider(
+        "open-meteo", fetched_weather(precipitation_mm=0.0, hourly=blank_hours())
+    )
+    blank_day = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[blank],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert isinstance(blank_day, PipelineRefusal)
+    assert "no hourly precipitation amount" in blank_day.reason
+
+    dry = sky("open-meteo", condition=WeatherCondition.CLEAR, precipitation_mm=0.0)
+    dry_day = build_day_context(
+        DAY,
+        new_york,
+        weather_providers=[dry],
+        calendar_provider=ics_provider(),
+        assembled_at=MORNING,
+    )
+    assert not isinstance(dry_day, PipelineRefusal)
+    assert dry_day.weather is not None
+    assert dry_day.weather.is_dry
 
 
 def test_a_sky_with_an_impossible_temperature_fails_the_fetch(new_york: Location):

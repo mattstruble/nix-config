@@ -231,7 +231,8 @@ def _unusable_weather(source_day: WeatherDay) -> str | None:
     and the next provider gets its turn, rather than arriving at the renderer
     as a dry day. The hourly series is judged here too: a day whose shape was
     never reported is not a day, and a provider that cannot produce one is a
-    provider this chain should move past.
+    provider this chain should move past. The daily total is judged against the
+    hourly rows beside it, so a day the two describe differently is refused too.
     """
     if not source_day.hourly:
         return "the source reported no hourly series for this day"
@@ -239,6 +240,42 @@ def _unusable_weather(source_day: WeatherDay) -> str | None:
         return "the source reported no precipitation amount for this day"
     if source_day.precipitation_probability_pct is None:
         return "the source reported no precipitation probability for this day"
+    return _precipitation_disagreement(source_day)
+
+
+def _precipitation_disagreement(source_day: WeatherDay) -> str | None:
+    """Why the daily total and the hourly rows cannot both be true, or None.
+
+    The chip is drawn from the hourly rows and the sidecar publishes the daily
+    total, so the two must agree on whether the day received rain.
+
+    A series in which the source answered no hourly amount is refused rather
+    than read as a dry day: `None` is the source's silence and `0.0` is its
+    "none", and a dry chip composed from a series that never answered would
+    publish a dryness the source never stated. A total beside rows reporting
+    the opposite is the same contradiction seen from the other side.
+    """
+    if all(hour.precipitation_mm is None for hour in source_day.hourly):
+        return (
+            "the source answered no hourly precipitation amount for this day, "
+            "so there is no series to read the day's rain from"
+        )
+    hours_rained = any(
+        hour.precipitation_mm is not None and hour.precipitation_mm > 0.0
+        for hour in source_day.hourly
+    )
+    # The total is non-None here: `_unusable_weather` refuses a missing one before
+    # this runs, so this comparison never meets the source's silence.
+    daily_rained = source_day.precipitation_mm > 0.0
+    if daily_rained and not hours_rained:
+        return (
+            "the source reported a precipitation amount for the day but none of "
+            "its hourly rows reported rain"
+        )
+    if hours_rained and not daily_rained:
+        return (
+            "the source reported the day as dry but its hourly rows report rain"
+        )
     return None
 
 
