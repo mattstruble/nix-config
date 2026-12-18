@@ -155,7 +155,7 @@ def test_no_composed_clause_is_squeezed_to_fit(monkeypatch, tmp_path, width, hei
         subject = weather(chip_lines=(clause, "Clearing by afternoon"))
         drawn = [line for line in _fitted_lines(monkeypatch, subject, panel) if line[0] == clause]
 
-        assert len(drawn) >= 1, f"{clause!r} was drawn {len(drawn)} times"
+        assert len(drawn) == 1, f"{clause!r} was drawn {len(drawn)} times"
         text, size, room = drawn[0]
         assert size == overlay_stage._FONT_PX, f"{text!r} was drawn at {size} in {room:.0f}px"
         assert fit_to_width(text, FONT, size, room).getlength(text) <= room
