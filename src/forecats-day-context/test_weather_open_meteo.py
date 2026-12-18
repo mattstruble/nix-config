@@ -287,6 +287,8 @@ def test_the_hourly_variables_ride_the_same_request_as_the_day(stub_fetcher, new
             {"temperature_2m_min": [14.0], "temperature_2m_max": [2.1]}, id="reversed-bounds"
         ),
         pytest.param({"precipitation_sum": [-1.0]}, id="negative-precipitation"),
+        pytest.param({"precipitation_sum": [float("nan")]}, id="nan-precipitation"),
+        pytest.param({"precipitation_sum": [float("inf")]}, id="infinite-precipitation"),
         pytest.param(
             {"sunrise": ["2026-11-16T16:44"], "sunset": ["2026-11-16T06:44"]},
             id="sunrise-after-sunset",

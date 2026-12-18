@@ -92,6 +92,18 @@ def test_an_hour_cannot_report_precipitation_that_never_fell():
         WeatherHour(at=at(0), condition=WeatherCondition.RAIN, precipitation_mm=-0.5)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_an_hour_cannot_report_a_precipitation_amount_that_is_not_a_number(value):
+    with pytest.raises(ValueError, match="finite"):
+        WeatherHour(at=at(0), condition=WeatherCondition.RAIN, precipitation_mm=value)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_day_cannot_report_a_precipitation_amount_that_is_not_a_number(value):
+    with pytest.raises(ValueError, match="finite"):
+        WeatherDay(date(2026, 3, 8), WeatherCondition.RAIN, 1.0, 2.0, precipitation_mm=value)
+
+
 def test_a_sky_the_source_did_not_name_is_not_assumed_clear():
     assert weather_condition_from_wmo(None) is WeatherCondition.UNKNOWN
     assert weather_condition_from_wmo(4677) is WeatherCondition.UNKNOWN

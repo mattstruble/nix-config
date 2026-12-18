@@ -121,6 +121,14 @@ class WeatherHour:
     precipitation_probability_pct: int | None = None
 
     def __post_init__(self) -> None:
+        # An amount that is not a number is refused as itself rather than left
+        # to the comparisons below: NaN answers neither, so it would read as an
+        # hour that did not fall, and an infinity would sum into a phase's total
+        # and reach the sidecar as a bare `Infinity` token.
+        if self.precipitation_mm is not None and not math.isfinite(self.precipitation_mm):
+            raise ValueError(
+                f"precipitation_mm must be a finite number, got {self.precipitation_mm}"
+            )
         if self.precipitation_mm is not None and self.precipitation_mm < 0:
             raise ValueError(f"precipitation_mm cannot be negative, got {self.precipitation_mm}")
         if (
@@ -172,6 +180,12 @@ class WeatherDay:
             raise ValueError(
                 f"temperature_min_c {self.temperature_min_c} exceeds "
                 f"temperature_max_c {self.temperature_max_c}"
+            )
+        # As on an hour: an amount that is not a number is refused as itself,
+        # not left to the comparison below to notice.
+        if self.precipitation_mm is not None and not math.isfinite(self.precipitation_mm):
+            raise ValueError(
+                f"precipitation_mm must be a finite number, got {self.precipitation_mm}"
             )
         if self.precipitation_mm is not None and self.precipitation_mm < 0:
             raise ValueError(f"precipitation_mm cannot be negative, got {self.precipitation_mm}")
