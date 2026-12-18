@@ -211,6 +211,45 @@ def test_the_two_fitted_columns_sum_inside_the_narrowest_panel(monkeypatch, tmp_
     assert x0 >= 0 and x0 + chip_w <= width
 
 
+def test_the_words_room_is_clamped_when_the_numbers_column_takes_it_all(monkeypatch, tmp_path):
+    """A panel narrower than the numbers column at the shrink floor, where the
+    budget left over is negative: the room the words column is fitted against is
+    zero rather than negative, and the chip still sits inside the panel."""
+    width, height = 76, 480
+    panel = flat_panel(tmp_path, width, height)
+    subject = weather(
+        temperature_high_c=-100.0,
+        temperature_low_c=-100.0,
+        chip_lines=(longest_words(), "Clearing by afternoon"),
+    )
+
+    budgets: dict[str, float] = {}
+    measured: dict[str, float] = {}
+    real_fit = overlay_stage.fit_to_width
+
+    def spy(text, font_path, size, max_width):
+        font = real_fit(text, font_path, size, max_width)
+        budgets[text] = max_width
+        measured[text] = font.getlength(text)
+        return font
+
+    monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
+    overlay_forecast(panel, subject, font_path=FONT)
+
+    hi, lo = "HI -100°", "LO -100°"
+    numbers_w = max(measured[hi], measured[lo])
+    words_w = max(measured[line] for line in subject.chip_lines)
+
+    # The case that used to hand the words lines a negative room: the numbers
+    # column, returned at the floor, is wider than the room the panel leaves.
+    assert numbers_w > width - overlay_stage._FIXED_PX
+    assert budgets[subject.chip_lines[0]] == 0
+    assert budgets[subject.chip_lines[1]] == 0
+
+    x0, _, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+    assert x0 >= 0 and x0 + chip_w <= width
+
+
 def test_the_widest_bounded_numbers_line_keeps_the_chips_type_size():
     """Both bounds at the extremes `WeatherToday` admits: even that line keeps
     the chip's type size in the room the widest panel leaves."""

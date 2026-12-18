@@ -77,13 +77,17 @@ def chip_rect(
     The chip is auto-sized to its content: the caller measures the HI/LO column
     and the words column and passes their widths, and the chip is the two
     columns, the gap and the padding. Centred horizontally, its bottom edge
-    _MARGIN_PX above the panel's bottom edge.
+    _MARGIN_PX above the panel's bottom edge, and never wider than the panel.
 
     The height is constant — two text lines plus padding — and never varies with
     the content, because the caption's bottom-clearance clause is written before
     anyone knows the forecast.
     """
-    chip_w = int(_FIXED_PX + numbers_w + words_w)
+    # Capped at the panel because a wider box gives x0 below zero, and a negative
+    # x0 is a composite with nowhere to put the box: at a width where a column
+    # cannot fit even at the shrink floor the text spills past the chip rather
+    # than the chip past the panel.
+    chip_w = min(width, int(_FIXED_PX + numbers_w + words_w))
     chip_h = 2 * _LINE_H_PX + 2 * _PAD_PX
     return (width - chip_w) // 2, height - _MARGIN_PX - chip_h, chip_w, chip_h
 
@@ -144,9 +148,11 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     numbers_w = max(numbers_font.getlength(hi), numbers_font_lo.getlength(lo))
     # The words column is fitted against what is left after the numbers column's
     # measured width, not the whole budget: two columns fitted independently can
-    # each reach past their share and sum beyond the panel, and chip_rect then
-    # returns a negative x0 the composite cannot honour.
-    words_budget = budget - numbers_w
+    # each reach past their share and sum beyond the panel.
+    # Clamped at zero because a numbers column wider than the room the panel
+    # leaves would hand fit_to_width a negative width no font size fits, and the
+    # shrink floor would be the only thing stopping that loop.
+    words_budget = max(0, budget - numbers_w)
     words_font = fit_to_width(line_one, font_path, _FONT_PX, words_budget)
     words_font_two = fit_to_width(line_two, font_path, _FONT_PX, words_budget)
     words_w = max(words_font.getlength(line_one), words_font_two.getlength(line_two))
