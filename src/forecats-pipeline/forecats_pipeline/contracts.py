@@ -39,11 +39,6 @@ from image_processing import PANEL_SIZE
 # is never reached for valid data.
 _HUMANE_TEMPERATURE_C = (-100.0, 100.0)
 
-# The chip's two lines go into the published artefact as one string, because the
-# page has one line for the day's weather; the separator is the one the chip's
-# own numbers column already reads.
-_LINE_SEPARATOR = " · "
-
 __all__ = [
     "BANNER",
     "PANEL",
@@ -164,6 +159,10 @@ class WeatherToday:
         """True only when the source positively said nothing will fall."""
         return self.precipitation_mm == 0.0
 
+    # The published artefact has one weather field, so the chip's two lines go
+    # out as one string.
+    _LINE_SEPARATOR = " · "
+
     @property
     def forecast_words(self) -> str:
         """The day's arc in the words a viewer reads: the chip's two lines.
@@ -173,7 +172,7 @@ class WeatherToday:
         content and not a phrase over `condition`, so the page and the panel say
         the same day.
         """
-        return _LINE_SEPARATOR.join(self.chip_lines)
+        return self._LINE_SEPARATOR.join(self.chip_lines)
 
     @property
     def summary(self) -> str:
