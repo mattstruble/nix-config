@@ -15,7 +15,9 @@ from day_context import (
     MajorWeather,
     PrecipitationPhase,
     WeatherCondition,
+    WeatherHour,
     compose_chip_lines,
+    derive_major_weather,
 )
 
 NYC = ZoneInfo("America/New_York")
@@ -330,7 +332,10 @@ class TestInvariant:
 
 
 class TestTail:
-    """Line two is never empty and carries the one time word."""
+    """Line two says only what the phases recorded: the hour the day's rain was
+    last seen in, or the day's end when that rain reached it. It claims no
+    dryness for an hour the series did not answer. Never empty, and the one place
+    a time word appears."""
 
     def test_dry_day(self):
         _, line_two = compose_chip_lines(major(WeatherCondition.OVERCAST))
@@ -342,7 +347,7 @@ class TestTail:
             phase(WeatherCondition.RAIN, 6, 9, pct=70),
         )
         _, line_two = compose_chip_lines(result)
-        assert line_two == "Clearing by 9am"
+        assert line_two == "Wet at 9am"
 
     def test_noon_phase(self):
         result = major(
@@ -350,7 +355,7 @@ class TestTail:
             phase(WeatherCondition.RAIN, 10, 12, pct=70),
         )
         _, line_two = compose_chip_lines(result)
-        assert line_two == "Clearing by afternoon"
+        assert line_two == "Wet at 12pm"
 
     def test_afternoon_phase(self):
         result = major(
@@ -358,23 +363,65 @@ class TestTail:
             phase(WeatherCondition.SNOW, 12, 15, pct=70),
         )
         _, line_two = compose_chip_lines(result)
-        assert line_two == "Clearing by afternoon"
+        assert line_two == "Wet at 3pm"
 
     def test_evening_phase(self):
+        """The rule this pins: the tail names the hour the day's rain was last
+        recorded in. A phase ending at 19:00 records that hour as wet and
+        nothing at all about the hours after it, so neither "continuing after
+        dark" nor a start to the dry hours is a claim the phases carry."""
         result = major(
             WeatherCondition.SNOW,
             phase(WeatherCondition.SNOW, 16, 19, pct=70),
         )
         _, line_two = compose_chip_lines(result)
-        assert line_two == "snow continuing after dark"
+        assert line_two == "Wet at 7pm"
 
     def test_late_night_phase(self):
+        """The rule this pins: rain recorded in hour 23 covers the day's final
+        hour, so that is the one end of the day a phase states outright."""
         result = major(
             WeatherCondition.RAIN,
             phase(WeatherCondition.RAIN, 20, 23, pct=70),
         )
         _, line_two = compose_chip_lines(result)
-        assert line_two == "rain continuing after dark"
+        assert line_two == "Wet to the day's end"
+
+    def test_rain_that_stopped_before_dark_is_not_said_to_continue(self):
+        """A day whose last recorded rain was at 17:00 does not read as rain
+        after dark, and does not read as dry after it either."""
+        result = major(
+            WeatherCondition.RAIN,
+            phase(WeatherCondition.RAIN, 12, 17, pct=70),
+        )
+        _, line_two = compose_chip_lines(result)
+        assert line_two == "Wet at 5pm"
+
+    def test_a_two_hour_shower_is_not_said_to_continue(self):
+        result = major(
+            WeatherCondition.RAIN,
+            phase(WeatherCondition.RAIN, 16, 17, pct=70),
+        )
+        _, line_two = compose_chip_lines(result)
+        assert line_two == "Wet at 5pm"
+
+    def test_the_tail_never_claims_the_sky_cleared(self):
+        """An overcast day with one overnight shower did not clear: the phases
+        record the water, not the cloud."""
+        result = major(
+            WeatherCondition.OVERCAST,
+            phase(WeatherCondition.RAIN, 2, 3, pct=40),
+        )
+        _, line_two = compose_chip_lines(result)
+        assert line_two == "Wet at 3am"
+        assert "clear" not in line_two.lower()
+
+    def test_a_wet_day_tail_claims_no_dryness(self):
+        """The word "dry" is a claim about hours, and the phases carry the wet
+        ones only. A wet day's tail therefore says nothing about dryness."""
+        result = major(WeatherCondition.RAIN, phase(WeatherCondition.RAIN, 12, 17, pct=70))
+        _, line_two = compose_chip_lines(result)
+        assert "dry" not in line_two.lower()
 
     def test_tail_is_never_empty_for_any_phase_configuration(self):
         """Every phase configuration produces a non-empty tail."""
@@ -387,6 +434,13 @@ class TestTail:
             major(
                 WeatherCondition.THUNDERSTORM,
                 phase(WeatherCondition.THUNDERSTORM, 20, 23, pct=80),
+            ),
+            major(
+                WeatherCondition.THUNDERSTORM,
+                phase(WeatherCondition.DRIZZLE, 4, 5, pct=40),
+                phase(WeatherCondition.RAIN, 8, 9, pct=40),
+                phase(WeatherCondition.SNOW, 12, 13, pct=40),
+                phase(WeatherCondition.THUNDERSTORM, 18, 19, pct=70),
             ),
         ]
         for result in configurations:
@@ -401,15 +455,36 @@ class TestTail:
         _, line_two = compose_chip_lines(result)
         assert "7am" in line_two
 
-    def test_tail_uses_last_phase_condition_for_evening(self):
-        """The tail names the condition that is continuing, not the sky."""
+    def test_tail_reads_the_last_phase_and_names_no_condition(self):
+        """The tail is the last hour the day recorded rain in, so the earlier
+        phase and every condition noun play no part in it."""
         result = major(
             WeatherCondition.RAIN,
             phase(WeatherCondition.RAIN, 8, 10, pct=70),
             phase(WeatherCondition.SNOW, 18, 21, pct=70),
         )
         _, line_two = compose_chip_lines(result)
-        assert line_two == "snow continuing after dark"
+        assert line_two == "Wet at 9pm"
+
+
+class TestTailAgainstASeriesThatWentQuiet:
+    """The composer's claim has to hold when the source stopped answering
+    mid-day: a blank hourly amount is silence, not a dry hour."""
+
+    def test_hours_after_the_rain_claims_nothing(self):
+        """Rain to 17:00 and six unreported hours reads as the rain it recorded,
+        never as a dry evening the source never described."""
+        hourly = tuple(
+            WeatherHour(
+                at=datetime(2026, 12, 16, hour, 0, tzinfo=NYC),
+                condition=WeatherCondition.RAIN if hour < 18 else WeatherCondition.OVERCAST,
+                precipitation_mm=None if hour >= 18 else (1.0 if hour >= 12 else 0.0),
+            )
+            for hour in range(24)
+        )
+        _, line_two = compose_chip_lines(derive_major_weather(hourly))
+        assert line_two == "Wet at 5pm"
+        assert "dry" not in line_two.lower()
 
 
 class TestNoTimeWordsOnEventClause:

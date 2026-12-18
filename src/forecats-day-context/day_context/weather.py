@@ -326,8 +326,10 @@ def compose_chip_lines(major: MajorWeather) -> tuple[str, str]:
     phases, so the invariant — line one names the day's major weather — holds on
     every input.
 
-    Line two is the tail: what the day is doing at its end. Never empty. The one
-    place a time word appears.
+    Line two is the tail: the rain the day recorded, and the day's end when that
+    rain reached it. Never empty. The one place a time word appears. It claims no
+    dryness after the last recorded hour — an hour the source left blank is not a
+    dry hour — and it names no sky: a phase records what fell, not the cloud.
 
     The clause names at most two conditions — phases sharing a condition are
     merged first, and a sky prefix counts as one of the two — so no input can
@@ -407,16 +409,20 @@ def _phase_phrase(phase: PrecipitationPhase) -> str:
 def _tail(major: MajorWeather) -> str:
     if not major.phases:
         return "Dry throughout"
-    last = major.phases[-1]
-    hour = last.ends_at.hour
-    if hour < 12:
-        return f"Clearing by {_hour_label(hour)}"
-    if hour < 17:
-        return "Clearing by afternoon"
-    return f"{_CHIP_NOUNS[last.condition].lower()} continuing after dark"
+    # A phase is a run of hours that recorded precipitation, and it is the only
+    # fact about the day's end the composer has: an hour after the last one may
+    # be a blank the source never answered rather than a dry hour, so nothing
+    # here may claim the state of an hour the phases do not carry.
+    hour = major.phases[-1].ends_at.hour
+    if hour >= 23:
+        # A phase's `ends_at` opens its last hour, so rain recorded in hour 23
+        # covered the day's final hour however the rest of the series read.
+        return "Wet to the day's end"
+    return f"Wet at {_hour_label(hour)}"
 
 
 def _hour_label(hour: int) -> str:
+    """A 12-hour clock label. 0 is midnight and reads 12am, not 0am."""
     if hour == 0:
         return "12am"
     if hour < 12:

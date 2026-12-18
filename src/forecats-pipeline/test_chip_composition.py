@@ -148,13 +148,15 @@ def test_widest_unknown_event_clause_fits_budget():
 
 
 def test_widest_tail_fits_budget():
-    """The widest tail: the longest precipitating noun continuing after dark."""
+    """The widest tail the composer can produce. It names the day's end and no
+    condition: a phase records the water, not the sky after it."""
     result = major(
         WeatherCondition.THUNDERSTORM,
-        phase(WeatherCondition.THUNDERSTORM, 18, 22, pct=70),
+        phase(WeatherCondition.THUNDERSTORM, 20, 23, pct=70),
     )
     _, line_two = compose_chip_lines(result)
 
+    assert line_two == "Wet to the day's end"
     assert width(line_two) <= LINE_BUDGET_PX
 
 
@@ -164,13 +166,14 @@ def test_dry_throughout_fits_budget():
     assert width(line_two) <= LINE_BUDGET_PX
 
 
-def test_clearing_by_afternoon_fits_budget():
+def test_last_rain_tail_fits_budget():
     result = major(
         WeatherCondition.SNOW,
         phase(WeatherCondition.SNOW, 12, 15, pct=70),
     )
     _, line_two = compose_chip_lines(result)
 
+    assert line_two == "Wet at 3pm"
     assert width(line_two) <= LINE_BUDGET_PX
 
 

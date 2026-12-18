@@ -132,7 +132,7 @@ def test_a_day_is_the_sky_plus_whatever_the_feed_shows(new_york: Location):
     assert context.weather is not None
     assert context.weather.summary == "rain"
     assert context.weather.condition == WeatherCondition.RAIN
-    assert context.weather.forecast_words == "Rain · rain continuing after dark"
+    assert context.weather.forecast_words == "Rain · Wet to the day's end"
     assert context.weather.temperature_high_c == 7.5
     marked = {occasion.title: occasion.all_day for occasion in context.occasions}
     assert marked["Overlap A"] is False
@@ -165,7 +165,7 @@ def test_the_major_weather_is_derived_from_the_hours_and_the_lines_come_with_it(
     weather_today = context.weather
     assert weather_today is not None
     assert weather_today.condition == WeatherCondition.RAIN
-    assert weather_today.chip_lines == ("Rain", "rain continuing after dark")
+    assert weather_today.chip_lines == ("Rain", "Wet to the day's end")
     assert weather_today.phases == (
         PrecipitationPhase(
             condition=WeatherCondition.RAIN,
