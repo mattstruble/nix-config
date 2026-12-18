@@ -1,9 +1,7 @@
 # Provider A/B: what was measured, and which way it fell
 
-Two sources, two candidates each, run against each other rather than reasoned
-about. Where a number below is a measurement it says how it was taken; where
-a candidate could not be exercised for real, that is stated as the limitation
-it is.
+The candidates below were run against each other rather than reasoned about.
+Where a number below is a measurement it says how it was taken.
 
 ## The metric that matters here, and the one that does not
 
@@ -26,59 +24,7 @@ python 3.14.7), as the set of python packages in the runtime closure of
 
 Both calendar candidates are fully packaged, including the parts with native
 builds (`cryptography`, `protobuf`). **Closure size does not separate the two
-calendar candidates.** It does decide the weather question, where the standard
-library route costs nothing at all.
-
-## Weather: Open-Meteo over Home Assistant REST
-
-**Open-Meteo wins. Home Assistant REST is kept as the named fallback.**
-
-Probed live against `api.open-meteo.com` on 2026-11-16.
-
-| axis | Open-Meteo | Home Assistant REST |
-|---|---|---|
-| credential surface | none | a long-lived token, and the URL of the instance |
-| nix closure | 0 | 0 (standard library `urllib`) |
-| forecast horizon | 16 days, hard ceiling; `forecast_days=17` is HTTP 400 | whatever the configured integration emits — not a property of this code |
-| granularity | requested per variable, daily or hourly | whatever the configured integration emits |
-| "no data" vs "no precipitation" | **not carried by value**; carried by HTTP status and by whether the requested date appears as a row | carried by key presence in the forecast entry |
-
-The horizon row is the one that decides it. A Home Assistant `weather.*`
-entity is a proxy for an integration, so the number of days and the step size
-this module could rely on is a fact about whichever integration the host
-happens to have configured. Open-Meteo's ceiling is a published number that
-can be written down.
-
-The no-data row is the axis Home Assistant wins, and it is worth being exact
-about why it did not decide the contest. Open-Meteo answers a dry day with
-`0.0` and, in every response captured for this work, has never answered with
-`null` — including locations and model overrides chosen to try to provoke one.
-So within a response the two states are indistinguishable, and the only
-honest signal is row presence. That is a constraint the provider encodes
-(`weather_open_meteo.py` refuses a response that does not contain the
-requested date) rather than a reason to prefer the other candidate: Home
-Assistant wins the axis by having a shape that makes the distinction, and
-loses the axes above it.
-
-The decisive reason is the epic this ticket sits under: the point is to run
-without Home Assistant. A weather provider that needs a Home Assistant token
-has not moved anything off the host.
-
-**Why Home Assistant is kept rather than deleted:** a host that already runs
-it already has the data, needs no new egress, and pays nothing in nix. It
-loses on credential surface and on having no contract about horizon, not on
-being unable to answer.
-
-**What keeping it does and does not buy:** the pipeline stage that consumes a
-weather answer refuses any day carrying no hourly series, and a Home Assistant
-`weather.*` forecast entry publishes none, so wiring this provider into the
-chain would have it refused and moved past rather than reached.
-
-**Limitation, stated plainly:** the Home Assistant provider is tested against
-fixtures written from Home Assistant's documented `weather` entity shape. No
-token was used and no live instance was contacted. That proves the provider
-reads the documented contract and refuses where the contract is silent. It
-does not prove any running instance serves that shape.
+calendar candidates.**
 
 ## Calendar: ICS feed over the Google Events API
 

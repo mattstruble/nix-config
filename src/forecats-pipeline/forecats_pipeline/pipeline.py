@@ -634,11 +634,8 @@ def _resolve_day(args: argparse.Namespace, location: Location) -> date:
 def _weather_providers(args: argparse.Namespace, fetcher: HttpFetcher) -> list[WeatherProvider]:
     """The sky the run asks about.
 
-    Home Assistant is the named fallback where an instance already runs one;
-    this host has no credentials for it, so the path asks Open-Meteo alone
-    rather than pretending to have a second opinion. `--weather` replaces the
-    question entirely, which is the only way to draw a season outside the
-    92-days-back / 16-days-ahead window. The flag's label is mapped to the enum
+    `--weather` replaces the question entirely, which is the only way to draw
+    a season outside the 92-days-back / 16-days-ahead window. The flag's label is mapped to the enum
     here, the one boundary between the command line's strings and the typed
     values; the argparse choices and the enum's members are one list, so the
     mapping cannot drift from what the flag accepts.

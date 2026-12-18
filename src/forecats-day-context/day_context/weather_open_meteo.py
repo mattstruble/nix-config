@@ -1,9 +1,5 @@
-"""Open-Meteo as the weather source.
-
-Chosen over a Home Assistant proxy on three measured axes, recorded in
-A-B-PROVIDERS.md: it answers for 16 days ahead with no credential, it costs
-zero packages beyond the standard library, and its contract is fixed rather
-than whatever integration the host happens to have configured.
+"""Open-Meteo as the weather source: answers for 16 days ahead with no
+credential, and costs zero packages beyond the standard library.
 """
 
 from datetime import date, datetime

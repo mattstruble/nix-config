@@ -9,15 +9,10 @@ express "I could not look" as "there was nothing".
 
 The pipeline this package ships with is Open-Meteo for the sky, a Google
 Calendar ICS feed for the schedule, and the United States federal rules for
-names. The alternatives that lost that contest are in this package too, and
+names. The alternative that lost that contest is in this package too, and
 `A-B-PROVIDERS.md` records what was measured and which way it fell:
 
-    HomeAssistantWeatherProvider  weather/home-assistant   -- fallback
     GoogleEventsCalendarProvider  schedule/google-events   -- fallback
-
-The weather fallback is unreachable as wired: the pipeline refuses any weather
-day carrying no hourly series, and a Home Assistant `weather.*` forecast entry
-publishes none, so it would be moved past by the stage that consumes it.
 
 The Google fallback is deliberately not imported here. It is the only provider
 whose dependency closure is large enough to matter, and a fallback should not
@@ -55,7 +50,6 @@ from .weather import (
     derive_major_weather,
     weather_condition_from_wmo,
 )
-from .weather_home_assistant import HomeAssistantWeatherProvider
 from .weather_open_meteo import OpenMeteoWeatherProvider
 
 __all__ = [
@@ -70,7 +64,6 @@ __all__ = [
     "Fetched",
     "HolidayDay",
     "HolidayProvider",
-    "HomeAssistantWeatherProvider",
     "HttpFetcher",
     "IcsCalendarProvider",
     "Location",
