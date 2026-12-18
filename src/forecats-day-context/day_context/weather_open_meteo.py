@@ -174,6 +174,10 @@ def _hourly_rows(payload: dict, label: str, zone: ZoneInfo) -> tuple[WeatherHour
     codes = _column(block, "weather_code")
     probabilities = _column(block, "precipitation_probability")
     precipitation = _column(block, "precipitation")
+    n = len(times)
+    _check_hourly_column_length(block, "weather_code", n)
+    _check_hourly_column_length(block, "precipitation_probability", n)
+    _check_hourly_column_length(block, "precipitation", n)
 
     rows: list[WeatherHour] = []
     for index, stamp in enumerate(times):
@@ -197,6 +201,25 @@ def _hourly_rows(payload: dict, label: str, zone: ZoneInfo) -> tuple[WeatherHour
 def _column(block: dict, name: str) -> list:
     values = block.get(name)
     return values if isinstance(values, list) else []
+
+
+def _check_hourly_column_length(block: dict, name: str, expected: int) -> None:
+    """Refuse a column the source sent at a length that disagrees with `time`.
+
+    A column the source never sent (key absent or not a list) becomes `[]` in
+    `_column` and reads as silence — every hour blank, the source not
+    answering. A column sent at the wrong length is a provider change or
+    truncation that would shift readings to different hours; raising here
+    turns it into `FailureKind.MALFORMED` and the provider chain moves on.
+    """
+    values = block.get(name)
+    if not isinstance(values, list):
+        return
+    if len(values) != expected:
+        raise ValueError(
+            f"hourly column `{name}` has {len(values)} entries, "
+            f"expected {expected} to match `time`"
+        )
 
 
 def _whole(values: list, index: int) -> int | None:

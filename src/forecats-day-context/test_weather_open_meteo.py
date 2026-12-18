@@ -308,6 +308,52 @@ def test_an_answer_that_cannot_be_read_is_a_failed_fetch(stub_fetcher, new_york,
     assert CAPTURED_FIRST_DAY.isoformat() in outcome.reason
 
 
+@pytest.mark.parametrize(
+    "column,length",
+    [
+        pytest.param("precipitation", 23, id="short-precipitation"),
+        pytest.param("precipitation", 25, id="long-precipitation"),
+        pytest.param("precipitation_probability", 23, id="short-probability"),
+        pytest.param("precipitation_probability", 25, id="long-probability"),
+        pytest.param("weather_code", 23, id="short-weather-code"),
+        pytest.param("weather_code", 25, id="long-weather-code"),
+    ],
+)
+def test_an_hourly_column_whose_length_disagrees_with_time_is_refused(
+    stub_fetcher, new_york, column, length
+):
+    """A column sent at a different length than `time` is malformed: the rows
+    would carry hour labels from one array and readings from another."""
+    hours = _payload_with_hours(**{column: [3] * length})
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert outcome.kind is FailureKind.MALFORMED
+    assert "hourly rows" in outcome.reason
+
+
+def test_a_column_the_source_never_sent_stays_distinct_from_one_at_the_wrong_length(
+    stub_fetcher, new_york
+):
+    """A missing column is the source not answering — `None` readings, not a
+    malformed response. A column at the wrong length is refused."""
+    hours = _payload_with_hours()
+    del hours["hourly"]["precipitation"]
+    day = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    ).value
+
+    assert all(row.precipitation_mm is None for row in day.hourly)
+
+    hours = _payload_with_hours(precipitation=[0.0] * 23)
+    outcome = OpenMeteoWeatherProvider(stub_fetcher(payload=hours)).fetch_weather(
+        new_york, CAPTURED_FIRST_DAY
+    )
+
+    assert outcome.kind is FailureKind.MALFORMED
+
+
 def test_the_coordinates_asked_for_are_the_ones_the_place_carries(stub_fetcher, fixture_json):
     feed = stub_fetcher(payload=fixture_json("open-meteo-new-york.json"))
     tokyo = Location("Tokyo", 35.6895, 139.6917, "Asia/Tokyo")
