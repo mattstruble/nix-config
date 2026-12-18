@@ -7,6 +7,8 @@ provider failure could turn into an empty field.
 
 from datetime import UTC, date, datetime
 
+import pytest
+
 from conftest import (
     DAY,
     DAY_ICS,
@@ -332,6 +334,54 @@ def test_no_payload_is_filed_under_the_address_it_was_fetched_from():
     log.record("https://cloud.example.invalid/dav/public-calendars/token-abc123?export", "ics")
 
     assert sorted(log.bodies()) == ["api.open-meteo.com", "cloud.example.invalid"]
+
+
+@pytest.mark.parametrize(
+    ("for_day", "sunrise_at", "sunset_at"),
+    (
+        # Three days across the year, each with the sun times a New York source
+        # reports for it; the exact minutes are not the point, that sunrise
+        # follows 01:00 is.
+        (date(2026, 1, 15), (7, 13), (17, 4)),
+        (date(2026, 6, 12), (5, 26), (20, 31)),
+        (date(2026, 12, 12), (6, 57), (16, 35)),
+    ),
+)
+def test_the_nightly_hour_is_night_in_every_month(
+    new_york: Location, for_day: date, sunrise_at: tuple[int, int], sunset_at: tuple[int, int]
+):
+    """The nightly cron fires at 01:00 America/New_York and main() passes the
+    real clock as the panel time, and 01:00 precedes sunrise year-round in New
+    York — so every nightly reaches the night caption table, which is what the
+    published 2026-12-12 prompt shows ("moonlight thinning through high cloud").
+    """
+    panel_time = datetime(for_day.year, for_day.month, for_day.day, 1, 0, tzinfo=new_york.zone)
+    source_day = WeatherDay(
+        day=for_day,
+        condition=WeatherCondition.CLEAR,
+        temperature_min_c=1.0,
+        temperature_max_c=7.5,
+        precipitation_mm=0.0,
+        precipitation_probability_pct=0,
+        hourly=hourly_shape(for_day, condition=WeatherCondition.CLEAR),
+        sunrise=datetime(for_day.year, for_day.month, for_day.day, *sunrise_at, tzinfo=new_york.zone),
+        sunset=datetime(for_day.year, for_day.month, for_day.day, *sunset_at, tzinfo=new_york.zone),
+    )
+
+    context = build_day_context(
+        for_day,
+        new_york,
+        weather_providers=[
+            StubWeatherProvider(
+                "open-meteo", Fetched(value=source_day, source="open-meteo", fetched_at=panel_time)
+            )
+        ],
+        calendar_provider=ics_provider(),
+        assembled_at=panel_time.astimezone(UTC),
+    )
+
+    assert not isinstance(context, PipelineRefusal)
+    assert context.weather.is_daylight_at_panel_time is False
 
 
 def test_two_feeds_sharing_a_label_keep_their_own_bodies():
