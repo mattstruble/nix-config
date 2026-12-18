@@ -164,13 +164,16 @@ def test_the_fallback_sky_answers_and_the_primary_failure_stays_recorded(new_yor
     context = build_day_context(
         DAY,
         new_york,
-        weather_providers=[down("open-meteo", FailureKind.UNREACHABLE, "no route to host"), sky("home-assistant")],
+        weather_providers=[
+            down("open-meteo", FailureKind.UNREACHABLE, "no route to host"),
+            sky("hourly-fallback"),
+        ],
         calendar_provider=ics_provider(),
         assembled_at=MORNING,
     )
 
     assert context.weather is not None
-    assert context.weather.source == "home-assistant"
+    assert context.weather.source == "hourly-fallback"
     assert context.weather_refusals == ("open-meteo: unreachable: no route to host",)
 
 
@@ -180,7 +183,7 @@ def test_both_skies_down_refuses_and_names_every_cause(new_york: Location):
         new_york,
         weather_providers=[
             down("open-meteo", FailureKind.UNREACHABLE, "no route to host"),
-            down("home-assistant", FailureKind.UNAUTHORIZED, "token expired"),
+            down("hourly-fallback", FailureKind.UNAUTHORIZED, "token expired"),
         ],
         calendar_provider=ics_provider(),
         assembled_at=MORNING,
@@ -189,7 +192,7 @@ def test_both_skies_down_refuses_and_names_every_cause(new_york: Location):
     assert isinstance(refusal, PipelineRefusal)
     assert refusal.stage == "weather"
     assert "open-meteo: unreachable: no route to host" in refusal.reason
-    assert "home-assistant: unauthorized: token expired" in refusal.reason
+    assert "hourly-fallback: unauthorized: token expired" in refusal.reason
 
 
 def test_a_sky_that_did_not_report_precipitation_is_refused_not_dried_out(new_york: Location):
@@ -217,13 +220,13 @@ def test_a_sky_that_arrived_without_a_series_is_refused_not_shaped_by_the_render
     context = build_day_context(
         DAY,
         new_york,
-        weather_providers=[shapeless, sky("home-assistant")],
+        weather_providers=[shapeless, sky("hourly-fallback")],
         calendar_provider=ics_provider(),
         assembled_at=MORNING,
     )
 
     assert context.weather is not None
-    assert context.weather.source == "home-assistant"
+    assert context.weather.source == "hourly-fallback"
     assert context.weather_refusals == (
         "open-meteo: no_data: the source reported no hourly series for this day",
     )

@@ -69,6 +69,11 @@ it already has the data, needs no new egress, and pays nothing in nix. It
 loses on credential surface and on having no contract about horizon, not on
 being unable to answer.
 
+**What keeping it does and does not buy:** the pipeline stage that consumes a
+weather answer refuses any day carrying no hourly series, and a Home Assistant
+`weather.*` forecast entry publishes none, so wiring this provider into the
+chain would have it refused and moved past rather than reached.
+
 **Limitation, stated plainly:** the Home Assistant provider is tested against
 fixtures written from Home Assistant's documented `weather` entity shape. No
 token was used and no live instance was contacted. That proves the provider

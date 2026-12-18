@@ -15,6 +15,10 @@ names. The alternatives that lost that contest are in this package too, and
     HomeAssistantWeatherProvider  weather/home-assistant   -- fallback
     GoogleEventsCalendarProvider  schedule/google-events   -- fallback
 
+The weather fallback is unreachable as wired: the pipeline refuses any weather
+day carrying no hourly series, and a Home Assistant `weather.*` forecast entry
+publishes none, so it would be moved past by the stage that consumes it.
+
 The Google fallback is deliberately not imported here. It is the only provider
 whose dependency closure is large enough to matter, and a fallback should not
 be paid for by the pipeline that did not choose it.
