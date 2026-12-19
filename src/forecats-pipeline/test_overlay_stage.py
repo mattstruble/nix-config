@@ -165,7 +165,7 @@ def test_the_chip_fits_the_panel_at_the_widest_condition(width, height):
     """Auto-sizing keeps the longest wording whole: the chip it grows to still
     sits inside the panel at every rendered size."""
     font = ImageFont.truetype(str(FONT), overlay_stage._FONT_PX)
-    numbers_w = font.getlength("HI -100°")
+    numbers_w = font.getlength("HI -148°")
     words_w = font.getlength(longest_words())
 
     x, y, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
@@ -199,7 +199,7 @@ def test_the_two_fitted_columns_sum_inside_the_narrowest_panel(monkeypatch, tmp_
     monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
     overlay_forecast(panel, subject, font_path=FONT)
 
-    hi, lo = "HI -100°", "LO -100°"
+    hi, lo = "HI -148°", "LO -148°"
     numbers_w = max(measured[hi], measured[lo])
     words_w = max(measured[line] for line in subject.chip_lines)
 
@@ -236,7 +236,7 @@ def test_the_words_room_is_clamped_when_the_numbers_column_takes_it_all(monkeypa
     monkeypatch.setattr(overlay_stage, "fit_to_width", spy)
     overlay_forecast(panel, subject, font_path=FONT)
 
-    hi, lo = "HI -100°", "LO -100°"
+    hi, lo = "HI -148°", "LO -148°"
     numbers_w = max(measured[hi], measured[lo])
     words_w = max(measured[line] for line in subject.chip_lines)
 
@@ -270,7 +270,7 @@ def test_no_word_is_drawn_when_the_numbers_column_takes_the_budget(tmp_path):
     numbers_room = width - overlay_stage._FIXED_PX
     numbers_w = max(
         fit_to_width(line, FONT, overlay_stage._FONT_PX, numbers_room).getlength(line)
-        for line in ("HI -100°", "LO -100°")
+        for line in ("HI -148°", "LO -148°")
     )
     words_w = max(
         fit_to_width(line, FONT, overlay_stage._FONT_PX, 0).getlength(line)
@@ -294,7 +294,7 @@ def test_the_widest_bounded_numbers_line_keeps_the_chips_type_size():
     """Both bounds at the extremes `WeatherToday` admits: even that line keeps
     the chip's type size in the room the widest panel leaves."""
     budget = 1440 - overlay_stage._FIXED_PX
-    line = "HI -100°"
+    line = "HI -148°"
 
     font = fit_to_width(line, FONT, overlay_stage._FONT_PX, budget)
 
@@ -470,7 +470,7 @@ def test_the_days_bounds_are_the_only_numbers_the_chip_draws(monkeypatch):
     )
 
     numbers = [text for text, _, _ in _fitted_lines(monkeypatch, subject) if "°" in text]
-    assert numbers == ["HI 3°", "LO -2°"]
+    assert numbers == ["HI 37°", "LO 28°"]
 
 
 @pytest.mark.parametrize("daylight", [True, False], ids=["day", "night"])

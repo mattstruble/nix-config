@@ -131,10 +131,15 @@ def overlay_forecast(
     return _as_png(canvas)
 
 
+def _degrees_f(celsius: float) -> int:
+    # The card is read in Fahrenheit; every value upstream is Celsius and stays so.
+    return round(celsius * 9 / 5 + 32)
+
+
 def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> None:
     width, height = canvas.size
-    hi = f"HI {round(weather.temperature_high_c)}°"
-    lo = f"LO {round(weather.temperature_low_c)}°"
+    hi = f"HI {_degrees_f(weather.temperature_high_c)}°"
+    lo = f"LO {_degrees_f(weather.temperature_low_c)}°"
     line_one = weather.chip_lines[0]
     line_two = weather.chip_lines[1]
 
