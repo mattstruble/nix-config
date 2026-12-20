@@ -2018,6 +2018,12 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # monitoring/ PrometheusRule carrying the release label this cluster's
             # Prometheus selects rules by.
             label_all cert-manager "true" ${k8sDir}/manifests/cert-manager-servicemonitor.yaml > "$T/cert-manager-wildcard-sm.json"
+            # The egress policy is a namespaced object in cert-manager/, so it
+            # joins this pass rather than a new prune group — and first in the
+            # bundle the pass applies, because a namespace no policy selects is
+            # DEFAULT ALLOW and a policy landing after the workloads would leave
+            # them open until the next activation.
+            label_all cert-manager "true" ${k8sDir}/manifests/cert-manager-networkpolicy.yaml > "$T/cert-manager-netpol.json"
             label_all monitoring "true" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/monitoring-wildcard-alerts.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
@@ -2085,6 +2091,7 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             [ -s "$T/gpu-charts.json" ] || { echo "error: rendered gpu-charts.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-crds.json" ] || { echo "error: rendered cert-manager-crds.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager.json" ] || { echo "error: rendered cert-manager.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-netpol.json" ] || { echo "error: rendered cert-manager-netpol.json is empty" >&2; exit 1; }
             # The bundle guards cannot see these two: cluster.yaml and
             # kube-system.yaml stay non-empty on kps documents when a
             # cert-manager split matches nothing.
@@ -2363,7 +2370,7 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                     "$T/monitoring-grafana-tls.json" \
                     "$T/monitoring-dashboards.json" > "$T/monitoring.yaml" \
                 && cat "$T/default-ai.json" "$T/default-litellm-keys.json" > "$T/default.yaml" \
-                && cat "$T/cert-manager.json" "$T/cert-manager-wildcard-sm.json" "$T/cert-manager-cf-token.json" > "$T/cert-manager-final.json" \
+                && cat "$T/cert-manager-netpol.json" "$T/cert-manager.json" "$T/cert-manager-wildcard-sm.json" "$T/cert-manager-cf-token.json" > "$T/cert-manager-final.json" \
                 && $KCTL apply --server-side --force-conflicts -f "$T/crds.json" \
                 && $KCTL apply --server-side --force-conflicts -f "$T/cert-manager-crds.json" \
                 && apply_pruned "$SEL_CLUSTER" "" "$T/cluster.yaml" \

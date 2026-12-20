@@ -1,0 +1,91 @@
+# Bounds every pod in cert-manager/ — controller, cainjector and webhook, which
+# together hold cluster-scope create/update/delete on core Secrets — to the
+# egress those three actually make.
+#
+# No object here names a namespace: the cert-manager pass supplies it with -n
+# (nix/services/k3s.nix), where the managed-by and prune-group labels are
+# stamped on.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cert-manager-egress
+  labels:
+    app.kubernetes.io/part-of: cert-manager
+spec:
+  # Every pod in the namespace rather than the three component labels, so a pod
+  # a future upgrade adds is bounded the day it lands instead of when someone
+  # extends this selector.
+  podSelector: {}
+  # Egress only, deliberately. The API server dials cert-manager-webhook on its
+  # serving port and both webhook configurations ship failurePolicy: Fail, so an
+  # ingress rule that named the wrong peer would not merely leak — it would
+  # reject every admission in the cluster, cert-manager's own Certificate
+  # included. The API server is also the one peer no selector here can express:
+  # it dials from the host network, so no pod or namespace selector matches it,
+  # and its address is a DHCP lease rather than a CIDR this file may own.
+  policyTypes:
+    - Egress
+  egress:
+    # The cluster resolver: every address below is reached by name first
+    # (kubernetes.default.svc, the ACME directory, the Cloudflare API), and
+    # coredns is the only thing that resolves them.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The API server, on both halves of the path an in-cluster client walks:
+    # 10.43.0.1 is the kubernetes Service's ClusterIP — kube-proxy's first
+    # address in the service CIDR — and the node's :6443 is what it is DNATed
+    # to. Which of those two destinations kube-router matches is not knowable
+    # from here, so both are listed; the ClusterIP half stays a /32, because the
+    # whole service CIDR on 443 would reopen Traefik's ClusterIP, which routes by
+    # SNI to every dashboard the rule below fences off. Both are internal, so
+    # without them the except list below would strand all three components, whose
+    # only credential is the cluster API.
+    - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+      ports:
+        - protocol: TCP
+          port: 443
+    # 10.0.0.0/24 is the LAN mjolnir holds its address on (10.0.0.4 today, with
+    # a static 10.0.0.168 planned in nix/hosts/mjolnir/default.nix); the /24
+    # rather than the /32 so that move does not silently cut the controllers off
+    # from the API server.
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/24
+      ports:
+        - protocol: TCP
+          port: 6443
+    # TCP/443 anywhere EXCEPT the internal estate: the two outbound calls are
+    # certificate issuance (the ACME CA) and the DNS-01 records (the Cloudflare
+    # API). Both are anycast services whose addresses change and whose hostnames
+    # kube-router cannot express in a policy, so a /32 list would rot silently
+    # exactly when a renewal is due. The except clauses are what make this a
+    # boundary rather than a port opening: a compromised controller — one whose
+    # ClusterRole can read and delete every Secret in the cluster — must not
+    # reach the internal 443 estate (the UniFi controller, the NAS, every
+    # dashboard) where no UniFi edge policy applies. 10.42.0.0/16 is the pod
+    # CIDR, 10.43.0.0/16 the service CIDR, both k3s defaults.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
