@@ -158,6 +158,12 @@ let
   # foot of the file read one list.
   pruneAllowlist = [
     "core/v1/ConfigMap" "core/v1/Secret" "core/v1/Service" "core/v1/PersistentVolumeClaim" "core/v1/Pod" "core/v1/Endpoints"
+    # The kubelet-monitoring ServiceAccount joins the monitoring prune pass,
+    # where a missing entry would leave a deleted SA standing; the local PVs
+    # and the nvidia RuntimeClass are applied by k3s' manifest loader, and are
+    # listed because the repo owns them and a kind missing here is never
+    # pruned by any pass.
+    "core/v1/PersistentVolume" "core/v1/ServiceAccount" "node.k8s.io/v1/RuntimeClass"
     "apps/v1/Deployment" "apps/v1/DaemonSet" "apps/v1/StatefulSet" "apps/v1/ReplicaSet"
     "batch/v1/Job" "batch/v1/CronJob" "networking.k8s.io/v1/Ingress" "networking.k8s.io/v1/NetworkPolicy"
     "rbac.authorization.k8s.io/v1/ClusterRole" "rbac.authorization.k8s.io/v1/ClusterRoleBinding"
@@ -2724,11 +2730,16 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
         done
       '';
 
-    # An allowlist entry kubectl cannot match deletes nothing and says nothing,
-    # so this reads the apiVersions the manifests write rather than a second list
-    # of the groups they are supposed to be. A green run covers only the entries
-    # whose Kind a manifest carries: a chart's Middleware, and every kind no
-    # manifest in k8s/manifests/ writes, is outside what it asserts.
+    # --prune-allowlist replaces rather than extends kubectl's default allowlist,
+    # so a Kind no entry names is never pruned by any pass. This reads the
+    # (apiVersion, Kind) pairs under k8s/manifests/ — .yaml and .yml at any
+    # depth, the items of a kind: List included, the shape label_all labels —
+    # rather than a second list of the groups they are supposed to be, and
+    # asserts both directions: every pair has an entry matching
+    # group/version/Kind exactly, and every entry whose Kind a pair carries
+    # matches one it writes. An entry that is not exactly three non-empty
+    # slash-separated segments fails the build instead of matching nothing. A
+    # green run claims nothing about kinds only charts render.
     checks.prune-allowlist-api-groups = pkgs.runCommand "prune-allowlist-api-groups-check" {
       manifests = k8sDir + "/manifests";
       allowlist = builtins.toFile "prune-allowlist.txt" (lib.concatStringsSep "\n" pruneAllowlist);
@@ -2737,23 +2748,48 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
       YQ="${pkgs.yq}/bin/yq"
       JQ="${pkgs.jq}/bin/jq"
 
-      pairs="$($YQ -r 'select(.apiVersion != null and .kind != null) | .apiVersion + " " + .kind' "$manifests"/*.yaml)"
+      pairs="$(find "$manifests" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 |
+        xargs -0 -r "$YQ" -r '
+          select(.apiVersion != null and .kind != null)
+          | if .kind == "List"
+            then .items[]? | select(.apiVersion != null and .kind != null) | .apiVersion + " " + .kind
+            else .apiVersion + " " + .kind
+            end')"
+      [ -n "$pairs" ] || { echo "error: no YAML manifests found under $manifests" >&2; exit 1; }
 
       # "v1" and "core/v1" name one group; the allowlist spells the core group
       # out, so both are normalised to it before they are compared.
       $JQ -rn --arg pairs "$pairs" --rawfile allowlist "$allowlist" '
         ($pairs | split("\n") | map(select(length > 0))
-          | map(split(" ") | { id: (.[0] | if contains("/") then . else "core/" + . end), kind: .[1] })) as $manifest
-        | ($allowlist | split("\n") | map(select(length > 0))) as $allow
-        | [ $allow[]
-            | split("/") as $entry
+          | map(split(" ") | { id: (.[0] | if contains("/") then . else "core/" + . end), kind: .[1] })
+          | unique_by(.id + " " + .kind)) as $manifest
+        | ($allowlist | split("\n") | map(select(length > 0) | split("/"))) as $allow
+        | ($allow | map(select(length != 3 or any(.[]; length == 0)))) as $malformed
+        | ($allow | map(select(length == 3 and all(.[]; length > 0)))) as $entries
+        | ([ $entries[]
+            | . as $entry
             | select(any($manifest[]; .kind == $entry[2]))
             | select(any($manifest[]; .kind == $entry[2] and .id == ($entry[0] + "/" + $entry[1])) | not)
-            | $entry | join("/") ]
-        | if length == 0 then empty else error(
-            "PRUNE_ALLOWLIST entries no manifest in k8s/manifests/ writes: " + join(", ")
-            + " — kubectl matches an allowlist entry on group/version/Kind exactly, so these are never pruned"
-          ) end
+            | $entry | join("/") ]) as $stale
+        | ([ $manifest[]
+            | . as $m
+            | select(($entries | map(select((.[0] + "/" + .[1]) == $m.id and .[2] == $m.kind)) | length) == 0)
+            | $m.id + "/" + $m.kind ]) as $unlisted
+        | ([ (if ($malformed | length) > 0 then
+                "PRUNE_ALLOWLIST entries that are not exactly group/version/Kind: "
+                  + ($malformed | map(join("/")) | join(", "))
+                  + " — kubectl matches an entry on exactly three non-empty slash-separated segments, so these match nothing"
+              else empty end),
+              (if ($stale | length) > 0 then
+                "PRUNE_ALLOWLIST entries no manifest in k8s/manifests/ writes: " + ($stale | join(", "))
+                  + " — kubectl matches an allowlist entry on group/version/Kind exactly, so these are never pruned"
+              else empty end),
+              (if ($unlisted | length) > 0 then
+                "Kinds written under k8s/manifests/ that PRUNE_ALLOWLIST does not list: " + ($unlisted | join(", "))
+                  + " — --prune-allowlist replaces rather than extends the default allowlist, so a Kind absent from the array is never pruned by any pass"
+              else empty end) ]
+          | select(length > 0)
+          | error(join("\n")))
       ' > "$out"
     '';
     };
