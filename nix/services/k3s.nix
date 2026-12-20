@@ -1829,6 +1829,12 @@ in
             SEL_ROBOROCK="$MANAGED,mjolnir/prune-group=roborock"
             SEL_FORECATS="$MANAGED,mjolnir/prune-group=forecats"
             SEL_CERT_MANAGER="$MANAGED,mjolnir/prune-group=cert-manager"
+            # The wildcard cert's three CR instances join no scope bundle: applied
+            # with the cluster/kube-system passes they would be created before the
+            # cert-manager webhook can admit them, so each scope carries its own
+            # group and both halves wait behind the gate in the apply chain.
+            SEL_CERT_MANAGER_OBJECTS_CLUSTER="$MANAGED,mjolnir/prune-group=cert-manager-objects-cluster"
+            SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM="$MANAGED,mjolnir/prune-group=cert-manager-objects-kube-system"
             PRUNE_ALLOWLIST=(
 ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             )
@@ -1999,12 +2005,14 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             label_all kube-system "true" "$T/cert-manager-kube-system.yaml" > "$T/cert-manager-kube-system.json"
             label_all cluster "true" "$T/cert-manager-cluster.yaml" > "$T/cert-manager-cluster.json"
             # The wildcard cert (k8s/manifests/wildcard-cert.yaml), split by kind so
-            # each document joins the pass owning its scope. Not the
-            # services.k3s.manifests set: k3s applies that at node start, before this
-            # oneshot has installed the cert-manager CRDs, and it sits outside every
-            # prune pass.
-            label_all cluster ".kind == \"ClusterIssuer\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cluster-wildcard-issuer.json"
-            label_all kube-system ".kind == \"Certificate\" or .kind == \"TLSStore\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/kube-system-wildcard.json"
+            # each document joins a pass that can place it; each half carries its
+            # own prune group (SEL_CERT_MANAGER_OBJECTS_CLUSTER /
+            # SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM) because the two apply passes
+            # must not share a selector. Not the services.k3s.manifests set: k3s
+            # applies that at node start, before this oneshot has installed the
+            # cert-manager CRDs, and it sits outside every prune pass.
+            label_all cert-manager-objects-cluster ".kind == \"ClusterIssuer\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-cluster.json"
+            label_all cert-manager-objects-kube-system ".kind == \"Certificate\" or .kind == \"TLSStore\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-kube-system.json"
             # The ServiceMonitor stands in cert-manager/ to select the cert-manager
             # controller Service in its own namespace; the renewal alerts are a
             # monitoring/ PrometheusRule carrying the release label this cluster's
@@ -2064,9 +2072,9 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                 forecats_skip "the ai render carries no ${swapk8sSpecsName} ConfigMap, which is where the claimer's wake reads the pod specs it creates a model from"
               fi
             fi
-            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cert-manager-cluster.json" "$T/cluster-wildcard-issuer.json" > "$T/cluster.yaml"
+            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cert-manager-cluster.json" > "$T/cluster.yaml"
             cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" "$T/monitoring-wildcard-alerts.json" > "$T/monitoring-static.json"
-            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" "$T/kube-system-wildcard.json" > "$T/kube-system.yaml"
+            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" > "$T/kube-system.yaml"
             # Last line of defense: every apply pass reads one of these
             # bundles; an empty one means the render produced nothing for
             # that scope and the prune pass would delete it.
@@ -2086,8 +2094,8 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # on kps/cert-manager documents when a wildcard split matches nothing, so
             # each is guarded on its own — an empty one would let the prune pass delete
             # the live object.
-            [ -s "$T/cluster-wildcard-issuer.json" ] || { echo "error: rendered cluster-wildcard-issuer.json is empty" >&2; exit 1; }
-            [ -s "$T/kube-system-wildcard.json" ] || { echo "error: rendered kube-system-wildcard.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-objects-cluster.json" ] || { echo "error: rendered cert-manager-objects-cluster.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-objects-kube-system.json" ] || { echo "error: rendered cert-manager-objects-kube-system.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-wildcard-sm.json" ] || { echo "error: rendered cert-manager-wildcard-sm.json is empty" >&2; exit 1; }
             [ -s "$T/monitoring-wildcard-alerts.json" ] || { echo "error: rendered monitoring-wildcard-alerts.json is empty" >&2; exit 1; }
             # The last two guards skip their own pass instead of failing the
@@ -2364,6 +2372,31 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                 && apply_pruned "$SEL_GPU" "gpu" "$T/gpu-charts.json" \
                 && apply_pruned "$SEL_KUBE_SYSTEM" "kube-system" "$T/kube-system.yaml" \
                 && apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager-final.json" \
+                && {
+                      # The gate: both webhook configurations ship with
+                      # failurePolicy: Fail and no caBundle, and the cainjector —
+                      # a separate Deployment from the controller — fills the
+                      # bundle from cert-manager/cert-manager-webhook-ca at
+                      # runtime, so a create before injection is rejected by the
+                      # validating webhook (cert-manager.io */*, CREATE/UPDATE).
+                      # The caBundles gate rather than the controller's Ready
+                      # because Ready says nothing about whether the cainjector
+                      # has run; both are checked because the mutating webhook
+                      # intercepts the CertificateRequests the controller mints
+                      # for the Certificate.
+                      CM_MUT_CA="$($KCTL get mutatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
+                      CM_VAL_CA="$($KCTL get validatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
+                      if [ -n "$CM_MUT_CA" ] && [ -n "$CM_VAL_CA" ]; then
+                        # Each prune pass's selector matches only that pass's
+                        # kinds — one group per split above — so neither pass
+                        # can delete the other's object.
+                        apply_pruned "$SEL_CERT_MANAGER_OBJECTS_CLUSTER" "" "$T/cert-manager-objects-cluster.json" \
+                          && apply_pruned "$SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM" "kube-system" "$T/cert-manager-objects-kube-system.json"
+                      else
+                        echo "cert-manager: waiting for the webhook caBundles to be injected (the apply chain retries)" >&2
+                        false
+                      fi
+                    } \
                 && {
                       # The forecats pass is the second pass whose failure does
                       # not abort the activation, and unlike wiki it sits in the

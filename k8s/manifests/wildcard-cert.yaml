@@ -1,8 +1,10 @@
 # The cluster-wide default TLS certificate for *.local.struble.app, in three
-# objects that nix/services/k3s.nix splits across the apply passes owning each
-# scope: the ClusterIssuer is cluster-scoped, the Certificate and the TLSStore
-# are namespaced into kube-system (traefik's namespace). No document carries
-# metadata.namespace — the apply's -n places them.
+# objects that nix/services/k3s.nix splits by scope: the ClusterIssuer is
+# cluster-scoped, the Certificate and the TLSStore are namespaced into
+# kube-system (traefik's namespace). No document carries metadata.namespace —
+# the apply's -n places them. All three carry cert-manager-objects prune
+# groups — one per scope — and are applied only once the cert-manager webhook
+# can admit them, so they ride no scope bundle.
 #
 # Owner-performed gate after merge (CI has no cluster): once the Certificate is
 # Ready, `openssl s_client -connect <mjolnir>:443 -servername
