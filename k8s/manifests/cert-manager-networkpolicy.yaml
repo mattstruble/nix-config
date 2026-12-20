@@ -20,9 +20,12 @@ spec:
   # serving port and both webhook configurations ship failurePolicy: Fail, so an
   # ingress rule that named the wrong peer would not merely leak — it would
   # reject every admission in the cluster, cert-manager's own Certificate
-  # included. The API server is also the one peer no selector here can express:
-  # it dials from the host network, so no pod or namespace selector matches it,
-  # and its address is a DHCP lease rather than a CIDR this file may own.
+  # included. The API server is also the one peer no pod or namespace selector
+  # here can match — it dials from the host network — and the only ipBlock that
+  # would match its source on this single-node cluster is the pod CIDR, which
+  # admits every pod in the cluster to the webhook's serving port and is exactly
+  # what the except list below fences off; ingress was left open rather than
+  # pinned to a peer that would either leak or reject every admission.
   policyTypes:
     - Egress
   egress:
