@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Check - and optionally repair - the sha256 pins of the Helm chart tarballs
-# fetched with fetchurl in nix/services/k3s.nix.
+# Check - and optionally repair - the sha256 pins of the vendored chart
+# artifacts fetched with fetchurl in nix/services/k3s.nix.
 #
 #   ./scripts/chart-hashes.sh                        # check every pin
 #   ./scripts/chart-hashes.sh --fix --against HEAD   # repair only pins whose URL
@@ -10,7 +10,7 @@
 # Why: Renovate's nix manager only understands flake inputs, so a chart bump
 # arrives as a new URL carrying the OLD hash, and the PR cannot go green until
 # someone recomputes it. `pkgs.fetchurl`'s sha256 is the plain hash of the
-# downloaded file (verified against all three current pins), so recomputing it
+# downloaded file (verified against every pin in the tree), so recomputing it
 # needs curl and sha256sum rather than a Nix evaluation - which matters because
 # nothing in CI reliably forces these derivations anyway.
 #
@@ -54,12 +54,27 @@ pins() {
 }
 
 # Download an asset and return its sha256, refusing anything that is not the
-# gzip tarball a Helm chart is. A 404 page hashes just fine, so the HTTP status
-# alone is not enough.
+# artifact the pin's URL names: a chart tarball carries the gzip magic, a
+# release manifest is a YAML document stream. A 404 page hashes just fine -
+# github.com's 404 is HTML and an expired signed asset URL answers XML - so
+# the HTTP status alone is not enough.
 asset_hash() {
   local url=$1 out=$2
   curl -sSL --fail --connect-timeout 10 --max-time 300 -o "$out" "$url" || return 1
-  [ "$(head -c2 "$out" | od -An -tx1 | tr -d ' \n')" = "1f8b" ] || return 1
+  case "$url" in
+    *.tgz)
+      [ "$(head -c2 "$out" | od -An -tx1 | tr -d ' \n')" = "1f8b" ] || return 1
+      ;;
+    *.yaml)
+      # The two shapes an error page takes here both start with '<'; a manifest
+      # that is neither is not this pin's artifact either.
+      [ "$(head -c1 "$out")" != "<" ] || return 1
+      grep -q '^apiVersion:' "$out" || return 1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
   sha256sum "$out" | cut -d' ' -f1
 }
 

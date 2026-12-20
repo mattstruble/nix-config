@@ -1169,6 +1169,36 @@ in
               --namespace ${namespace} > $out/rendered.yaml
           ''
       ) monitoringCharts;
+
+      # ── cert-manager (ACME certificate issuance) ──────────────────────
+      # Let's Encrypt is the ACME server a later ClusterIssuer will name;
+      # nothing here configures one.
+      #
+      # Vendored as the upstream release manifest, not a chart tarball, because
+      # that is all cert-manager publishes on GitHub: the v1.22.0 release's only
+      # assets are cert-manager.yaml and cert-manager.crds.yaml. Its chart repo
+      # (charts.cert-manager.org) is a URL shape every pin mechanism here is
+      # blind to - chart-hashes.sh's pins() and renovate-config-check's CHART
+      # pattern match GitHub release URLs, and the vendored-chart custom
+      # manager resolves through github-releases - so a pin there would be a
+      # hash no check recomputes and a version no update proposes. The release
+      # manifest is also the artifact upstream validates for `kubectl apply`
+      # itself, so there is no helm render of our own that could drift from it.
+      #
+      # cert-manager.crds.yaml is deliberately not pinned as well: its six CRDs
+      # are the same six this manifest carries inline, and a second pin of one
+      # version is one dependency to Renovate but two pins to the tree-side
+      # count renovate-config-check compares them against.
+      #
+      # CRD-first apply: the activation pass splits the CustomResourceDefinition
+      # documents out and applies them server-side before the controller, the
+      # same treatment as the kps CRDs, because clusterissuers, issuers and
+      # challenges each exceed the 262144-byte client-side last-applied
+      # annotation.
+      certManagerManifest = pkgs.fetchurl {
+        url = "https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml";
+        sha256 = "31988d40b809e2a07393c3fbcb954601bc262fb50e2c6bfb394f8acf57a348fd"; # pragma: allowlist secret
+      };
     in
     {
       options.services.k3s.appChartValues = lib.mkOption {
@@ -1572,6 +1602,9 @@ in
           ({
             # kps chart (fetched .tgz) — rendered at activation, not build time.
             kpsChart = kpsChart;
+            # cert-manager release manifest (fetched YAML) — split and applied
+            # at activation, not build time.
+            certManagerManifest = certManagerManifest;
             # Applied only from inside the oneshot's script string below, so
             # nothing else in the closure would build it (see the note above).
             forecatsClaimsManifest = forecatsClaimManifest;
@@ -1619,6 +1652,7 @@ in
             CURL="${scrapeCurl}"
             HELM="${pkgs.kubernetes-helm}/bin/helm"
             KPS_CHART="${kpsChart}"
+            CERT_MANAGER_MANIFEST="${certManagerManifest}"
             KPS_VALUES_SRC="${k8sDir}/apps/monitoring/values/kube-prometheus-stack.yaml"
             ENVSUBST="${pkgs.envsubst}/bin/envsubst"
             TAR="${pkgs.gnutar}/bin/tar"
@@ -1737,6 +1771,7 @@ in
             SEL_WIKI="$MANAGED,mjolnir/prune-group=wiki"
             SEL_ROBOROCK="$MANAGED,mjolnir/prune-group=roborock"
             SEL_FORECATS="$MANAGED,mjolnir/prune-group=forecats"
+            SEL_CERT_MANAGER="$MANAGED,mjolnir/prune-group=cert-manager"
             # Kinds a prune pass may delete. kubectl's default allowlist has
             # no CRs, so the monitoring.coreos.com kinds must be listed. Nor a
             # CronJob: a kind missing here is never pruned, so a CronJob deleted
@@ -1913,6 +1948,20 @@ in
             label_all monitoring ".kind == \"List\" or .metadata.namespace == \"monitoring\"" "$T/kps-rendered.yaml" > "$T/monitoring-kps.json"
             label_all kube-system ".metadata.namespace == \"kube-system\"" "$T/kps-rendered.yaml" > "$T/kube-system-kps.json"
             label_all cluster ".kind != \"List\" and .metadata.namespace == null" "$T/kps-rendered.yaml" > "$T/cluster-kps.json"
+            # cert-manager: split by the namespaces the vendored manifest bakes
+            # into its objects — cert-manager/ (the workloads), kube-system/
+            # (the leader-election RBAC the controllers point at with
+            # --leader-election-namespace), and cluster scope (the Namespace
+            # object, the ClusterRoles/bindings and the two webhook
+            # configurations) — each joining the pass that owns that scope.
+            $YQ -y 'select(.kind == "CustomResourceDefinition")' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-crds.yaml"
+            $YQ -y 'select(.kind != "CustomResourceDefinition" and .metadata.namespace == "cert-manager")' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-ns.yaml"
+            $YQ -y 'select(.kind != "CustomResourceDefinition" and .metadata.namespace == "kube-system")' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-kube-system.yaml"
+            $YQ -y 'select(.kind != "CustomResourceDefinition" and .metadata.namespace == null)' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-cluster.yaml"
+            label_managed "$T/cert-manager-crds.yaml" > "$T/cert-manager-crds.json"
+            label_all cert-manager "true" "$T/cert-manager-ns.yaml" > "$T/cert-manager.json"
+            label_all kube-system "true" "$T/cert-manager-kube-system.yaml" > "$T/cert-manager-kube-system.json"
+            label_all cluster "true" "$T/cert-manager-cluster.yaml" > "$T/cert-manager-cluster.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
             # extracting only the binding left the roleRef dangling when the
@@ -1966,9 +2015,9 @@ in
                 forecats_skip "the ai render carries no ${swapk8sSpecsName} ConfigMap, which is where the claimer's wake reads the pod specs it creates a model from"
               fi
             fi
-            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" > "$T/cluster.yaml"
+            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cert-manager-cluster.json" > "$T/cluster.yaml"
             cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" > "$T/monitoring-static.json"
-            cat "$T/kube-system-kps.json" > "$T/kube-system.yaml"
+            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" > "$T/kube-system.yaml"
             # Last line of defense: every apply pass reads one of these
             # bundles; an empty one means the render produced nothing for
             # that scope and the prune pass would delete it.
@@ -1977,6 +2026,13 @@ in
             [ -s "$T/kube-system.yaml" ] || { echo "error: rendered kube-system.yaml is empty" >&2; exit 1; }
             [ -s "$T/default-ai.json" ] || { echo "error: rendered default-ai.json is empty" >&2; exit 1; }
             [ -s "$T/gpu-charts.json" ] || { echo "error: rendered gpu-charts.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-crds.json" ] || { echo "error: rendered cert-manager-crds.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager.json" ] || { echo "error: rendered cert-manager.json is empty" >&2; exit 1; }
+            # The bundle guards cannot see these two: cluster.yaml and
+            # kube-system.yaml stay non-empty on kps documents when a
+            # cert-manager split matches nothing.
+            [ -s "$T/cert-manager-cluster.json" ] || { echo "error: rendered cert-manager-cluster.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-kube-system.json" ] || { echo "error: rendered cert-manager-kube-system.json is empty" >&2; exit 1; }
             # The last two guards skip their own pass instead of failing the
             # generation: wiki and forecats are optional services, and each owns
             # an apply pass that can be left out of this run whole. forecats is
@@ -2023,6 +2079,7 @@ in
               $KCTL get namespace wiki >/dev/null 2>&1 || $KCTL create namespace wiki
               $KCTL get namespace roborock >/dev/null 2>&1 || $KCTL create namespace roborock
               $KCTL get namespace ${forecatsNamespace} >/dev/null 2>&1 || $KCTL create namespace ${forecatsNamespace}
+              $KCTL get namespace cert-manager >/dev/null 2>&1 || $KCTL create namespace cert-manager
               # The one signal in this stack that tells a wiped wiki from a
               # fresh one: the install record present, the datadir marker absent.
               #
@@ -2123,6 +2180,16 @@ in
               # allows a PVC. A namespace no policy selects is DEFAULT ALLOW, so
               # this label is the enforcement rather than the intent.
               $KCTL label namespace ${forecatsNamespace} pod-security.kubernetes.io/enforce=restricted --overwrite
+              # cert-manager is `restricted`, and that is a measurement rather
+              # than an aspiration: all three Deployments in the vendored
+              # v1.22.0 manifest set runAsNonRoot, the RuntimeDefault seccomp
+              # profile, allowPrivilegeEscalation: false, drop ALL and a
+              # read-only root filesystem, and none of them carries a hostPath,
+              # hostPort or hostNetwork — the shapes that cost roborock its
+              # enforce label. Enforcing means a future upgrade whose pod stops
+              # meeting that is refused at admission instead of running; the
+              # old ReplicaSet keeps serving until a human decides.
+              $KCTL label namespace cert-manager pod-security.kubernetes.io/enforce=restricted --overwrite
               # Migration: older deploys applied three kubernetes-system
               # PrometheusRules (controller-manager/kube-proxy/scheduler) that
               # are now disabled in values. They carry no managed label, so
@@ -2227,11 +2294,13 @@ in
                     "$T/monitoring-dashboards.json" > "$T/monitoring.yaml" \
                 && cat "$T/default-ai.json" "$T/default-litellm-keys.json" > "$T/default.yaml" \
                 && $KCTL apply --server-side --force-conflicts -f "$T/crds.json" \
+                && $KCTL apply --server-side --force-conflicts -f "$T/cert-manager-crds.json" \
                 && apply_pruned "$SEL_CLUSTER" "" "$T/cluster.yaml" \
                 && apply_pruned "$SEL_DEFAULT" "${modelNamespace}" "$T/default.yaml" \
                 && apply_pruned "$SEL_MONITORING" "monitoring" "$T/monitoring.yaml" \
                 && apply_pruned "$SEL_GPU" "gpu" "$T/gpu-charts.json" \
                 && apply_pruned "$SEL_KUBE_SYSTEM" "kube-system" "$T/kube-system.yaml" \
+                && apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager.json" \
                 && {
                       # The forecats pass is the second pass whose failure does
                       # not abort the activation, and unlike wiki it sits in the

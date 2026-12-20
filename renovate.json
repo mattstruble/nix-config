@@ -41,6 +41,19 @@
       "versioningTemplate": "semver",
       "depNameTemplate": "{{{archive}}}",
       "extractVersionTemplate": "^{{{archive}}}-(?<version>[0-9][^/]*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "The vendored cert-manager release manifest in nix/services/k3s.nix. cert-manager publishes no chart tarball on GitHub releases, so the vendored artifact is the release's own cert-manager.yaml; its URL carries the tag as `v<version>` with no chart-name prefix, which is why this is a second manager and not a second pattern in the manager above - that one's depNameTemplate names the archive, and this tag has none. The capture keeps the tag's `v` prefix so the substituted version matches the tag form the URL carries.",
+      "managerFilePatterns": [
+        "nix/services/k3s.nix"
+      ],
+      "matchStrings": [
+        "url = \"https://github\\.com/(?<packageName>[^\"]+?)/releases/download/(?<currentValue>v?\\d+\\.\\d+\\.\\d+)/[^\"]+\";"
+      ],
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "semver",
+      "depNameTemplate": "{{{packageName}}}"
     }
   ],
   "packageRules": [
