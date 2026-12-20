@@ -139,6 +139,46 @@ let
   # the module so the check at the foot of the file is given the same tree the
   # render derivations are, rather than a second copy of the path to it.
   k8sDir = ../../k8s;
+
+  # Kinds a prune pass may delete. kubectl's default allowlist has no CRs, so
+  # the monitoring.coreos.com kinds must be listed. Nor a CronJob: a kind
+  # missing here is never pruned, so a CronJob deleted from a chart keeps
+  # firing from the cluster with nothing left in the repo that owns it. Role
+  # and RoleBinding are the same class, and the claimer pair is why lingering
+  # is not an acceptable state: the binding reaches across namespaces at a
+  # ServiceAccount nix renders, so once the claimer stops being rendered the
+  # cluster keeps a delete on the fleet's Deployments that no later generation
+  # can revoke.
+  #
+  # kubectl matches an entry on group/version/Kind exactly, so an entry whose
+  # group is spelled differently from the apiVersion a manifest writes never
+  # matches, and the kind it names is then never pruned.
+  #
+  # Hoisted out of the module so the apply script's array and the check at the
+  # foot of the file read one list.
+  pruneAllowlist = [
+    "core/v1/ConfigMap" "core/v1/Secret" "core/v1/Service" "core/v1/PersistentVolumeClaim" "core/v1/Pod" "core/v1/Endpoints"
+    "apps/v1/Deployment" "apps/v1/DaemonSet" "apps/v1/StatefulSet" "apps/v1/ReplicaSet"
+    "batch/v1/Job" "batch/v1/CronJob" "networking.k8s.io/v1/Ingress" "networking.k8s.io/v1/NetworkPolicy"
+    "rbac.authorization.k8s.io/v1/ClusterRole" "rbac.authorization.k8s.io/v1/ClusterRoleBinding"
+    "rbac.authorization.k8s.io/v1/Role" "rbac.authorization.k8s.io/v1/RoleBinding"
+    "admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration" "admissionregistration.k8s.io/v1/MutatingWebhookConfiguration"
+    "monitoring.coreos.com/v1/PrometheusRule" "monitoring.coreos.com/v1/ServiceMonitor" "monitoring.coreos.com/v1/Prometheus" "monitoring.coreos.com/v1/Alertmanager" "monitoring.coreos.com/v1/PodMonitor"
+    # The forecats panel's client allowlist
+    # (k8s/apps/forecats/templates/middleware.yaml) is a traefik Middleware: a
+    # routing decision a deleted chart must not keep imposing on the edge. It is
+    # here for the same reason every other CR kind is — kubectl's default
+    # allowlist has no CRs at all.
+    "traefik.io/v1alpha1/Middleware"
+    # The wildcard cert's three objects (k8s/manifests/wildcard-cert.yaml) are CR
+    # instances the apply passes own, so they join the allowlist for the same
+    # reason: a kind missing here is never pruned, and removing the feature from
+    # the repo would leave it in the cluster. The cert-manager CRDs stay out —
+    # server-side applied with the managed label only, never pruned — as do
+    # cert-manager's output Secret, which carries no managed label and so is
+    # outside every prune selector.
+    "cert-manager.io/v1/ClusterIssuer" "cert-manager.io/v1/Certificate" "traefik.io/v1alpha1/TLSStore"
+  ];
 in
 {
   # How the pipeline package reaches the declaration above: its wrapper exports the
@@ -1789,38 +1829,8 @@ in
             SEL_ROBOROCK="$MANAGED,mjolnir/prune-group=roborock"
             SEL_FORECATS="$MANAGED,mjolnir/prune-group=forecats"
             SEL_CERT_MANAGER="$MANAGED,mjolnir/prune-group=cert-manager"
-            # Kinds a prune pass may delete. kubectl's default allowlist has
-            # no CRs, so the monitoring.coreos.com kinds must be listed. Nor a
-            # CronJob: a kind missing here is never pruned, so a CronJob deleted
-            # from a chart keeps firing from the cluster with nothing left in the
-            # repo that owns it. Role and RoleBinding are the same class, and the
-            # claimer pair is why lingering is not an acceptable state: the
-            # binding reaches across namespaces at a ServiceAccount nix renders,
-            # so once the claimer stops being rendered the cluster keeps a delete
-            # on the fleet's Deployments that no later generation can revoke.
             PRUNE_ALLOWLIST=(
-              core/v1/ConfigMap core/v1/Secret core/v1/Service core/v1/PersistentVolumeClaim core/v1/Pod core/v1/Endpoints
-              apps/v1/Deployment apps/v1/DaemonSet apps/v1/StatefulSet apps/v1/ReplicaSet
-              batch/v1/Job batch/v1/CronJob networking.k8s.io/v1/Ingress networking.k8s.io/v1/NetworkPolicy
-              rbac.authorization.k8s.io/v1/ClusterRole rbac.authorization.k8s.io/v1/ClusterRoleBinding
-              rbac.authorization.k8s.io/v1/Role rbac.authorization.k8s.io/v1/RoleBinding
-              admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration admissionregistration.k8s.io/v1/MutatingWebhookConfiguration
-              monitoring.coreos.com/v1/PrometheusRule monitoring.coreos.com/v1/ServiceMonitor monitoring.coreos.com/v1/Prometheus monitoring.coreos.com/v1/Alertmanager monitoring.coreos.com/v1/PodMonitor
-              # The forecats panel's client allowlist
-              # (k8s/apps/forecats/templates/middleware.yaml) is a traefik
-              # Middleware: a routing decision a deleted chart must not keep
-              # imposing on the edge. It is here for the same reason every other
-              # CR kind is — kubectl's default allowlist has no CRs at all.
-              traefik.io/v1alpha1/Middleware
-              # The wildcard cert's three objects
-              # (k8s/manifests/wildcard-cert.yaml) are CR instances the apply
-              # passes own, so they join the allowlist for the same reason: a
-              # kind missing here is never pruned, and removing the feature from
-              # the repo would leave it in the cluster. The cert-manager CRDs
-              # stay out — server-side applied with the managed label only, never
-              # pruned — as do cert-manager's output Secret, which carries no
-              # managed label and so is outside every prune selector.
-              certmanager.io/v1/ClusterIssuer certmanager.io/v1/Certificate traefik.io/v1alpha1/TLSStore
+${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             )
             # $1 = prune group, $2 = jq select, remaining args = manifest
             # files. Stamps every doc (and every item of a v1 List) with the
@@ -2673,5 +2683,38 @@ in
           fi
         done
       '';
+
+    # An allowlist entry kubectl cannot match deletes nothing and says nothing,
+    # so this reads the apiVersions the manifests write rather than a second list
+    # of the groups they are supposed to be. A green run covers only the entries
+    # whose Kind a manifest carries: a chart's Middleware, and every kind no
+    # manifest in k8s/manifests/ writes, is outside what it asserts.
+    checks.prune-allowlist-api-groups = pkgs.runCommand "prune-allowlist-api-groups-check" {
+      manifests = k8sDir + "/manifests";
+      allowlist = builtins.toFile "prune-allowlist.txt" (lib.concatStringsSep "\n" pruneAllowlist);
+    } ''
+      set -eu
+      YQ="${pkgs.yq}/bin/yq"
+      JQ="${pkgs.jq}/bin/jq"
+
+      pairs="$($YQ -r 'select(.apiVersion != null and .kind != null) | .apiVersion + " " + .kind' "$manifests"/*.yaml)"
+
+      # "v1" and "core/v1" name one group; the allowlist spells the core group
+      # out, so both are normalised to it before they are compared.
+      $JQ -rn --arg pairs "$pairs" --rawfile allowlist "$allowlist" '
+        ($pairs | split("\n") | map(select(length > 0))
+          | map(split(" ") | { id: (.[0] | if contains("/") then . else "core/" + . end), kind: .[1] })) as $manifest
+        | ($allowlist | split("\n") | map(select(length > 0))) as $allow
+        | [ $allow[]
+            | split("/") as $entry
+            | select(any($manifest[]; .kind == $entry[2]))
+            | select(any($manifest[]; .kind == $entry[2] and .id == ($entry[0] + "/" + $entry[1])) | not)
+            | $entry | join("/") ]
+        | if length == 0 then empty else error(
+            "PRUNE_ALLOWLIST entries no manifest in k8s/manifests/ writes: " + join(", ")
+            + " — kubectl matches an allowlist entry on group/version/Kind exactly, so these are never pruned"
+          ) end
+      ' > "$out"
+    '';
     };
 }
