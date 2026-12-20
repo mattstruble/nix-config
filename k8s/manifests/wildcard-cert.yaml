@@ -35,6 +35,12 @@ spec:
             # created at activation from the SAME sops value roborock's ACME
             # renews with, so rotating it moves both at once — see the
             # services/cert-manager/cloudflare-token declaration in k3s.nix.
+            # The two clients also share the RECORD _acme-challenge.local.struble.app
+            # (roborock renews on the same ~30d window) and coexist because each
+            # removes only the value it wrote — acme.sh deletes by name-and-content,
+            # this solver keys on the value and supports multiple challenges per
+            # FQDN, and Cloudflare permits several TXT values at one name; a client
+            # that deletes by name rather than by value would break this.
             apiTokenSecretRef:
               name: cloudflare-api-token
               key: api-token
