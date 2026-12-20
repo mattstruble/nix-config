@@ -1,0 +1,67 @@
+# The cluster-wide default TLS certificate for *.local.struble.app, in three
+# objects that nix/services/k3s.nix splits across the apply passes owning each
+# scope: the ClusterIssuer is cluster-scoped, the Certificate and the TLSStore
+# are namespaced into kube-system (traefik's namespace). No document carries
+# metadata.namespace — the apply's -n places them.
+#
+# Owner-performed gate after merge (CI has no cluster): once the Certificate is
+# Ready, `openssl s_client -connect <mjolnir>:443 -servername
+# grafana.local.struble.app` must present a Let's Encrypt issuer with
+# *.local.struble.app in the SAN. That gate is what unblocks the cutover tickets.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt
+spec:
+  acme:
+    # Production, not staging: staging's issuer is labelled "(STAGING)" and the
+    # owner's openssl gate checks for a real Let's Encrypt issuer.
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      # cert-manager generates and stores the ACME account key here, in
+      # cert-manager/ — the namespace a ClusterIssuer's account key and DNS-01
+      # solver Secrets resolve against (--cluster-resource-namespace).
+      name: letsencrypt-account-key
+    solvers:
+      - selector:
+          dnsZones:
+            - local.struble.app
+        dns01:
+          cloudflare:
+            # A scoped Cloudflare API token (Zone DNS Edit on struble.app), so
+            # the token path rather than the legacy API-key path. The Secret is
+            # created at activation from the SAME sops value roborock's ACME
+            # renews with, so rotating it moves both at once — see the
+            # services/cert-manager/cloudflare-token declaration in k3s.nix.
+            apiTokenSecretRef:
+              name: cloudflare-api-token
+              key: api-token
+---
+# cert-manager writes the output Secret into the Certificate's OWN namespace, so
+# this object is applied into kube-system (by the apply pass, not a namespace
+# field here): that is where traefik runs and where the TLSStore below reads the
+# Secret from. A Certificate in any other namespace puts its Secret somewhere the
+# TLSStore cannot see it.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: local-struble-app
+spec:
+  secretName: local-struble-app-tls
+  issuerRef:
+    name: letsencrypt
+    kind: ClusterIssuer
+    group: cert-manager.io
+  dnsNames:
+    - "*.local.struble.app"
+---
+# Traefik's cluster-wide default: served for every router with no tls: section
+# of its own. Traefik supports exactly one object named `default`, cluster-wide,
+# so this must not be duplicated into another namespace.
+apiVersion: traefik.io/v1alpha1
+kind: TLSStore
+metadata:
+  name: default
+spec:
+  defaultCertificate:
+    secretName: local-struble-app-tls

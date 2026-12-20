@@ -1,0 +1,17 @@
+# Scrapes the cert-manager controller's /metrics so the renewal alert in
+# wildcard-cert-alerts.yaml has certmanager_certificate_* series to read. It
+# stands in cert-manager/ — applied by the cert-manager pass — to select the
+# cert-manager controller Service in its own namespace, the same reason the dcgm
+# ServiceMonitor stands in gpu/. Applied at activation (nix/services/k3s.nix).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cert-manager
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cert-manager
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: http-metrics
+      interval: 60s

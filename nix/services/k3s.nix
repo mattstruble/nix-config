@@ -1496,6 +1496,16 @@ in
           "services/roborock/cloudflare-token" = {
             sopsFile = ./homelab/homelab-roborock-secrets.yaml;
           };
+          # cert-manager's DNS-01 solver reads the SAME Cloudflare token
+          # roborock's ACME renews with. `key` is the YAML path inside the
+          # roborock file (sops-nix walks it on `/`); the declaration name only
+          # picks this /run/secrets path. So one sops edit + one deploy rotates
+          # both consumers together, and the rotation that clears one side and
+          # not the other is what the Certificate's renewal alert exists to catch.
+          "services/cert-manager/cloudflare-token" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+            key = "services/roborock/cloudflare-token";
+          };
           # The forecats place and its private calendar address. A fourth file
           # rather than more keys in homelab-secrets.yaml: sops re-encrypts a
           # whole file at once, so the household's coordinates and calendar
@@ -1705,6 +1715,13 @@ in
             # key_alias "metrics"; same rationale as the pod API key above).
             METRICS_KEY="$(cat ${config.sops.secrets."services/ai/litellm/metrics-key".path})"
             [ -n "$METRICS_KEY" ] || { echo "error: services/ai/litellm/metrics-key sops secret is empty" >&2; exit 1; }
+            # The Cloudflare token cert-manager's DNS-01 solver uses, from the
+            # second sops declaration — the same value roborock's ACME renews
+            # with. Empty is not fatal here the way it is for litellm: the
+            # renewal alert fires when the Certificate this breaks never becomes
+            # Ready, so the failure is loud without taking the deploy down.
+            CERT_MANAGER_CF_TOKEN="$(cat ${config.sops.secrets."services/cert-manager/cloudflare-token".path})"
+            [ -n "$CERT_MANAGER_CF_TOKEN" ] || echo "warning: services/cert-manager/cloudflare-token decrypted empty; the *.local.struble.app wildcard will not be Ready until it is filled" >&2
 
             # The household's place and private calendar address. Encoded to
             # base64 here and substituted into the Secret document below, so
@@ -1795,6 +1812,15 @@ in
               # imposing on the edge. It is here for the same reason every other
               # CR kind is — kubectl's default allowlist has no CRs at all.
               traefik.io/v1alpha1/Middleware
+              # The wildcard cert's three objects
+              # (k8s/manifests/wildcard-cert.yaml) are CR instances the apply
+              # passes own, so they join the allowlist for the same reason: a
+              # kind missing here is never pruned, and removing the feature from
+              # the repo would leave it in the cluster. The cert-manager CRDs
+              # stay out — server-side applied with the managed label only, never
+              # pruned — as do cert-manager's output Secret, which carries no
+              # managed label and so is outside every prune selector.
+              certmanager.io/v1/ClusterIssuer certmanager.io/v1/Certificate traefik.io/v1alpha1/TLSStore
             )
             # $1 = prune group, $2 = jq select, remaining args = manifest
             # files. Stamps every doc (and every item of a v1 List) with the
@@ -1962,6 +1988,19 @@ in
             label_all cert-manager "true" "$T/cert-manager-ns.yaml" > "$T/cert-manager.json"
             label_all kube-system "true" "$T/cert-manager-kube-system.yaml" > "$T/cert-manager-kube-system.json"
             label_all cluster "true" "$T/cert-manager-cluster.yaml" > "$T/cert-manager-cluster.json"
+            # The wildcard cert (k8s/manifests/wildcard-cert.yaml), split by kind so
+            # each document joins the pass owning its scope. Not the
+            # services.k3s.manifests set: k3s applies that at node start, before this
+            # oneshot has installed the cert-manager CRDs, and it sits outside every
+            # prune pass.
+            label_all cluster ".kind == \"ClusterIssuer\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cluster-wildcard-issuer.json"
+            label_all kube-system ".kind == \"Certificate\" or .kind == \"TLSStore\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/kube-system-wildcard.json"
+            # The ServiceMonitor stands in cert-manager/ to select the cert-manager
+            # controller Service in its own namespace; the renewal alerts are a
+            # monitoring/ PrometheusRule carrying the release label this cluster's
+            # Prometheus selects rules by.
+            label_all cert-manager "true" ${k8sDir}/manifests/cert-manager-servicemonitor.yaml > "$T/cert-manager-wildcard-sm.json"
+            label_all monitoring "true" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/monitoring-wildcard-alerts.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
             # extracting only the binding left the roleRef dangling when the
@@ -2015,9 +2054,9 @@ in
                 forecats_skip "the ai render carries no ${swapk8sSpecsName} ConfigMap, which is where the claimer's wake reads the pod specs it creates a model from"
               fi
             fi
-            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cert-manager-cluster.json" > "$T/cluster.yaml"
-            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" > "$T/monitoring-static.json"
-            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" > "$T/kube-system.yaml"
+            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cert-manager-cluster.json" "$T/cluster-wildcard-issuer.json" > "$T/cluster.yaml"
+            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" "$T/monitoring-wildcard-alerts.json" > "$T/monitoring-static.json"
+            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" "$T/kube-system-wildcard.json" > "$T/kube-system.yaml"
             # Last line of defense: every apply pass reads one of these
             # bundles; an empty one means the render produced nothing for
             # that scope and the prune pass would delete it.
@@ -2033,6 +2072,14 @@ in
             # cert-manager split matches nothing.
             [ -s "$T/cert-manager-cluster.json" ] || { echo "error: rendered cert-manager-cluster.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-kube-system.json" ] || { echo "error: rendered cert-manager-kube-system.json is empty" >&2; exit 1; }
+            # The wildcard cert's four splits: the bundle guards above stay non-empty
+            # on kps/cert-manager documents when a wildcard split matches nothing, so
+            # each is guarded on its own — an empty one would let the prune pass delete
+            # the live object.
+            [ -s "$T/cluster-wildcard-issuer.json" ] || { echo "error: rendered cluster-wildcard-issuer.json is empty" >&2; exit 1; }
+            [ -s "$T/kube-system-wildcard.json" ] || { echo "error: rendered kube-system-wildcard.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-wildcard-sm.json" ] || { echo "error: rendered cert-manager-wildcard-sm.json is empty" >&2; exit 1; }
+            [ -s "$T/monitoring-wildcard-alerts.json" ] || { echo "error: rendered monitoring-wildcard-alerts.json is empty" >&2; exit 1; }
             # The last two guards skip their own pass instead of failing the
             # generation: wiki and forecats are optional services, and each owns
             # an apply pass that can be left out of this run whole. forecats is
@@ -2251,6 +2298,7 @@ in
                 printf '%s' "$POD_API_KEY" > "$T/secret-pod-api-key"
                 printf '%s' "$GRAFANA_PW" > "$T/secret-grafana-pw"
                 printf '%s' "$METRICS_KEY" > "$T/secret-metrics-key"
+                printf '%s' "$CERT_MANAGER_CF_TOKEN" > "$T/secret-cf-token"
             ${wikiSecretFiles}
               )
               $KCTL apply -f "$T/monitoring-kubelet-sa.json" \
@@ -2280,6 +2328,10 @@ in
                     --namespace monitoring \
                     --from-file=token="$T/secret-metrics-key" \
                     --dry-run=client -o yaml | label_all monitoring "true" > "$T/monitoring-litellm-metrics-key.json" \
+                && $KCTL create secret generic cloudflare-api-token \
+                    --namespace cert-manager \
+                    --from-file=api-token="$T/secret-cf-token" \
+                    --dry-run=client -o yaml | label_all cert-manager "true" > "$T/cert-manager-cf-token.json" \
                 && $KCTL create configmap mjolnir-dashboards \
                     --namespace monitoring \
                     --from-file=cluster-overview.json=${k8sDir}/apps/monitoring/dashboards/cluster-overview.json \
@@ -2293,6 +2345,7 @@ in
                     "$T/monitoring-grafana-tls.json" \
                     "$T/monitoring-dashboards.json" > "$T/monitoring.yaml" \
                 && cat "$T/default-ai.json" "$T/default-litellm-keys.json" > "$T/default.yaml" \
+                && cat "$T/cert-manager.json" "$T/cert-manager-wildcard-sm.json" "$T/cert-manager-cf-token.json" > "$T/cert-manager-final.json" \
                 && $KCTL apply --server-side --force-conflicts -f "$T/crds.json" \
                 && $KCTL apply --server-side --force-conflicts -f "$T/cert-manager-crds.json" \
                 && apply_pruned "$SEL_CLUSTER" "" "$T/cluster.yaml" \
@@ -2300,7 +2353,7 @@ in
                 && apply_pruned "$SEL_MONITORING" "monitoring" "$T/monitoring.yaml" \
                 && apply_pruned "$SEL_GPU" "gpu" "$T/gpu-charts.json" \
                 && apply_pruned "$SEL_KUBE_SYSTEM" "kube-system" "$T/kube-system.yaml" \
-                && apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager.json" \
+                && apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager-final.json" \
                 && {
                       # The forecats pass is the second pass whose failure does
                       # not abort the activation, and unlike wiki it sits in the
