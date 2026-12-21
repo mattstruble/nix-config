@@ -2019,6 +2019,21 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # cert-manager CRDs, and it sits outside every prune pass.
             label_all cert-manager-objects-cluster ".kind == \"ClusterIssuer\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-cluster.json"
             label_all cert-manager-objects-kube-system ".kind == \"Certificate\" or .kind == \"TLSStore\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-kube-system.json"
+            # The two selectors above name kinds by hand, so a document in
+            # wildcard-cert.yaml matching neither is dropped from both bundles and
+            # reaches no cluster — and the [ -s ] guards below cannot see it,
+            # because both stay green on the file's other documents. Comparing the
+            # union of the two bundles against the file is what catches that. A
+            # green run claims every document landed in exactly one bundle, not in
+            # the right one: a new document is a scope decision, made by extending
+            # one of the two selectors.
+            wildcard_doc_ids() {
+              "$YQ" -r 'select(.apiVersion != null) | .kind + "/" + (.metadata.name // "")' "$@" | LC_ALL=C sort
+            }
+            [ "$(wildcard_doc_ids ${k8sDir}/manifests/wildcard-cert.yaml)" = "$(wildcard_doc_ids "$T/cert-manager-objects-cluster.json" "$T/cert-manager-objects-kube-system.json")" ] || {
+              echo "error: the two cert-manager-objects bundles do not account for every document in ${k8sDir}/manifests/wildcard-cert.yaml" >&2
+              exit 1
+            }
             # The ServiceMonitor stands in cert-manager/ to select the cert-manager
             # controller Service in its own namespace; the renewal alerts are a
             # monitoring/ PrometheusRule carrying the release label this cluster's
