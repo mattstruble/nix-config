@@ -1845,11 +1845,12 @@ in
             [ -n "$METRICS_KEY" ] || { echo "error: services/ai/litellm/metrics-key sops secret is empty" >&2; exit 1; }
             # The Cloudflare token cert-manager's DNS-01 solver uses, from the
             # second sops declaration — the same value roborock's ACME renews
-            # with. Empty is not fatal here the way it is for litellm: the
-            # renewal alert fires when the Certificate this breaks never becomes
-            # Ready, so the failure is loud without taking the deploy down.
+            # with. An empty value is judged the way roborock judges its own:
+            # the solver Secret's create and the cert-manager passes are
+            # skipped loudly and the rest of the generation lands, because an
+            # empty secret is a mistake and not a state of the world.
             CERT_MANAGER_CF_TOKEN="$(cat ${config.sops.secrets."services/cert-manager/cloudflare-token".path})"
-            [ -n "$CERT_MANAGER_CF_TOKEN" ] || echo "warning: services/cert-manager/cloudflare-token decrypted empty; the *.local.struble.app wildcard will not be Ready until it is filled" >&2
+            [ -n "$CERT_MANAGER_CF_TOKEN" ] || echo "cert-manager: error: services/cert-manager/cloudflare-token decrypted empty; skipping the solver Secret create and the cert-manager apply pass; the live cloudflare-api-token stays in place and the rest of the generation lands" >&2
 
             # The household's place and private calendar address. Encoded to
             # base64 here and substituted into the Secret document below, so
@@ -2459,10 +2460,16 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                     --namespace monitoring \
                     --from-file=token="$T/secret-metrics-key" \
                     --dry-run=client -o yaml | label_all monitoring "true" > "$T/monitoring-litellm-metrics-key.json" \
-                && $KCTL create secret generic cloudflare-api-token \
-                    --namespace cert-manager \
-                    --from-file=api-token="$T/secret-cf-token" \
-                    --dry-run=client -o yaml | label_all cert-manager "true" > "$T/cert-manager-cf-token.json" \
+                && {
+                      # An empty token must not replace the credential cert-manager's live
+                      # solver is using (the skip is judged at the token read).
+                      if [ -n "$CERT_MANAGER_CF_TOKEN" ]; then
+                        $KCTL create secret generic cloudflare-api-token \
+                          --namespace cert-manager \
+                          --from-file=api-token="$T/secret-cf-token" \
+                          --dry-run=client -o yaml | label_all cert-manager "true" > "$T/cert-manager-cf-token.json"
+                      fi
+                    } \
                 && $KCTL create configmap mjolnir-dashboards \
                     --namespace monitoring \
                     --from-file=cluster-overview.json=${k8sDir}/apps/monitoring/dashboards/cluster-overview.json \
@@ -2476,7 +2483,11 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                     "$T/monitoring-grafana-tls.json" \
                     "$T/monitoring-dashboards.json" > "$T/monitoring.yaml" \
                 && cat "$T/default-ai.json" "$T/default-litellm-keys.json" > "$T/default.yaml" \
-                && cat "$T/cert-manager-netpol.json" "$T/cert-manager.json" "$T/cert-manager-wildcard-sm.json" "$T/cert-manager-cf-token.json" > "$T/cert-manager-final.json" \
+                && {
+                      if [ -n "$CERT_MANAGER_CF_TOKEN" ]; then
+                        cat "$T/cert-manager-netpol.json" "$T/cert-manager.json" "$T/cert-manager-wildcard-sm.json" "$T/cert-manager-cf-token.json" > "$T/cert-manager-final.json"
+                      fi
+                    } \
                 && $KCTL apply --server-side --force-conflicts -f "$T/crds.json" \
                 && $KCTL apply --server-side --force-conflicts -f "$T/cert-manager-crds.json" \
                 && apply_pruned "$SEL_CLUSTER" "" "$T/cluster.yaml" \
@@ -2484,7 +2495,17 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                 && apply_pruned "$SEL_MONITORING" "monitoring" "$T/monitoring.yaml" \
                 && apply_pruned "$SEL_GPU" "gpu" "$T/gpu-charts.json" \
                 && apply_pruned "$SEL_KUBE_SYSTEM" "kube-system" "$T/kube-system.yaml" \
-                && apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager-final.json" \
+                && {
+                      # An empty token leaves this bundle carrying no cloudflare-api-token at
+                      # all, and core/v1/Secret is in PRUNE_ALLOWLIST, so the pass would prune
+                      # the credential cert-manager is using today: the pass does not run, and
+                      # the namespace keeps its previous state until the next activation.
+                      if [ -n "$CERT_MANAGER_CF_TOKEN" ]; then
+                        apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager-final.json"
+                      else
+                        echo "cert-manager: the pass is skipped for the reason named at the token read; cert-manager keeps its previous state and the rest of the activation continues" >&2
+                      fi
+                    } \
                 && {
                       # The forecats pass is the second pass whose failure does
                       # not abort the activation, and unlike wiki it sits in the
@@ -2713,7 +2734,13 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                       # iteration 1 reach `exit 0` with the cert never applied.
                       CM_MUT_CA="$($KCTL get mutatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
                       CM_VAL_CA="$($KCTL get validatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
-                      if [ -n "$CM_MUT_CA" ] && [ -n "$CM_VAL_CA" ]; then
+                      # An empty token skips the objects passes too: the cert-manager
+                      # pass above did not run, so where cert-manager is not installed
+                      # the caBundles are never injected, and waiting here would retry
+                      # the whole chain to the failed exit below.
+                      if [ -z "$CERT_MANAGER_CF_TOKEN" ]; then
+                        echo "cert-manager: the wildcard cert objects passes are skipped along with the cert-manager pass for the reason named at the token read; the rest of the activation continues" >&2
+                      elif [ -n "$CM_MUT_CA" ] && [ -n "$CM_VAL_CA" ]; then
                         # Each prune pass's selector matches only that pass's
                         # kinds — one group per split above — so neither pass
                         # can delete the other's object.
