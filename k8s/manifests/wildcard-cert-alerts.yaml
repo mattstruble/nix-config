@@ -6,8 +6,9 @@
 # with the cert; silence is not an acceptable outcome.
 #
 # Reads cert-manager's own metrics, scraped by cert-manager-servicemonitor.yaml.
-# The `release: kps` label is what this cluster's Prometheus selects rules by
-# (spec.ruleSelector); it must track kpsRelease in nix/services/k3s.nix.
+# The release label is not written here: it is rendered from `kpsRelease` in
+# nix/services/k3s.nix, because the chart's Prometheus selects rules by it and
+# a second copy could drift.
 #
 # The expiry threshold (21d) sits inside the ~30d renewal window, so a healthy
 # cert — renewed before it ever reaches 21 days — never trips it; it fires only
@@ -17,8 +18,6 @@ apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
   name: wildcard-cert
-  labels:
-    release: kps
 spec:
   groups:
     - name: wildcard-cert

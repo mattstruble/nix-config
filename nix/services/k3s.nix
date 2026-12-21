@@ -2030,7 +2030,10 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # DEFAULT ALLOW and a policy landing after the workloads would leave
             # them open until the next activation.
             label_all cert-manager "true" ${k8sDir}/manifests/cert-manager-networkpolicy.yaml > "$T/cert-manager-netpol.json"
-            label_all monitoring "true" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/monitoring-wildcard-alerts.json"
+            # kpsRelease is the one source for the release label the chart's
+            # Prometheus selects rules by; the manifest carries no copy.
+            $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/wildcard-cert-alerts.yaml"
+            label_all monitoring "true" "$T/wildcard-cert-alerts.yaml" > "$T/monitoring-wildcard-alerts.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
             # extracting only the binding left the roleRef dangling when the
