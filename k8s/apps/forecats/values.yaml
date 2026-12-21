@@ -129,7 +129,7 @@ nightly:
   # the base only has to be a shell — the same pin the ai chart's tools container
   # runs its nix store binaries on.
   claimer:
-    image: python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+    image: python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
     # Where the claim's placement flock lives. It is only the same lock as the
     # head-end's if the path is the same file, and the head-end's is an emptyDir
     # inside its own pod — so a claim from this pod serialises against other
@@ -240,7 +240,7 @@ viewer:
   # The only thing that reads the published directory in this chart. It answers the
   # published names and nothing else — see templates/viewer-configmap.yaml for why
   # it is not `python -m http.server` over the panels volume.
-  image: python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+  image: python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
   port: 8080
   # `published` is deliberately absent, like every other value here that another
   # mechanism reads: nix renders it from
@@ -333,7 +333,7 @@ probe:
   # that is still a healthy answer, so no window around the nightly is needed.
   schedule: "0 * * * *"
   # The pinned digest every other pod in this chart runs.
-  image: python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+  image: python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
   # The port traefik's web entrypoint is hostPort'd on, which is where the
   # device's request enters the cluster. The Host header does the routing, so
   # the probe never needs the household resolver to be right about anything
