@@ -113,7 +113,7 @@ while IFS=$'\t' read -r _ url shaLine want; do
   fi
 
   if ! got=$(asset_hash "$url" "$tmp"); then
-    echo "FAIL   $name - download failed or is not a gzip archive; refusing to guess a hash" >&2
+    echo "FAIL   $name - download failed or is not the artifact the URL names; refusing to guess a hash" >&2
     failed=1
     continue
   fi

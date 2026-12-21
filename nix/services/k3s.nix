@@ -1238,9 +1238,9 @@ in
       #
       # CRD-first apply: the activation pass splits the CustomResourceDefinition
       # documents out and applies them server-side before the controller, the
-      # same treatment as the kps CRDs, because clusterissuers, issuers and
-      # challenges each exceed the 262144-byte client-side last-applied
-      # annotation.
+      # same treatment as the kps CRDs, because the clusterissuer, issuer and
+      # challenge CRDs' openAPIV3Schema overflows the 262144-byte
+      # last-applied-configuration annotation.
       certManagerManifest = pkgs.fetchurl {
         url = "https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml";
         sha256 = "31988d40b809e2a07393c3fbcb954601bc262fb50e2c6bfb394f8acf57a348fd"; # pragma: allowlist secret
@@ -2204,10 +2204,11 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # cert-manager split matches nothing.
             [ -s "$T/cert-manager-cluster.json" ] || { echo "error: rendered cert-manager-cluster.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-kube-system.json" ] || { echo "error: rendered cert-manager-kube-system.json is empty" >&2; exit 1; }
-            # The wildcard cert's four splits: the bundle guards above stay non-empty
-            # on kps/cert-manager documents when a wildcard split matches nothing, so
-            # each is guarded on its own — an empty one would let the prune pass delete
-            # the live object.
+            # The wildcard cert's four guarded bundles (two split from
+            # wildcard-cert.yaml by scope, two rendered from their own manifests):
+            # the bundle guards above stay non-empty on kps/cert-manager documents
+            # when one of these matches nothing, so each is guarded on its own — an
+            # empty one would let the prune pass delete the live object.
             [ -s "$T/cert-manager-objects-cluster.json" ] || { echo "error: rendered cert-manager-objects-cluster.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-objects-kube-system.json" ] || { echo "error: rendered cert-manager-objects-kube-system.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-wildcard-sm.json" ] || { echo "error: rendered cert-manager-wildcard-sm.json is empty" >&2; exit 1; }
@@ -2731,9 +2732,10 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                       # intercepts the CertificateRequests the controller mints
                       # for the Certificate.
                       #
-                      # Last in the chain: a false here short-circuits nothing
-                      # but the exit, so a cainjector that never injects costs
-                      # the wildcard cert and nothing else. Spliced any earlier,
+                      # Last among the apply passes: a false here skips only what
+                      # follows — the CRD-change rollout restart and the exit — so
+                      # a cainjector that never injects costs the wildcard cert and
+                      # the operator restart, but no apply pass. Spliced any earlier,
                       # the same false would skip the passes above it too.
                       #
                       # Fatal, not wrapped the way forecats and wiki are: the

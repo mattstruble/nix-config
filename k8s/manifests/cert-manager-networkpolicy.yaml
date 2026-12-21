@@ -77,8 +77,9 @@ spec:
     # boundary rather than a port opening: a compromised controller — one whose
     # ClusterRole can read and delete every Secret in the cluster — must not
     # reach the internal 443 estate (the UniFi controller, the NAS, every
-    # dashboard) where no UniFi edge policy applies. 10.42.0.0/16 is the pod
-    # CIDR, 10.43.0.0/16 the service CIDR, both k3s defaults.
+    # dashboard) where no UniFi edge policy applies. 10.0.0.0/8 covers the whole
+    # private range; 10.42.0.0/16 (pod CIDR) and 10.43.0.0/16 (service CIDR) are
+    # restated explicitly to name the k3s defaults, already covered by the /8.
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
