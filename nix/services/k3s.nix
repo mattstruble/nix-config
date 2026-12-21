@@ -1245,6 +1245,88 @@ in
         url = "https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml";
         sha256 = "31988d40b809e2a07393c3fbcb954601bc262fb50e2c6bfb394f8acf57a348fd"; # pragma: allowlist secret
       };
+
+      # The four container images the release manifest names. The sha256 on
+      # the fetchurl above pins the YAML bytes and says nothing about the
+      # images the YAML names; a tag is a name a registry can move, and the
+      # ClusterRoles in the same manifest hold secrets get/list/watch/create/
+      # update/delete at cluster scope, so a tag re-pushed or moved under us
+      # lands new code with every Secret in the cluster readable and
+      # deletable. Each digest is the index digest scripts/resolve-digest.sh
+      # resolves for its tag — what the runtime pulls; a per-architecture
+      # digest pulls on one node only — resolved by hand and committed here,
+      # because AGENTS.md forbids a CI workflow from querying a live registry
+      # and a build that resolved at deploy time would make the deploy depend
+      # on the registry being up. The pins live in this module and not in a
+      # values file because the manifest is fetched YAML with no values file
+      # to carry them; chart-image-digests.yml discovers values files only,
+      # and pointing it at this file would have it scan for a pattern this
+      # change never introduces.
+      certManagerImagePins = {
+        cainjector = {
+          ref = "quay.io/jetstack/cert-manager-cainjector:v1.22.0";
+          digest = "sha256:bdadc8b553f396f148ad62586b573f8faf47a1e4fc4891114374e1ac387aa7ca";
+        };
+        controller = {
+          ref = "quay.io/jetstack/cert-manager-controller:v1.22.0";
+          digest = "sha256:cf1702d844d598bb53e8a4dd4effe4f841b3794859283f82fb8f450dd0e46802";
+        };
+        webhook = {
+          ref = "quay.io/jetstack/cert-manager-webhook:v1.22.0";
+          digest = "sha256:22153db422d5069ee492b77d62891e4b8b9ab9dd11f18eaee0ff24d4af89ee5b";
+        };
+        acmesolver = {
+          ref = "quay.io/jetstack/cert-manager-acmesolver:v1.22.0";
+          digest = "sha256:e2ee200a9dbff9adc03965c64177513412deae42f7a5b838f75567b58c5b9cbb";
+        };
+      };
+
+      # The manifest the activation script splits and applies, with those four
+      # references rewritten to repository:tag@digest. The substitution is
+      # literal text over the fetched bytes — yq parses the YAML downstream,
+      # nothing here parses it — and both guards fail the build, not the
+      # apply: a reference the manifest no longer names means upstream moved
+      # an image, and a tag-only reference left after the rewrite means one
+      # the list above does not carry.
+      certManagerManifestPinned = pkgs.runCommand "cert-manager-pinned.yaml" { } (
+        ''
+          cp ${certManagerManifest} $out
+        ''
+        + lib.concatStringsSep "\n" (
+          lib.attrValues (lib.mapAttrs (name: pin:
+            let
+              # sed BRE reads a bare dot as any character; the escaping makes
+              # the substitution match the literal reference.
+              escaped = lib.replaceStrings [ "." ] [ "\\." ] pin.ref;
+            in
+            ''
+              grep -qF "${pin.ref}" "$out" || {
+                echo "error: the cert-manager ${name} image ${pin.ref} is not named by the release manifest; upstream renamed it, and a rewrite that matched nothing would apply the tag-only reference" >&2
+                exit 1
+              }
+              sed -i "s|${escaped}|${pin.ref}@${pin.digest}|g" "$out"
+            ''
+          ) certManagerImagePins)
+        )
+        + ''
+          # Coverage: every jetstack tag reference left in the file carries a
+          # digest — one the rewrite did not touch (an image upstream added, or
+          # renamed into a shape the list above does not carry) stays tag-only
+          # and fails here. The zero-count guard is the vacuity check
+          # chart-image-digests.yml makes of its own file list: a pattern that
+          # matches nothing must not pass as "nothing to fix".
+          total=$(grep -ohE 'quay\.io/jetstack/[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+' "$out" | wc -l)
+          pinned=$(grep -ohE 'quay\.io/jetstack/[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}' "$out" | wc -l)
+          [ "$total" -ge 1 ] || {
+            echo "error: the coverage check found no jetstack image references at all" >&2
+            exit 1
+          }
+          if [ "$total" != "$pinned" ]; then
+            echo "error: $total jetstack image references in the pinned manifest but only $pinned carry a digest" >&2
+            exit 1
+          fi
+        ''
+      );
     in
     {
       options.services.k3s.appChartValues = lib.mkOption {
@@ -1658,9 +1740,9 @@ in
           ({
             # kps chart (fetched .tgz) — rendered at activation, not build time.
             kpsChart = kpsChart;
-            # cert-manager release manifest (fetched YAML) — split and applied
-            # at activation, not build time.
-            certManagerManifest = certManagerManifest;
+            # cert-manager release manifest with its four image references
+            # digest-pinned — split and applied at activation, not build time.
+            certManagerManifest = certManagerManifestPinned;
             # Applied only from inside the oneshot's script string below, so
             # nothing else in the closure would build it (see the note above).
             forecatsClaimsManifest = forecatsClaimManifest;
@@ -1708,7 +1790,7 @@ in
             CURL="${scrapeCurl}"
             HELM="${pkgs.kubernetes-helm}/bin/helm"
             KPS_CHART="${kpsChart}"
-            CERT_MANAGER_MANIFEST="${certManagerManifest}"
+            CERT_MANAGER_MANIFEST="${certManagerManifestPinned}"
             KPS_VALUES_SRC="${k8sDir}/apps/monitoring/values/kube-prometheus-stack.yaml"
             ENVSUBST="${pkgs.envsubst}/bin/envsubst"
             TAR="${pkgs.gnutar}/bin/tar"
