@@ -2732,8 +2732,11 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                       # retry loop around this chain is what waits for the
                       # first injection, and a gate returning 0 would let
                       # iteration 1 reach `exit 0` with the cert never applied.
-                      CM_MUT_CA="$($KCTL get mutatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
-                      CM_VAL_CA="$($KCTL get validatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
+                      # caBundle is a field of WebhookClientConfig, not of the
+                      # webhook entry: .webhooks[0].caBundle reads empty forever,
+                      # and a patch to that path is rejected with "unknown field".
+                      CM_MUT_CA="$($KCTL get mutatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null || true)"
+                      CM_VAL_CA="$($KCTL get validatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null || true)"
                       # An empty token skips the objects passes too: the cert-manager
                       # pass above did not run, so where cert-manager is not installed
                       # the caBundles are never injected, and waiting here would retry
@@ -2747,7 +2750,7 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                         apply_pruned "$SEL_CERT_MANAGER_OBJECTS_CLUSTER" "" "$T/cert-manager-objects-cluster.json" \
                           && apply_pruned "$SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM" "kube-system" "$T/cert-manager-objects-kube-system.json"
                       else
-                        echo "cert-manager: waiting for the webhook caBundles to be injected (the apply chain retries)" >&2
+                        echo "cert-manager: waiting for the webhook caBundles to be injected (mutating caBundle: ''${#CM_MUT_CA} bytes, validating: ''${#CM_VAL_CA} bytes; the apply chain retries)" >&2
                         false
                       fi
                     } \
