@@ -2403,22 +2403,6 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
               # litellm-keys (default ns): master key + postgres password + the
               # full DATABASE_URL (password embedded). The gateway pod reads
               # database-url + master-key; the postgres pod reads postgres-password.
-              # grafana-tls (P2-37): self-signed cert for grafana.mjolnir, long-lived
-              # (10y). The cert/key are untracked and regenerated on every activation
-              # (acceptable: the browser shows a self-signed warning on first use
-              # regardless, and the LAN is trusted). Regenerating keeps the Secret in
-              # the prune scope every pass, so it is never orphaned.
-              $OPENSSL req -x509 -newkey rsa:2048 -nodes \
-                  -keyout "$T/grafana-tls.key" \
-                  -out "$T/grafana-tls.crt" \
-                  -days 3650 \
-                  -subj "/CN=grafana.mjolnir" \
-                  -addext "subjectAltName=DNS:grafana.mjolnir"
-              $KCTL create secret tls grafana-tls \
-                  --namespace monitoring \
-                  --cert="$T/grafana-tls.crt" \
-                  --key="$T/grafana-tls.key" \
-                  --dry-run=client -o yaml | label_all monitoring "true" > "$T/monitoring-grafana-tls.json"
               # Secret values go to 0600 files + --from-file so they never
               # appear in kubectl's argv (visible via ps / /proc/*/cmdline
               # during activation). printf '%s' matches --from-literal's
@@ -2480,7 +2464,6 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                 && cat "$T/monitoring-static.json" "$T/monitoring-kubelet-token.json" \
                     "$T/monitoring-secrets.json" "$T/monitoring-llm-api-key.json" \
                     "$T/monitoring-litellm-metrics-key.json" \
-                    "$T/monitoring-grafana-tls.json" \
                     "$T/monitoring-dashboards.json" > "$T/monitoring.yaml" \
                 && cat "$T/default-ai.json" "$T/default-litellm-keys.json" > "$T/default.yaml" \
                 && {

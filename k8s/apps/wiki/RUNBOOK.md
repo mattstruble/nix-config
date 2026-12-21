@@ -649,10 +649,10 @@ image's source, and one is still open.
   endpoint that already works what it serves:
 
   ```
-  curl -skv https://grafana.mjolnir/ 2>&1 | grep -E "subject:|< HTTP"
+  curl -skv https://grafana.local.struble.app/ 2>&1 | grep -E "subject:|< HTTP"
   ```
 
-  A self-signed `CN=grafana.mjolnir` and a 302 prove DNAT, traefik, SNI routing and
+  A Let's Encrypt `*.local.struble.app` cert and a 302 prove DNAT, traefik, SNI routing and
   TLS termination for some other app — the cheapest possible proof they work for
   this one. Same DNAT-bypasses-INPUT behaviour the host firewall note in
   `nix/services/k3s.nix` records for the gateway's hostPort 8000.

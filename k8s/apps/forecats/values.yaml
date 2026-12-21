@@ -280,10 +280,15 @@ ingress:
   # household, not that its URL is unguessable. `dig +short A forecats.mjolnir
   # @10.0.0.1` is the check that the record exists; it is outside this repo.
   host: forecats.mjolnir
-  # Empty renders no `tls:` section, and traefik answers with its own
-  # self-signed certificate. The wiki's cert is minted at activation from its own
-  # Ingress object (nix/services/k3s.nix); that generation is wiki-specific and
-  # this host is not in it yet, so the browser warning stays until it is.
+  # Browser access over HTTPS via the cluster TLSStore "default" (the
+  # *.local.struble.app wildcard in kube-system). forecats.mjolnir stays plain
+  # HTTP:80 for the e-ink frame, the probe and the freshness URLs; nothing
+  # redirects between the two.
+  browserHost: forecats.local.struble.app
+  # Names a tls Secret for `ingress.host` (forecats.mjolnir) only. Empty leaves
+  # that host with no `tls:` entry — plain HTTP:80, which is what the e-ink frame
+  # and the probe want. The browser host is served separately via `browserHost`
+  # and the cluster wildcard, not from here.
   tlsSecret: ""
   # The client networks that may ask for the panel, enforced by the Middleware
   # templates/middleware.yaml attaches to this Ingress. Traefik's ipAllowList
