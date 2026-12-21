@@ -2386,31 +2386,6 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                 && apply_pruned "$SEL_KUBE_SYSTEM" "kube-system" "$T/kube-system.yaml" \
                 && apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager-final.json" \
                 && {
-                      # The gate: both webhook configurations ship with
-                      # failurePolicy: Fail and no caBundle, and the cainjector —
-                      # a separate Deployment from the controller — fills the
-                      # bundle from cert-manager/cert-manager-webhook-ca at
-                      # runtime, so a create before injection is rejected by the
-                      # validating webhook (cert-manager.io */*, CREATE/UPDATE).
-                      # The caBundles gate rather than the controller's Ready
-                      # because Ready says nothing about whether the cainjector
-                      # has run; both are checked because the mutating webhook
-                      # intercepts the CertificateRequests the controller mints
-                      # for the Certificate.
-                      CM_MUT_CA="$($KCTL get mutatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
-                      CM_VAL_CA="$($KCTL get validatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
-                      if [ -n "$CM_MUT_CA" ] && [ -n "$CM_VAL_CA" ]; then
-                        # Each prune pass's selector matches only that pass's
-                        # kinds — one group per split above — so neither pass
-                        # can delete the other's object.
-                        apply_pruned "$SEL_CERT_MANAGER_OBJECTS_CLUSTER" "" "$T/cert-manager-objects-cluster.json" \
-                          && apply_pruned "$SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM" "kube-system" "$T/cert-manager-objects-kube-system.json"
-                      else
-                        echo "cert-manager: waiting for the webhook caBundles to be injected (the apply chain retries)" >&2
-                        false
-                      fi
-                    } \
-                && {
                       # The forecats pass is the second pass whose failure does
                       # not abort the activation, and unlike wiki it sits in the
                       # middle of this chain: as a bare `apply_pruned` its status
@@ -2614,6 +2589,41 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                     echo "roborock: roborock pass skipped (no reason recorded)" >&2
                   fi
                 fi } \
+                && {
+                      # The gate: both webhook configurations ship with
+                      # failurePolicy: Fail and no caBundle, and the cainjector —
+                      # a separate Deployment from the controller — fills the
+                      # bundle from cert-manager/cert-manager-webhook-ca at
+                      # runtime, so a create before injection is rejected by the
+                      # validating webhook (cert-manager.io */*, CREATE/UPDATE).
+                      # The caBundles gate rather than the controller's Ready
+                      # because Ready says nothing about whether the cainjector
+                      # has run; both are checked because the mutating webhook
+                      # intercepts the CertificateRequests the controller mints
+                      # for the Certificate.
+                      #
+                      # Last in the chain: a false here short-circuits nothing
+                      # but the exit, so a cainjector that never injects costs
+                      # the wildcard cert and nothing else. Spliced any earlier,
+                      # the same false would skip the passes above it too.
+                      #
+                      # Fatal, not wrapped the way forecats and wiki are: the
+                      # retry loop around this chain is what waits for the
+                      # first injection, and a gate returning 0 would let
+                      # iteration 1 reach `exit 0` with the cert never applied.
+                      CM_MUT_CA="$($KCTL get mutatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
+                      CM_VAL_CA="$($KCTL get validatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].caBundle}' 2>/dev/null || true)"
+                      if [ -n "$CM_MUT_CA" ] && [ -n "$CM_VAL_CA" ]; then
+                        # Each prune pass's selector matches only that pass's
+                        # kinds — one group per split above — so neither pass
+                        # can delete the other's object.
+                        apply_pruned "$SEL_CERT_MANAGER_OBJECTS_CLUSTER" "" "$T/cert-manager-objects-cluster.json" \
+                          && apply_pruned "$SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM" "kube-system" "$T/cert-manager-objects-kube-system.json"
+                      else
+                        echo "cert-manager: waiting for the webhook caBundles to be injected (the apply chain retries)" >&2
+                        false
+                      fi
+                    } \
                 && { if [ "$CRDS_NEW" -eq 1 ]; then
                     $KCTL rollout restart deploy/kps-kube-prometheus-stack-operator --namespace monitoring
                   fi
