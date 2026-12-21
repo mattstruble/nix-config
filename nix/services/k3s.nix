@@ -2695,10 +2695,35 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                         --from-file=CLOUDFLARE_TOKEN="$T/roborock-cloudflare-token" \
                         --dry-run=client -o yaml | label_all roborock "true" > "$T/roborock-secret.json" \
                     && nonempty "$T/roborock-secret.json" "create secret generic" \
-                    && $YQ -y 'select(.kind == "Deployment")' "$T/roborock-chart.json" > "$T/roborock-deploy.yaml" \
-                    && $YQ -y 'select(.kind != "Deployment")' "$T/roborock-chart.json" > "$T/roborock-rest.yaml" \
-                    && $YQ -yi '.spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": env.ROBOROCK_CHECKSUM})' "$T/roborock-deploy.yaml" \
+                    && $YQ -y --explicit-start 'select(.kind == "Deployment")' "$T/roborock-chart.json" > "$T/roborock-deploy.yaml" \
+                    && $YQ -y --explicit-start 'select(.kind != "Deployment")' "$T/roborock-chart.json" > "$T/roborock-rest.yaml" \
+                    && $YQ -yi --explicit-start '.spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": env.ROBOROCK_CHECKSUM})' "$T/roborock-deploy.yaml" \
                     && cat "$T/roborock-secret.json" "$T/roborock-rest.yaml" "$T/roborock-deploy.yaml" > "$T/roborock.yaml" \
+                    && {
+                      # The assembly guard. yq's YAML output separates
+                      # documents with --- between them but not before the
+                      # first, and -yi's rewrite drops even that, so the three
+                      # yq calls above emit with --explicit-start and every
+                      # document carries its own boundary into the cat. A
+                      # boundary lost anywhere merges two documents into one
+                      # (YAML resolves duplicate keys to the last occurrence):
+                      # the bundle parses as fewer documents than its parts
+                      # carry between them while every part still looks fine
+                      # alone. The expected count is the parts' sum, not a
+                      # literal, so a chart that grows a template moves both
+                      # sides. The message names counts and not documents: the
+                      # bundle carries the roborock-config Secret and the
+                      # journal is readable by unprivileged local users. A
+                      # green run claims the bundle parsed as many documents
+                      # as its parts carry; it does not claim each is the one
+                      # its part named, nor that any of them is valid.
+                      roborock_got="$($YQ -r 'select(.apiVersion != null) | .kind' "$T/roborock.yaml" | wc -l)"
+                      roborock_want=$(( $("$YQ" -r 'select(.apiVersion != null) | .kind' "$T/roborock-secret.json" | wc -l) + $("$YQ" -r 'select(.apiVersion != null) | .kind' "$T/roborock-chart.json" | wc -l) ))
+                      [ "$roborock_got" = "$roborock_want" ] || {
+                        echo "roborock: error: the assembled roborock.yaml carries $roborock_got documents; its parts carry $roborock_want between them — a document boundary was lost in assembly, and the bundle is not applied" >&2
+                        false
+                      }
+                    } \
                     && apply_pruned "$SEL_ROBOROCK" "roborock" "$T/roborock.yaml"
                   }; then
                     echo "roborock: error: roborock apply pass failed (see output above); the server stays at its previous state and the rest of the activation continues" >&2
