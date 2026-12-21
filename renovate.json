@@ -138,6 +138,15 @@
       "groupSlug": "vendored-helm-charts",
       "commitMessageTopic": "vendored Helm charts",
       "description": "autoReplaceGlobalMatch because each version appears twice in the URL - the release path and the asset filename - and Renovate substitutes only the first occurrence by default, leaving a URL that half-points at the new asset. Never auto-merged: these charts render the monitoring stack, and a chart patch can rewrite a dashboard or an alert rule. The sha256 is repaired by the chart-hash-fixup workflow, which Renovate cannot do itself."
+    },
+    {
+      "matchDepNames": [
+        "cert-manager/cert-manager"
+      ],
+      "groupName": "cert-manager release manifest",
+      "groupSlug": "cert-manager-release-manifest",
+      "commitMessageTopic": "cert-manager release manifest",
+      "description": "cert-manager's vendored artifact is the release's own cert-manager.yaml, not a helm chart, so it leaves the 'vendored helm charts' group above: a cert-manager bump should not carry a chart's commit topic, and a cert-manager security bump should not wait on chart review or vice versa. This rule sits last so it overrides that group's groupName; the automerge: false and autoReplaceGlobalMatch from the group above still apply, since this rule does not restate them."
     }
   ]
 }
