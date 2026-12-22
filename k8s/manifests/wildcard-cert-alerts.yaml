@@ -1,0 +1,67 @@
+# Renewal-failure signal for the *.local.struble.app wildcard. cert-manager
+# renews at 2/3 of a certificate's life — about 30 days before a 90-day Let's
+# Encrypt cert expires — so a renewal that silently stops (token revoked,
+# Cloudflare API change, webhook degraded) leaves the cert counting down with
+# nothing firing. .app is HSTS-preloaded, so every *.local.struble.app name dies
+# with the cert; silence is not an acceptable outcome.
+#
+# Reads cert-manager's own metrics, scraped by cert-manager-servicemonitor.yaml.
+# The release label is not written here: it is rendered from `kpsRelease` in
+# nix/services/k3s.nix, because the chart's Prometheus selects rules by it and
+# a second copy could drift.
+#
+# The expiry threshold (21d) sits inside the ~30d renewal window, so a healthy
+# cert — renewed before it ever reaches 21 days — never trips it; it fires only
+# once a renewal has actually been failing. The `> 0` arm keeps a cert that has
+# never been issued (expiration reads 0) to the NotReady alert instead.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: wildcard-cert
+spec:
+  groups:
+    - name: wildcard-cert
+      rules:
+        - alert: WildcardCertificateNotReady
+          # Not Ready, or gone entirely: a deleted Certificate, a cert-manager
+          # that is down, or a first issuance that never completes all leave the
+          # ready_status series absent, which `== 0` alone cannot see.
+          expr: |
+            certmanager_certificate_ready_status{namespace="kube-system",name="local-struble-app",condition="True"} == 0
+              or
+            absent(certmanager_certificate_ready_status{namespace="kube-system",name="local-struble-app"})
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "the *.local.struble.app wildcard certificate is not Ready"
+            description: >-
+              cert-manager reports the local-struble-app Certificate in
+              kube-system as not Ready, or reports no such Certificate at all.
+              Every *.local.struble.app name that traefik's default TLSStore
+              serves is on this certificate. Check the Certificate's status and
+              events, the letsencrypt ClusterIssuer, and the cloudflare-api-token
+              Secret in cert-manager/ — a revoked or rotated token fails DNS-01
+              silently until this fires.
+        - alert: WildcardCertificateExpiringSoon
+          # Issued, and under 21 days from expiry. The `> 0` arm excludes a cert
+          # that has never been issued (expiration reads 0) — that case is the
+          # NotReady alert's, not an expiry's.
+          expr: |
+            certmanager_certificate_expiration_timestamp_seconds{namespace="kube-system",name="local-struble-app"} < time() + (21 * 86400)
+              and
+            certmanager_certificate_expiration_timestamp_seconds{namespace="kube-system",name="local-struble-app"} > 0
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: "the *.local.struble.app wildcard certificate is near expiry"
+            description: >-
+              The local-struble-app Certificate in kube-system expires in under
+              21 days. cert-manager renews at about 30 days remaining, so a
+              healthy certificate never reaches this threshold; it firing means a
+              renewal has been failing. Check the Certificate's status and the
+              cert-manager controller logs for the DNS-01 challenge, and the
+              cloudflare-api-token Secret in cert-manager/ — the same token
+              roborock's ACME renews with, so a rotation that cleared one side
+              and not the other shows up here.

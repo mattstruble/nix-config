@@ -139,6 +139,52 @@ let
   # the module so the check at the foot of the file is given the same tree the
   # render derivations are, rather than a second copy of the path to it.
   k8sDir = ../../k8s;
+
+  # Kinds a prune pass may delete. kubectl's default allowlist has no CRs, so
+  # the monitoring.coreos.com kinds must be listed. Nor a CronJob: a kind
+  # missing here is never pruned, so a CronJob deleted from a chart keeps
+  # firing from the cluster with nothing left in the repo that owns it. Role
+  # and RoleBinding are the same class, and the claimer pair is why lingering
+  # is not an acceptable state: the binding reaches across namespaces at a
+  # ServiceAccount nix renders, so once the claimer stops being rendered the
+  # cluster keeps a delete on the fleet's Deployments that no later generation
+  # can revoke.
+  #
+  # kubectl matches an entry on group/version/Kind exactly, so an entry whose
+  # group is spelled differently from the apiVersion a manifest writes never
+  # matches, and the kind it names is then never pruned.
+  #
+  # Hoisted out of the module so the apply script's array and the check at the
+  # foot of the file read one list.
+  pruneAllowlist = [
+    "core/v1/ConfigMap" "core/v1/Secret" "core/v1/Service" "core/v1/PersistentVolumeClaim" "core/v1/Pod" "core/v1/Endpoints"
+    # The kubelet-monitoring ServiceAccount joins the monitoring prune pass,
+    # where a missing entry would leave a deleted SA standing; the local PVs
+    # and the nvidia RuntimeClass are applied by k3s' manifest loader, and are
+    # listed because the repo owns them and a kind missing here is never
+    # pruned by any pass.
+    "core/v1/PersistentVolume" "core/v1/ServiceAccount" "node.k8s.io/v1/RuntimeClass"
+    "apps/v1/Deployment" "apps/v1/DaemonSet" "apps/v1/StatefulSet" "apps/v1/ReplicaSet"
+    "batch/v1/Job" "batch/v1/CronJob" "networking.k8s.io/v1/Ingress" "networking.k8s.io/v1/NetworkPolicy"
+    "rbac.authorization.k8s.io/v1/ClusterRole" "rbac.authorization.k8s.io/v1/ClusterRoleBinding"
+    "rbac.authorization.k8s.io/v1/Role" "rbac.authorization.k8s.io/v1/RoleBinding"
+    "admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration" "admissionregistration.k8s.io/v1/MutatingWebhookConfiguration"
+    "monitoring.coreos.com/v1/PrometheusRule" "monitoring.coreos.com/v1/ServiceMonitor" "monitoring.coreos.com/v1/Prometheus" "monitoring.coreos.com/v1/Alertmanager" "monitoring.coreos.com/v1/PodMonitor"
+    # The forecats panel's client allowlist
+    # (k8s/apps/forecats/templates/middleware.yaml) is a traefik Middleware: a
+    # routing decision a deleted chart must not keep imposing on the edge. It is
+    # here for the same reason every other CR kind is — kubectl's default
+    # allowlist has no CRs at all.
+    "traefik.io/v1alpha1/Middleware"
+    # The wildcard cert's three objects (k8s/manifests/wildcard-cert.yaml) are CR
+    # instances the apply passes own, so they join the allowlist for the same
+    # reason: a kind missing here is never pruned, and removing the feature from
+    # the repo would leave it in the cluster. The cert-manager CRDs stay out —
+    # server-side applied with the managed label only, never pruned — as do
+    # cert-manager's output Secret, which carries no managed label and so is
+    # outside every prune selector.
+    "cert-manager.io/v1/ClusterIssuer" "cert-manager.io/v1/Certificate" "traefik.io/v1alpha1/TLSStore"
+  ];
 in
 {
   # How the pipeline package reaches the declaration above: its wrapper exports the
@@ -1169,6 +1215,118 @@ in
               --namespace ${namespace} > $out/rendered.yaml
           ''
       ) monitoringCharts;
+
+      # ── cert-manager (ACME certificate issuance) ──────────────────────
+      # Let's Encrypt is the ACME server a later ClusterIssuer will name;
+      # nothing here configures one.
+      #
+      # Vendored as the upstream release manifest, not a chart tarball, because
+      # that is all cert-manager publishes on GitHub: the v1.22.0 release's only
+      # assets are cert-manager.yaml and cert-manager.crds.yaml. Its chart repo
+      # (charts.cert-manager.org) is a URL shape every pin mechanism here is
+      # blind to - chart-hashes.sh's pins() and renovate-config-check's CHART
+      # pattern match GitHub release URLs, and the vendored-chart custom
+      # manager resolves through github-releases - so a pin there would be a
+      # hash no check recomputes and a version no update proposes. The release
+      # manifest is also the artifact upstream validates for `kubectl apply`
+      # itself, so there is no helm render of our own that could drift from it.
+      #
+      # cert-manager.crds.yaml is deliberately not pinned as well: its six CRDs
+      # are the same six this manifest carries inline, and a second pin of one
+      # version is one dependency to Renovate but two pins to the tree-side
+      # count renovate-config-check compares them against.
+      #
+      # CRD-first apply: the activation pass splits the CustomResourceDefinition
+      # documents out and applies them server-side before the controller, the
+      # same treatment as the kps CRDs, because the clusterissuer, issuer and
+      # challenge CRDs' openAPIV3Schema overflows the 262144-byte
+      # last-applied-configuration annotation.
+      certManagerManifest = pkgs.fetchurl {
+        url = "https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml";
+        sha256 = "31988d40b809e2a07393c3fbcb954601bc262fb50e2c6bfb394f8acf57a348fd"; # pragma: allowlist secret
+      };
+
+      # The four container images the release manifest names. The sha256 on
+      # the fetchurl above pins the YAML bytes and says nothing about the
+      # images the YAML names; a tag is a name a registry can move, and the
+      # ClusterRoles in the same manifest hold secrets get/list/watch/create/
+      # update/delete at cluster scope, so a tag re-pushed or moved under us
+      # lands new code with every Secret in the cluster readable and
+      # deletable. Each digest is the index digest scripts/resolve-digest.sh
+      # resolves for its tag — what the runtime pulls; a per-architecture
+      # digest pulls on one node only — resolved by hand and committed here,
+      # because AGENTS.md forbids a CI workflow from querying a live registry
+      # and a build that resolved at deploy time would make the deploy depend
+      # on the registry being up. The pins live in this module and not in a
+      # values file because the manifest is fetched YAML with no values file
+      # to carry them; chart-image-digests.yml discovers values files only,
+      # and pointing it at this file would have it scan for a pattern this
+      # change never introduces.
+      certManagerImagePins = {
+        cainjector = {
+          ref = "quay.io/jetstack/cert-manager-cainjector:v1.22.0";
+          digest = "sha256:bdadc8b553f396f148ad62586b573f8faf47a1e4fc4891114374e1ac387aa7ca";
+        };
+        controller = {
+          ref = "quay.io/jetstack/cert-manager-controller:v1.22.0";
+          digest = "sha256:cf1702d844d598bb53e8a4dd4effe4f841b3794859283f82fb8f450dd0e46802";
+        };
+        webhook = {
+          ref = "quay.io/jetstack/cert-manager-webhook:v1.22.0";
+          digest = "sha256:22153db422d5069ee492b77d62891e4b8b9ab9dd11f18eaee0ff24d4af89ee5b";
+        };
+        acmesolver = {
+          ref = "quay.io/jetstack/cert-manager-acmesolver:v1.22.0";
+          digest = "sha256:e2ee200a9dbff9adc03965c64177513412deae42f7a5b838f75567b58c5b9cbb";
+        };
+      };
+
+      # The manifest the activation script splits and applies, with those four
+      # references rewritten to repository:tag@digest. The substitution is
+      # literal text over the fetched bytes — yq parses the YAML downstream,
+      # nothing here parses it — and both guards fail the build, not the
+      # apply: a reference the manifest no longer names means upstream moved
+      # an image, and a tag-only reference left after the rewrite means one
+      # the list above does not carry.
+      certManagerManifestPinned = pkgs.runCommand "cert-manager-pinned.yaml" { } (
+        ''
+          cp ${certManagerManifest} $out
+        ''
+        + lib.concatStringsSep "\n" (
+          lib.attrValues (lib.mapAttrs (name: pin:
+            let
+              # sed BRE reads a bare dot as any character; the escaping makes
+              # the substitution match the literal reference.
+              escaped = lib.replaceStrings [ "." ] [ "\\." ] pin.ref;
+            in
+            ''
+              grep -qF "${pin.ref}" "$out" || {
+                echo "error: the cert-manager ${name} image ${pin.ref} is not named by the release manifest; upstream renamed it, and a rewrite that matched nothing would apply the tag-only reference" >&2
+                exit 1
+              }
+              sed -i "s|${escaped}|${pin.ref}@${pin.digest}|g" "$out"
+            ''
+          ) certManagerImagePins)
+        )
+        + ''
+          # Coverage: every jetstack tag reference left in the file carries a
+          # digest — one the rewrite did not touch (an image upstream added, or
+          # renamed into a shape the list above does not carry) stays tag-only
+          # and fails here. The zero-count guard is the vacuity check
+          # chart-image-digests.yml makes of its own file list: a pattern that
+          # matches nothing must not pass as "nothing to fix".
+          total=$(grep -ohE 'quay\.io/jetstack/[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+' "$out" | wc -l)
+          pinned=$(grep -ohE 'quay\.io/jetstack/[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}' "$out" | wc -l)
+          [ "$total" -ge 1 ] || {
+            echo "error: the coverage check found no jetstack image references at all" >&2
+            exit 1
+          }
+          if [ "$total" != "$pinned" ]; then
+            echo "error: $total jetstack image references in the pinned manifest but only $pinned carry a digest" >&2
+            exit 1
+          fi
+        ''
+      );
     in
     {
       options.services.k3s.appChartValues = lib.mkOption {
@@ -1466,6 +1624,16 @@ in
           "services/roborock/cloudflare-token" = {
             sopsFile = ./homelab/homelab-roborock-secrets.yaml;
           };
+          # cert-manager's DNS-01 solver reads the SAME Cloudflare token
+          # roborock's ACME renews with. `key` is the YAML path inside the
+          # roborock file (sops-nix walks it on `/`); the declaration name only
+          # picks this /run/secrets path. So one sops edit + one deploy rotates
+          # both consumers together, and the rotation that clears one side and
+          # not the other is what the Certificate's renewal alert exists to catch.
+          "services/cert-manager/cloudflare-token" = {
+            sopsFile = ./homelab/homelab-roborock-secrets.yaml;
+            key = "services/roborock/cloudflare-token";
+          };
           # The forecats place and its private calendar address. A fourth file
           # rather than more keys in homelab-secrets.yaml: sops re-encrypts a
           # whole file at once, so the household's coordinates and calendar
@@ -1572,6 +1740,9 @@ in
           ({
             # kps chart (fetched .tgz) — rendered at activation, not build time.
             kpsChart = kpsChart;
+            # cert-manager release manifest with its four image references
+            # digest-pinned — split and applied at activation, not build time.
+            certManagerManifest = certManagerManifestPinned;
             # Applied only from inside the oneshot's script string below, so
             # nothing else in the closure would build it (see the note above).
             forecatsClaimsManifest = forecatsClaimManifest;
@@ -1619,6 +1790,7 @@ in
             CURL="${scrapeCurl}"
             HELM="${pkgs.kubernetes-helm}/bin/helm"
             KPS_CHART="${kpsChart}"
+            CERT_MANAGER_MANIFEST="${certManagerManifestPinned}"
             KPS_VALUES_SRC="${k8sDir}/apps/monitoring/values/kube-prometheus-stack.yaml"
             ENVSUBST="${pkgs.envsubst}/bin/envsubst"
             TAR="${pkgs.gnutar}/bin/tar"
@@ -1671,6 +1843,14 @@ in
             # key_alias "metrics"; same rationale as the pod API key above).
             METRICS_KEY="$(cat ${config.sops.secrets."services/ai/litellm/metrics-key".path})"
             [ -n "$METRICS_KEY" ] || { echo "error: services/ai/litellm/metrics-key sops secret is empty" >&2; exit 1; }
+            # The Cloudflare token cert-manager's DNS-01 solver uses, from the
+            # second sops declaration — the same value roborock's ACME renews
+            # with. An empty value is judged the way roborock judges its own:
+            # the solver Secret's create and the cert-manager passes are
+            # skipped loudly and the rest of the generation lands, because an
+            # empty secret is a mistake and not a state of the world.
+            CERT_MANAGER_CF_TOKEN="$(cat ${config.sops.secrets."services/cert-manager/cloudflare-token".path})"
+            [ -n "$CERT_MANAGER_CF_TOKEN" ] || echo "cert-manager: error: services/cert-manager/cloudflare-token decrypted empty; skipping the solver Secret create and the cert-manager apply pass; the live cloudflare-api-token stays in place and the rest of the generation lands" >&2
 
             # The household's place and private calendar address. Encoded to
             # base64 here and substituted into the Secret document below, so
@@ -1737,29 +1917,15 @@ in
             SEL_WIKI="$MANAGED,mjolnir/prune-group=wiki"
             SEL_ROBOROCK="$MANAGED,mjolnir/prune-group=roborock"
             SEL_FORECATS="$MANAGED,mjolnir/prune-group=forecats"
-            # Kinds a prune pass may delete. kubectl's default allowlist has
-            # no CRs, so the monitoring.coreos.com kinds must be listed. Nor a
-            # CronJob: a kind missing here is never pruned, so a CronJob deleted
-            # from a chart keeps firing from the cluster with nothing left in the
-            # repo that owns it. Role and RoleBinding are the same class, and the
-            # claimer pair is why lingering is not an acceptable state: the
-            # binding reaches across namespaces at a ServiceAccount nix renders,
-            # so once the claimer stops being rendered the cluster keeps a delete
-            # on the fleet's Deployments that no later generation can revoke.
+            SEL_CERT_MANAGER="$MANAGED,mjolnir/prune-group=cert-manager"
+            # The wildcard cert's three CR instances join no scope bundle: applied
+            # with the cluster/kube-system passes they would be created before the
+            # cert-manager webhook can admit them, so each scope carries its own
+            # group and both halves wait behind the gate in the apply chain.
+            SEL_CERT_MANAGER_OBJECTS_CLUSTER="$MANAGED,mjolnir/prune-group=cert-manager-objects-cluster"
+            SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM="$MANAGED,mjolnir/prune-group=cert-manager-objects-kube-system"
             PRUNE_ALLOWLIST=(
-              core/v1/ConfigMap core/v1/Secret core/v1/Service core/v1/PersistentVolumeClaim core/v1/Pod core/v1/Endpoints
-              apps/v1/Deployment apps/v1/DaemonSet apps/v1/StatefulSet apps/v1/ReplicaSet
-              batch/v1/Job batch/v1/CronJob networking.k8s.io/v1/Ingress networking.k8s.io/v1/NetworkPolicy
-              rbac.authorization.k8s.io/v1/ClusterRole rbac.authorization.k8s.io/v1/ClusterRoleBinding
-              rbac.authorization.k8s.io/v1/Role rbac.authorization.k8s.io/v1/RoleBinding
-              admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration admissionregistration.k8s.io/v1/MutatingWebhookConfiguration
-              monitoring.coreos.com/v1/PrometheusRule monitoring.coreos.com/v1/ServiceMonitor monitoring.coreos.com/v1/Prometheus monitoring.coreos.com/v1/Alertmanager monitoring.coreos.com/v1/PodMonitor
-              # The forecats panel's client allowlist
-              # (k8s/apps/forecats/templates/middleware.yaml) is a traefik
-              # Middleware: a routing decision a deleted chart must not keep
-              # imposing on the edge. It is here for the same reason every other
-              # CR kind is — kubectl's default allowlist has no CRs at all.
-              traefik.io/v1alpha1/Middleware
+${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             )
             # $1 = prune group, $2 = jq select, remaining args = manifest
             # files. Stamps every doc (and every item of a v1 List) with the
@@ -1913,6 +2079,59 @@ in
             label_all monitoring ".kind == \"List\" or .metadata.namespace == \"monitoring\"" "$T/kps-rendered.yaml" > "$T/monitoring-kps.json"
             label_all kube-system ".metadata.namespace == \"kube-system\"" "$T/kps-rendered.yaml" > "$T/kube-system-kps.json"
             label_all cluster ".kind != \"List\" and .metadata.namespace == null" "$T/kps-rendered.yaml" > "$T/cluster-kps.json"
+            # cert-manager: split by the namespaces the vendored manifest bakes
+            # into its objects — cert-manager/ (the workloads), kube-system/
+            # (the leader-election RBAC the controllers point at with
+            # --leader-election-namespace), and cluster scope (the Namespace
+            # object, the ClusterRoles/bindings and the two webhook
+            # configurations) — each joining the pass that owns that scope.
+            $YQ -y 'select(.kind == "CustomResourceDefinition")' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-crds.yaml"
+            $YQ -y 'select(.kind != "CustomResourceDefinition" and .metadata.namespace == "cert-manager")' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-ns.yaml"
+            $YQ -y 'select(.kind != "CustomResourceDefinition" and .metadata.namespace == "kube-system")' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-kube-system.yaml"
+            $YQ -y 'select(.kind != "CustomResourceDefinition" and .metadata.namespace == null)' "$CERT_MANAGER_MANIFEST" > "$T/cert-manager-cluster.yaml"
+            label_managed "$T/cert-manager-crds.yaml" > "$T/cert-manager-crds.json"
+            label_all cert-manager "true" "$T/cert-manager-ns.yaml" > "$T/cert-manager.json"
+            label_all kube-system "true" "$T/cert-manager-kube-system.yaml" > "$T/cert-manager-kube-system.json"
+            label_all cluster "true" "$T/cert-manager-cluster.yaml" > "$T/cert-manager-cluster.json"
+            # The wildcard cert (k8s/manifests/wildcard-cert.yaml), split by kind so
+            # each document joins a pass that can place it; each half carries its
+            # own prune group (SEL_CERT_MANAGER_OBJECTS_CLUSTER /
+            # SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM) because the two apply passes
+            # must not share a selector. Not the services.k3s.manifests set: k3s
+            # applies that at node start, before this oneshot has installed the
+            # cert-manager CRDs, and it sits outside every prune pass.
+            label_all cert-manager-objects-cluster ".kind == \"ClusterIssuer\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-cluster.json"
+            label_all cert-manager-objects-kube-system ".kind == \"Certificate\" or .kind == \"TLSStore\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-kube-system.json"
+            # The two selectors above name kinds by hand, so a document in
+            # wildcard-cert.yaml matching neither is dropped from both bundles and
+            # reaches no cluster — and the [ -s ] guards below cannot see it,
+            # because both stay green on the file's other documents. Comparing the
+            # union of the two bundles against the file is what catches that. A
+            # green run claims every document landed in exactly one bundle, not in
+            # the right one: a new document is a scope decision, made by extending
+            # one of the two selectors.
+            wildcard_doc_ids() {
+              "$YQ" -r 'select(.apiVersion != null) | .kind + "/" + (.metadata.name // "")' "$@" | LC_ALL=C sort
+            }
+            [ "$(wildcard_doc_ids ${k8sDir}/manifests/wildcard-cert.yaml)" = "$(wildcard_doc_ids "$T/cert-manager-objects-cluster.json" "$T/cert-manager-objects-kube-system.json")" ] || {
+              echo "error: the two cert-manager-objects bundles do not account for every document in ${k8sDir}/manifests/wildcard-cert.yaml" >&2
+              exit 1
+            }
+            # The ServiceMonitor stands in cert-manager/ to select the cert-manager
+            # controller Service in its own namespace; the renewal alerts are a
+            # monitoring/ PrometheusRule carrying the release label this cluster's
+            # Prometheus selects rules by.
+            label_all cert-manager "true" ${k8sDir}/manifests/cert-manager-servicemonitor.yaml > "$T/cert-manager-wildcard-sm.json"
+            # The egress policy is a namespaced object in cert-manager/, so it
+            # joins this pass rather than a new prune group — and first in the
+            # bundle the pass applies, because a namespace no policy selects is
+            # DEFAULT ALLOW and a policy landing after the workloads would leave
+            # them open until the next activation.
+            label_all cert-manager "true" ${k8sDir}/manifests/cert-manager-networkpolicy.yaml > "$T/cert-manager-netpol.json"
+            # kpsRelease is the one source for the release label the chart's
+            # Prometheus selects rules by; the manifest carries no copy.
+            $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/wildcard-cert-alerts.yaml"
+            label_all monitoring "true" "$T/wildcard-cert-alerts.yaml" > "$T/monitoring-wildcard-alerts.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
             # extracting only the binding left the roleRef dangling when the
@@ -1966,9 +2185,9 @@ in
                 forecats_skip "the ai render carries no ${swapk8sSpecsName} ConfigMap, which is where the claimer's wake reads the pod specs it creates a model from"
               fi
             fi
-            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" > "$T/cluster.yaml"
-            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" > "$T/monitoring-static.json"
-            cat "$T/kube-system-kps.json" > "$T/kube-system.yaml"
+            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cert-manager-cluster.json" > "$T/cluster.yaml"
+            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" "$T/monitoring-wildcard-alerts.json" > "$T/monitoring-static.json"
+            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" > "$T/kube-system.yaml"
             # Last line of defense: every apply pass reads one of these
             # bundles; an empty one means the render produced nothing for
             # that scope and the prune pass would delete it.
@@ -1977,6 +2196,23 @@ in
             [ -s "$T/kube-system.yaml" ] || { echo "error: rendered kube-system.yaml is empty" >&2; exit 1; }
             [ -s "$T/default-ai.json" ] || { echo "error: rendered default-ai.json is empty" >&2; exit 1; }
             [ -s "$T/gpu-charts.json" ] || { echo "error: rendered gpu-charts.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-crds.json" ] || { echo "error: rendered cert-manager-crds.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager.json" ] || { echo "error: rendered cert-manager.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-netpol.json" ] || { echo "error: rendered cert-manager-netpol.json is empty" >&2; exit 1; }
+            # The bundle guards cannot see these two: cluster.yaml and
+            # kube-system.yaml stay non-empty on kps documents when a
+            # cert-manager split matches nothing.
+            [ -s "$T/cert-manager-cluster.json" ] || { echo "error: rendered cert-manager-cluster.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-kube-system.json" ] || { echo "error: rendered cert-manager-kube-system.json is empty" >&2; exit 1; }
+            # The wildcard cert's four guarded bundles (two split from
+            # wildcard-cert.yaml by scope, two rendered from their own manifests):
+            # the bundle guards above stay non-empty on kps/cert-manager documents
+            # when one of these matches nothing, so each is guarded on its own — an
+            # empty one would let the prune pass delete the live object.
+            [ -s "$T/cert-manager-objects-cluster.json" ] || { echo "error: rendered cert-manager-objects-cluster.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-objects-kube-system.json" ] || { echo "error: rendered cert-manager-objects-kube-system.json is empty" >&2; exit 1; }
+            [ -s "$T/cert-manager-wildcard-sm.json" ] || { echo "error: rendered cert-manager-wildcard-sm.json is empty" >&2; exit 1; }
+            [ -s "$T/monitoring-wildcard-alerts.json" ] || { echo "error: rendered monitoring-wildcard-alerts.json is empty" >&2; exit 1; }
             # The last two guards skip their own pass instead of failing the
             # generation: wiki and forecats are optional services, and each owns
             # an apply pass that can be left out of this run whole. forecats is
@@ -2023,6 +2259,7 @@ in
               $KCTL get namespace wiki >/dev/null 2>&1 || $KCTL create namespace wiki
               $KCTL get namespace roborock >/dev/null 2>&1 || $KCTL create namespace roborock
               $KCTL get namespace ${forecatsNamespace} >/dev/null 2>&1 || $KCTL create namespace ${forecatsNamespace}
+              $KCTL get namespace cert-manager >/dev/null 2>&1 || $KCTL create namespace cert-manager
               # The one signal in this stack that tells a wiped wiki from a
               # fresh one: the install record present, the datadir marker absent.
               #
@@ -2123,6 +2360,16 @@ in
               # allows a PVC. A namespace no policy selects is DEFAULT ALLOW, so
               # this label is the enforcement rather than the intent.
               $KCTL label namespace ${forecatsNamespace} pod-security.kubernetes.io/enforce=restricted --overwrite
+              # cert-manager is `restricted`, and that is a measurement rather
+              # than an aspiration: all three Deployments in the vendored
+              # v1.22.0 manifest set runAsNonRoot, the RuntimeDefault seccomp
+              # profile, allowPrivilegeEscalation: false, drop ALL and a
+              # read-only root filesystem, and none of them carries a hostPath,
+              # hostPort or hostNetwork — the shapes that cost roborock its
+              # enforce label. Enforcing means a future upgrade whose pod stops
+              # meeting that is refused at admission instead of running; the
+              # old ReplicaSet keeps serving until a human decides.
+              $KCTL label namespace cert-manager pod-security.kubernetes.io/enforce=restricted --overwrite
               # Migration: older deploys applied three kubernetes-system
               # PrometheusRules (controller-manager/kube-proxy/scheduler) that
               # are now disabled in values. They carry no managed label, so
@@ -2157,22 +2404,6 @@ in
               # litellm-keys (default ns): master key + postgres password + the
               # full DATABASE_URL (password embedded). The gateway pod reads
               # database-url + master-key; the postgres pod reads postgres-password.
-              # grafana-tls (P2-37): self-signed cert for grafana.mjolnir, long-lived
-              # (10y). The cert/key are untracked and regenerated on every activation
-              # (acceptable: the browser shows a self-signed warning on first use
-              # regardless, and the LAN is trusted). Regenerating keeps the Secret in
-              # the prune scope every pass, so it is never orphaned.
-              $OPENSSL req -x509 -newkey rsa:2048 -nodes \
-                  -keyout "$T/grafana-tls.key" \
-                  -out "$T/grafana-tls.crt" \
-                  -days 3650 \
-                  -subj "/CN=grafana.mjolnir" \
-                  -addext "subjectAltName=DNS:grafana.mjolnir"
-              $KCTL create secret tls grafana-tls \
-                  --namespace monitoring \
-                  --cert="$T/grafana-tls.crt" \
-                  --key="$T/grafana-tls.key" \
-                  --dry-run=client -o yaml | label_all monitoring "true" > "$T/monitoring-grafana-tls.json"
               # Secret values go to 0600 files + --from-file so they never
               # appear in kubectl's argv (visible via ps / /proc/*/cmdline
               # during activation). printf '%s' matches --from-literal's
@@ -2184,6 +2415,7 @@ in
                 printf '%s' "$POD_API_KEY" > "$T/secret-pod-api-key"
                 printf '%s' "$GRAFANA_PW" > "$T/secret-grafana-pw"
                 printf '%s' "$METRICS_KEY" > "$T/secret-metrics-key"
+                printf '%s' "$CERT_MANAGER_CF_TOKEN" > "$T/secret-cf-token"
             ${wikiSecretFiles}
               )
               $KCTL apply -f "$T/monitoring-kubelet-sa.json" \
@@ -2213,6 +2445,16 @@ in
                     --namespace monitoring \
                     --from-file=token="$T/secret-metrics-key" \
                     --dry-run=client -o yaml | label_all monitoring "true" > "$T/monitoring-litellm-metrics-key.json" \
+                && {
+                      # An empty token must not replace the credential cert-manager's live
+                      # solver is using (the skip is judged at the token read).
+                      if [ -n "$CERT_MANAGER_CF_TOKEN" ]; then
+                        $KCTL create secret generic cloudflare-api-token \
+                          --namespace cert-manager \
+                          --from-file=api-token="$T/secret-cf-token" \
+                          --dry-run=client -o yaml | label_all cert-manager "true" > "$T/cert-manager-cf-token.json"
+                      fi
+                    } \
                 && $KCTL create configmap mjolnir-dashboards \
                     --namespace monitoring \
                     --from-file=cluster-overview.json=${k8sDir}/apps/monitoring/dashboards/cluster-overview.json \
@@ -2223,15 +2465,31 @@ in
                 && cat "$T/monitoring-static.json" "$T/monitoring-kubelet-token.json" \
                     "$T/monitoring-secrets.json" "$T/monitoring-llm-api-key.json" \
                     "$T/monitoring-litellm-metrics-key.json" \
-                    "$T/monitoring-grafana-tls.json" \
                     "$T/monitoring-dashboards.json" > "$T/monitoring.yaml" \
                 && cat "$T/default-ai.json" "$T/default-litellm-keys.json" > "$T/default.yaml" \
+                && {
+                      if [ -n "$CERT_MANAGER_CF_TOKEN" ]; then
+                        cat "$T/cert-manager-netpol.json" "$T/cert-manager.json" "$T/cert-manager-wildcard-sm.json" "$T/cert-manager-cf-token.json" > "$T/cert-manager-final.json"
+                      fi
+                    } \
                 && $KCTL apply --server-side --force-conflicts -f "$T/crds.json" \
+                && $KCTL apply --server-side --force-conflicts -f "$T/cert-manager-crds.json" \
                 && apply_pruned "$SEL_CLUSTER" "" "$T/cluster.yaml" \
                 && apply_pruned "$SEL_DEFAULT" "${modelNamespace}" "$T/default.yaml" \
                 && apply_pruned "$SEL_MONITORING" "monitoring" "$T/monitoring.yaml" \
                 && apply_pruned "$SEL_GPU" "gpu" "$T/gpu-charts.json" \
                 && apply_pruned "$SEL_KUBE_SYSTEM" "kube-system" "$T/kube-system.yaml" \
+                && {
+                      # An empty token leaves this bundle carrying no cloudflare-api-token at
+                      # all, and core/v1/Secret is in PRUNE_ALLOWLIST, so the pass would prune
+                      # the credential cert-manager is using today: the pass does not run, and
+                      # the namespace keeps its previous state until the next activation.
+                      if [ -n "$CERT_MANAGER_CF_TOKEN" ]; then
+                        apply_pruned "$SEL_CERT_MANAGER" "cert-manager" "$T/cert-manager-final.json"
+                      else
+                        echo "cert-manager: the pass is skipped for the reason named at the token read; cert-manager keeps its previous state and the rest of the activation continues" >&2
+                      fi
+                    } \
                 && {
                       # The forecats pass is the second pass whose failure does
                       # not abort the activation, and unlike wiki it sits in the
@@ -2421,10 +2679,35 @@ in
                         --from-file=CLOUDFLARE_TOKEN="$T/roborock-cloudflare-token" \
                         --dry-run=client -o yaml | label_all roborock "true" > "$T/roborock-secret.json" \
                     && nonempty "$T/roborock-secret.json" "create secret generic" \
-                    && $YQ -y 'select(.kind == "Deployment")' "$T/roborock-chart.json" > "$T/roborock-deploy.yaml" \
-                    && $YQ -y 'select(.kind != "Deployment")' "$T/roborock-chart.json" > "$T/roborock-rest.yaml" \
-                    && $YQ -yi '.spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": env.ROBOROCK_CHECKSUM})' "$T/roborock-deploy.yaml" \
+                    && $YQ -y --explicit-start 'select(.kind == "Deployment")' "$T/roborock-chart.json" > "$T/roborock-deploy.yaml" \
+                    && $YQ -y --explicit-start 'select(.kind != "Deployment")' "$T/roborock-chart.json" > "$T/roborock-rest.yaml" \
+                    && $YQ -yi --explicit-start '.spec.template.metadata.annotations = ((.spec.template.metadata.annotations // {}) + {"roborock/secret-checksum": env.ROBOROCK_CHECKSUM})' "$T/roborock-deploy.yaml" \
                     && cat "$T/roborock-secret.json" "$T/roborock-rest.yaml" "$T/roborock-deploy.yaml" > "$T/roborock.yaml" \
+                    && {
+                      # The assembly guard. yq's YAML output separates
+                      # documents with --- between them but not before the
+                      # first, and -yi's rewrite drops even that, so the three
+                      # yq calls above emit with --explicit-start and every
+                      # document carries its own boundary into the cat. A
+                      # boundary lost anywhere merges two documents into one
+                      # (YAML resolves duplicate keys to the last occurrence):
+                      # the bundle parses as fewer documents than its parts
+                      # carry between them while every part still looks fine
+                      # alone. The expected count is the parts' sum, not a
+                      # literal, so a chart that grows a template moves both
+                      # sides. The message names counts and not documents: the
+                      # bundle carries the roborock-config Secret and the
+                      # journal is readable by unprivileged local users. A
+                      # green run claims the bundle parsed as many documents
+                      # as its parts carry; it does not claim each is the one
+                      # its part named, nor that any of them is valid.
+                      roborock_got="$($YQ -r 'select(.apiVersion != null) | .kind' "$T/roborock.yaml" | wc -l)"
+                      roborock_want=$(( $("$YQ" -r 'select(.apiVersion != null) | .kind' "$T/roborock-secret.json" | wc -l) + $("$YQ" -r 'select(.apiVersion != null) | .kind' "$T/roborock-chart.json" | wc -l) ))
+                      [ "$roborock_got" = "$roborock_want" ] || {
+                        echo "roborock: error: the assembled roborock.yaml carries $roborock_got documents; its parts carry $roborock_want between them — a document boundary was lost in assembly, and the bundle is not applied" >&2
+                        false
+                      }
+                    } \
                     && apply_pruned "$SEL_ROBOROCK" "roborock" "$T/roborock.yaml"
                   }; then
                     echo "roborock: error: roborock apply pass failed (see output above); the server stays at its previous state and the rest of the activation continues" >&2
@@ -2436,6 +2719,51 @@ in
                     echo "roborock: roborock pass skipped (no reason recorded)" >&2
                   fi
                 fi } \
+                && {
+                      # The gate: both webhook configurations ship with
+                      # failurePolicy: Fail and no caBundle, and the cainjector —
+                      # a separate Deployment from the controller — fills the
+                      # bundle from cert-manager/cert-manager-webhook-ca at
+                      # runtime, so a create before injection is rejected by the
+                      # validating webhook (cert-manager.io */*, CREATE/UPDATE).
+                      # The caBundles gate rather than the controller's Ready
+                      # because Ready says nothing about whether the cainjector
+                      # has run; both are checked because the mutating webhook
+                      # intercepts the CertificateRequests the controller mints
+                      # for the Certificate.
+                      #
+                      # Last among the apply passes: a false here skips only what
+                      # follows — the CRD-change rollout restart and the exit — so
+                      # a cainjector that never injects costs the wildcard cert and
+                      # the operator restart, but no apply pass. Spliced any earlier,
+                      # the same false would skip the passes above it too.
+                      #
+                      # Fatal, not wrapped the way forecats and wiki are: the
+                      # retry loop around this chain is what waits for the
+                      # first injection, and a gate returning 0 would let
+                      # iteration 1 reach `exit 0` with the cert never applied.
+                      # caBundle is a field of WebhookClientConfig, not of the
+                      # webhook entry: .webhooks[0].caBundle reads empty forever,
+                      # and a patch to that path is rejected with "unknown field".
+                      CM_MUT_CA="$($KCTL get mutatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null || true)"
+                      CM_VAL_CA="$($KCTL get validatingwebhookconfiguration cert-manager-webhook -o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null || true)"
+                      # An empty token skips the objects passes too: the cert-manager
+                      # pass above did not run, so where cert-manager is not installed
+                      # the caBundles are never injected, and waiting here would retry
+                      # the whole chain to the failed exit below.
+                      if [ -z "$CERT_MANAGER_CF_TOKEN" ]; then
+                        echo "cert-manager: the wildcard cert objects passes are skipped along with the cert-manager pass for the reason named at the token read; the rest of the activation continues" >&2
+                      elif [ -n "$CM_MUT_CA" ] && [ -n "$CM_VAL_CA" ]; then
+                        # Each prune pass's selector matches only that pass's
+                        # kinds — one group per split above — so neither pass
+                        # can delete the other's object.
+                        apply_pruned "$SEL_CERT_MANAGER_OBJECTS_CLUSTER" "" "$T/cert-manager-objects-cluster.json" \
+                          && apply_pruned "$SEL_CERT_MANAGER_OBJECTS_KUBE_SYSTEM" "kube-system" "$T/cert-manager-objects-kube-system.json"
+                      else
+                        echo "cert-manager: waiting for the webhook caBundles to be injected (mutating caBundle: ''${#CM_MUT_CA} bytes, validating: ''${#CM_VAL_CA} bytes; the apply chain retries)" >&2
+                        false
+                      fi
+                    } \
                 && { if [ "$CRDS_NEW" -eq 1 ]; then
                     $KCTL rollout restart deploy/kps-kube-prometheus-stack-operator --namespace monitoring
                   fi
@@ -2551,5 +2879,68 @@ in
           fi
         done
       '';
+
+    # --prune-allowlist replaces rather than extends kubectl's default allowlist,
+    # so a Kind no entry names is never pruned by any pass. This reads the
+    # (apiVersion, Kind) pairs under k8s/manifests/ — .yaml and .yml at any
+    # depth, the items of a kind: List included, the shape label_all labels —
+    # rather than a second list of the groups they are supposed to be, and
+    # asserts both directions: every pair has an entry matching
+    # group/version/Kind exactly, and every entry whose Kind a pair carries
+    # matches one it writes. An entry that is not exactly three non-empty
+    # slash-separated segments fails the build instead of matching nothing. A
+    # green run claims nothing about kinds only charts render.
+    checks.prune-allowlist-api-groups = pkgs.runCommand "prune-allowlist-api-groups-check" {
+      manifests = k8sDir + "/manifests";
+      allowlist = builtins.toFile "prune-allowlist.txt" (lib.concatStringsSep "\n" pruneAllowlist);
+    } ''
+      set -eu
+      YQ="${pkgs.yq}/bin/yq"
+      JQ="${pkgs.jq}/bin/jq"
+
+      pairs="$(find "$manifests" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 |
+        xargs -0 -r "$YQ" -r '
+          select(.apiVersion != null and .kind != null)
+          | if .kind == "List"
+            then .items[]? | select(.apiVersion != null and .kind != null) | .apiVersion + " " + .kind
+            else .apiVersion + " " + .kind
+            end')"
+      [ -n "$pairs" ] || { echo "error: no YAML manifests found under $manifests" >&2; exit 1; }
+
+      # "v1" and "core/v1" name one group; the allowlist spells the core group
+      # out, so both are normalised to it before they are compared.
+      $JQ -rn --arg pairs "$pairs" --rawfile allowlist "$allowlist" '
+        ($pairs | split("\n") | map(select(length > 0))
+          | map(split(" ") | { id: (.[0] | if contains("/") then . else "core/" + . end), kind: .[1] })
+          | unique_by(.id + " " + .kind)) as $manifest
+        | ($allowlist | split("\n") | map(select(length > 0) | split("/"))) as $allow
+        | ($allow | map(select(length != 3 or any(.[]; length == 0)))) as $malformed
+        | ($allow | map(select(length == 3 and all(.[]; length > 0)))) as $entries
+        | ([ $entries[]
+            | . as $entry
+            | select(any($manifest[]; .kind == $entry[2]))
+            | select(any($manifest[]; .kind == $entry[2] and .id == ($entry[0] + "/" + $entry[1])) | not)
+            | $entry | join("/") ]) as $stale
+        | ([ $manifest[]
+            | . as $m
+            | select(($entries | map(select((.[0] + "/" + .[1]) == $m.id and .[2] == $m.kind)) | length) == 0)
+            | $m.id + "/" + $m.kind ]) as $unlisted
+        | ([ (if ($malformed | length) > 0 then
+                "PRUNE_ALLOWLIST entries that are not exactly group/version/Kind: "
+                  + ($malformed | map(join("/")) | join(", "))
+                  + " — kubectl matches an entry on exactly three non-empty slash-separated segments, so these match nothing"
+              else empty end),
+              (if ($stale | length) > 0 then
+                "PRUNE_ALLOWLIST entries no manifest in k8s/manifests/ writes: " + ($stale | join(", "))
+                  + " — kubectl matches an allowlist entry on group/version/Kind exactly, so these are never pruned"
+              else empty end),
+              (if ($unlisted | length) > 0 then
+                "Kinds written under k8s/manifests/ that PRUNE_ALLOWLIST does not list: " + ($unlisted | join(", "))
+                  + " — --prune-allowlist replaces rather than extends the default allowlist, so a Kind absent from the array is never pruned by any pass"
+              else empty end) ]
+          | select(length > 0)
+          | error(join("\n")))
+      ' > "$out"
+    '';
     };
 }

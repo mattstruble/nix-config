@@ -201,15 +201,15 @@ grafana:
     enabled: true
     ingressClassName: traefik
     hosts:
-      - grafana.mjolnir
-    # TLS: the sops-managed admin password must not cross the LAN in cleartext
-    # (P2-37). The cert is self-signed and untracked — generated at activation
-    # into the grafana-tls Secret (see nix/services/k3s.nix). Browsers show a
-    # self-signed warning on first use; the LAN is trusted.
+      - grafana.local.struble.app
+    # TLS: the sops-managed admin password must not cross the network in
+    # cleartext. No secretName on purpose: the wildcard Secret lives in
+    # kube-system and this Ingress is in monitoring, so a secretName here
+    # would not resolve across namespaces; traefik falls back to the
+    # cluster-wide TLSStore "default" (the *.local.struble.app wildcard).
     tls:
       - hosts:
-          - grafana.mjolnir
-        secretName: grafana-tls
+          - grafana.local.struble.app
 
 
 alertmanager:

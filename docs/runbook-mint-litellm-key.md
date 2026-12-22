@@ -195,15 +195,7 @@ and a mitigation/override.
    (`system:node-reader`) and scoped to the monitoring namespace; the SA is
    applied without `--prune` so a fresh install gets it before the mint.
 
-2. **Self-signed Grafana cert, regenerated per activation** (`nix/services/k3s.nix`,
-   `grafana-tls`). A 10-year self-signed cert for `grafana.mjolnir` is
-   regenerated on every activation and stored as a K8s Secret.
-   *Rationale:* the browser shows a self-signed warning on first use
-   regardless, and the LAN is trusted. *Mitigation:* regenerating keeps the
-   Secret in the prune scope every pass, so it is never orphaned; the cert is
-   long-lived so browsers only see the warning once.
-
-3. **Mint script talks to the gateway over cleartext HTTP**
+2. **Mint script talks to the gateway over cleartext HTTP**
    (`scripts/mint-litellm-key.sh`, `LITELLM_GATEWAY` defaults to
    `http://mjolnir:8000`). The master key crosses the LAN in a cleartext
    `Authorization` header; the gateway has no TLS.
