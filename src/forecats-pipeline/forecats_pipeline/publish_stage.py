@@ -12,13 +12,15 @@ panel's own bytes: the gallery tile is the panel smaller and never a second
 drawing of the scene, and never the dithered device file either.
 
 The device file is the other rendition written from the day's bytes, and it is
-one Spectra6 dither pass away from the picture the wall shows: the weather
-composite when the day carries one — the caption strip composited onto the base
-render and published as the weather variant — and the panel's own bytes
-otherwise. The panel is drawn at the device's own shape, so nothing but the
-dither lies between the picture the wall shows and the picture the panel drives
-its inks with. It takes its own name and the panel keeps the name the day is
-fetched by, so the surface a browser reads is the clean render and the dither
+the base render one Spectra6 dither pass away, with the weather chip composited
+over the dither when the day carries one. Two constraints decide that order and
+the chip's tones: the device file must carry device colors, so the chip is drawn
+in the panel's own white and black rather than dithered through the palette, and
+flat text under a dither is noise, so the chip is composited over the dither
+rather than under it. The panel is drawn at the device's own shape, so nothing
+but the dither lies between the picture the wall shows and the picture the panel
+drives its inks with. It takes its own name and the panel keeps the name the day
+is fetched by, so the surface a browser reads is the clean render and the dither
 is only ever what the hardware is fed.
 
 The provenance sidecar is what makes a wrong picture explainable afterwards —
@@ -55,7 +57,6 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from fcntl import LOCK_EX, LOCK_UN, flock
-from io import BytesIO
 from os import close, fchmod, replace
 from pathlib import Path
 from shutil import move
@@ -75,16 +76,19 @@ from forecats_pipeline.contracts import (
     Scene,
     SceneOrigin,
     Staleness,
+    WeatherToday,
 )
-from forecats_pipeline.overlay_stage import panel_occasion
+from forecats_pipeline.overlay_stage import overlay_forecast, panel_occasion
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV
-from image_processing import SPECTRA6, recolor_image
+from image_processing import DISPLAY_PROFILES, SPECTRA6, recolor_image
 
 __all__ = [
     "DEVICE_VARIANTS",
     "FRESHNESS_NAME",
     "GALLERY_NAME",
+    "PANEL_BLACK",
     "PANEL_VARIANT",
+    "PANEL_WHITE",
     "RETAINED_PANEL_DAYS",
     "THUMB_MAX_PX",
     "THUMB_VARIANT",
@@ -280,6 +284,21 @@ WEATHER_VARIANT = "weather"
 # this is the same answer read out of it, not a second one to keep in step.
 DEVICE_VARIANTS: tuple[str, ...] = _PUBLISHED.device_variants
 
+
+# The chip the device file carries is drawn in the panel's own tones: the white
+# and black the Spectra6 color map drives the inks with, read out of the same
+# map the dither quantises against, so the chip's two tones are the two tones
+# the dither would give white and black.
+_SPECTRA6_COLOR_MAP = DISPLAY_PROFILES[SPECTRA6]["color_map"]
+
+
+def _device_color(hex_color: str) -> tuple[int, int, int]:
+    return tuple(int(hex_color[offset : offset + 2], 16) for offset in (1, 3, 5))
+
+
+PANEL_WHITE = _device_color(_SPECTRA6_COLOR_MAP["#FFFFFF"])
+PANEL_BLACK = _device_color(_SPECTRA6_COLOR_MAP["#000000"])
+
 class _ByteCause(StrEnum):
     """Why a rendition's bytes cannot be published: one member per answer `_bytes_refusal` gives.
 
@@ -438,6 +457,7 @@ def publish_panel(
     output_dir: Path,
     report_address: str,
     weather_card: bytes | None = None,
+    overlay_font: Path | None = None,
     published_at: datetime | None = None,
 ) -> Published | PipelineRefusal:
     """Write the day's renditions, their two records, and the gallery.
@@ -451,9 +471,16 @@ def publish_panel(
     `Rendered`, so the key is the call's order and never a second name for a picture.
 
     `weather_card` is the weather composite — the base render with the caption
-    strip composited onto it — or None when the day carries no strip. With one, it is
-    published as the day's weather variant and the device file is dithered from
-    it; without one, the device file is dithered from the panel's own bytes.
+    strip composited onto it — or None when the day carries no strip. With one, it
+    is published as the day's weather variant. The device file is dithered from
+    the base render either way, with the chip composited over the dither when
+    `overlay_font` and the day's forecast are both there: the device file must
+    carry device colors, and flat text under a dither is noise.
+
+    `overlay_font` is the font the chip is drawn in, or None when the plate is
+    off; with it and a forecast the device file carries the chip in the panel's
+    own white and black, and without either the device file is the panel's own
+    bytes dithered.
 
     The panel is never one of those placeholders: see `_panel_of`. A rendition whose
     own bytes cannot be published is answered by `_publishable_renditions`, which
@@ -534,9 +561,9 @@ def publish_panel(
             },
             # No entry for the device file. This file is written before any of the
             # day's pictures exist, and the dither carries no fact of its own to
-            # record — the weather composite or the panel's bytes and one profile
-            # are the whole recipe — so an entry here would be a claim about a file
-            # this run had not yet written.
+            # record — the panel's bytes, one profile, and the chip when the day
+            # carries one are the whole recipe — so an entry here would be a claim
+            # about a file this run had not yet written.
             # `gallery.json`, rebuilt from the files that are on the volume, is what
             # says a day holds one.
             "rendered_at": rendered_at.isoformat(),
@@ -552,7 +579,13 @@ def publish_panel(
             lambda scratch: scratch.write_bytes(weather_card),
         )
     _write_thumb(panel, context.for_day, output_dir)
-    _write_device_file(panel, context.for_day, output_dir, weather_card=weather_card)
+    _write_device_file(
+        panel,
+        context.for_day,
+        output_dir,
+        weather=context.weather,
+        overlay_font=overlay_font,
+    )
     _write_json(
         output_dir / FRESHNESS_NAME,
         {
@@ -1001,29 +1034,46 @@ def _thumbnail(panel: Image.Image) -> Image.Image:
 
 
 def _write_device_file(
-    source: Rendered, day: date, output_dir: Path, *, weather_card: bytes | None
+    source: Rendered,
+    day: date,
+    output_dir: Path,
+    *,
+    weather: WeatherToday | None,
+    overlay_font: Path | None,
 ) -> None:
-    """The day's Spectra6 device file, dithered from the picture the wall shows.
+    """The day's Spectra6 device file: the base render dithered, the chip over the dither.
 
-    The weather composite when the day carries one — the caption strip composited
-    onto the base render is the picture the wall shows, and the dither of it is what the
-    hardware inks — and the panel's own bytes otherwise. The dither and nothing
-    else: the picture is drawn at the device's own shape, so a crop or a resize
-    here would answer a question the render stage had already answered and would
-    compound error Floyd-Steinberg has already committed.
+    Two constraints decide the order and the chip's tones. The device file must
+    carry device colors, so the chip is composited in the panel's own white and
+    black — the tones the Spectra6 color map drives the inks with — and not
+    dithered through the palette. And flat text under a dither is noise: the chip
+    composited before the dither comes out of Floyd-Steinberg as mottled glyphs,
+    so the dither runs over the base render first and the chip is composited over
+    the result. With no weather or no font there is no chip, and the device file
+    is the panel's own bytes dithered.
+
+    The dither and nothing else over the base render: the picture is drawn at the
+    device's own shape, so a crop or a resize here would answer a question the
+    render stage had already answered and would compound error Floyd-Steinberg has
+    already committed.
 
     Written before the panel takes its published name, so a dither that cannot be
     run leaves no half-published day behind.
     """
 
     def dither(scratch: Path) -> None:
-        picture = (
-            Image.open(BytesIO(weather_card))
-            if weather_card is not None
-            else Image.open(source.image_path)
-        )
-        with picture:
+        with Image.open(source.image_path) as picture:
             _dither_to(picture, scratch)
+        if weather is not None and overlay_font is not None:
+            scratch.write_bytes(
+                overlay_forecast(
+                    scratch,
+                    weather,
+                    font_path=overlay_font,
+                    fill=PANEL_WHITE,
+                    ink=PANEL_BLACK,
+                )
+            )
 
     _write_staged(output_dir / device_file_name(day), dither)
 
