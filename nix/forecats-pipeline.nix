@@ -281,38 +281,96 @@
           assert banner.width == banner.height * 3, banner.size
           PY
 
-          # Existence is not the dither. The device file is the weather variant and
-          # this build's own pass over it, so re-running the pass here is what says
-          # the nightly wrote a dither of the composite rather than the panel under a
-          # second name. The import resolving at all is the other half: the e-ink tree
-          # has to have arrived in the closure the wrapper's PYTHONPATH names, and a
-          # build that shipped the publish stage without it fails here instead of on
-          # the nightly.
-          PANELS="$panels" PANEL_DAY="$day" PYTHONPATH="$installed/forecats-eink" python3 <<'PY'
+          # Existence is not the dither. The device file's recipe — the base render
+          # dithered, the chip composited over the dither in the panel's own white and
+          # black, the result snapped to the six device colours — belongs to the publish
+          # stage, so this check re-runs that stage's own writer over the run's
+          # published record: the panel the sidecar names and the weather it wrote. A
+          # green run says the installed pipeline wrote this file from these inputs; it
+          # does not say the recipe is the one the card should show. The imports
+          # resolving at all is the other half: the pipeline, day-context and e-ink
+          # trees have to have arrived in the closure the wrapper's PYTHONPATH names,
+          # and a build that shipped the publish stage without them fails here instead
+          # of on the nightly.
+          PANELS="$panels" PANEL_DAY="$day" FORECATS_PANEL_FONT='${panelFont}' \
+            PYTHONPATH="$installed/forecats-day-context:$installed/forecats-pipeline:$installed/forecats-eink" \
+            python3 <<'PY'
+          import json
           import os
+          import tempfile
+          from datetime import date, datetime
           from pathlib import Path
 
-          from PIL import Image
-
-          from image_processing import SPECTRA6, recolor_image
+          from day_context import PrecipitationPhase, WeatherCondition
+          from forecats_pipeline.contracts import Rendered, WeatherToday
+          from forecats_pipeline.publish_stage import (
+              _write_device_file,
+              device_file_name,
+              provenance_name,
+          )
 
           panels = Path(os.environ["PANELS"])
-          name = f"panel-{os.environ['PANEL_DAY']}"
-          with Image.open(panels / f"{name}-weather.png") as weather:
-              weather_size = weather.size
-              expected = recolor_image(weather, SPECTRA6).tobytes()
-          with Image.open(panels / f"{name}-eink.png") as device:
-              written = device.convert("RGB")
+          day = date.fromisoformat(os.environ["PANEL_DAY"])
+          record = json.loads(
+              (panels / provenance_name(day)).read_text(encoding="utf-8")
+          )
 
-          # The device file is the composite's shape because it is the composite:
-          # this line compares a dither against the bytes it was dithered from, so
-          # what a green run does not claim is that the shape is the one the glass
-          # has. The render stage's PANEL is built from
-          # image_processing.PANEL_SIZE, so the shape the nightly draws at and the
-          # shape the dither is written at are one value and nothing here can move
-          # one alone.
-          assert written.size == weather_size, (written.size, weather_size)
-          assert written.tobytes() == expected, f"{name}-eink.png is not the weather variant dithered"
+          drawn = record["renditions"]["panel"]
+          source = Rendered(
+              rendition="panel",
+              image_path=panels / drawn["file"],
+              renderer=drawn["renderer"],
+              prompt=drawn["prompt"],
+              seed=drawn["seed"],
+              width_px=drawn["width_px"],
+              height_px=drawn["height_px"],
+              weights=tuple(drawn["weights"]),
+              reference_photos=tuple(
+                  Path(photo) for photo in drawn["reference_photos"]
+              ),
+              placeholder_reason=drawn["placeholder"],
+          )
+          sky = record["weather"]
+          weather = WeatherToday(
+              condition=WeatherCondition(sky["condition"]),
+              temperature_high_c=sky["temperature_high_c"],
+              temperature_low_c=sky["temperature_low_c"],
+              precipitation_mm=sky["precipitation_mm"],
+              precipitation_probability_pct=sky["precipitation_probability_pct"],
+              chip_lines=tuple(sky["chip_lines"]),
+              phases=tuple(
+                  PrecipitationPhase(
+                      condition=WeatherCondition(phase["condition"]),
+                      starts_at=datetime.fromisoformat(phase["starts_at"]),
+                      ends_at=datetime.fromisoformat(phase["ends_at"]),
+                      precipitation_mm=phase["precipitation_mm"],
+                      precipitation_probability_pct=phase["precipitation_probability_pct"],
+                  )
+                  for phase in sky["phases"]
+              ),
+              source=sky["source"],
+              fetched_at=datetime.fromisoformat(sky["fetched_at"]),
+          )
+
+          with tempfile.TemporaryDirectory() as scratch:
+              _write_device_file(
+                  source,
+                  day,
+                  Path(scratch),
+                  weather=weather,
+                  overlay_font=Path(os.environ["FORECATS_PANEL_FONT"]),
+              )
+              expected = (Path(scratch) / device_file_name(day)).read_bytes()
+
+          # The expected bytes are the writer's own output over the panel the sidecar
+          # names and the weather it wrote, so a green run claims the file on the
+          # volume is what the recipe makes of these inputs — not that the picture is
+          # the one the glass wants; a device file one byte off the recipe fails here.
+          written = (panels / device_file_name(day)).read_bytes()
+          assert written == expected, (
+              f"{device_file_name(day)} is not what the device-file writer produces "
+              "from the published panel and the sidecar's weather"
+          )
           PY
 
           # Existence is not the report address. The grant obliges the owner to keep a
