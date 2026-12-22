@@ -116,7 +116,6 @@ def day(summary="snow", on=date(2026, 1, 14), occasions=()) -> DayContext:
             precipitation_probability_pct=85,
             chip_lines=("Snow", "snow continuing after dark"),
             phases=(),
-            is_daylight_at_panel_time=True,
             source="fixed",
             fetched_at=datetime(2026, 1, 1, tzinfo=UTC),
         ),
@@ -618,6 +617,50 @@ def test_an_unparseable_setting_is_classified_not_refused(tmp_path, monkeypatch)
 
     assert scene is not None
     assert scene.setting == "outdoors"
+
+
+def test_the_answer_form_names_the_time_of_day_beside_the_setting():
+    """The hour is the scene's to declare, and the brief says so beside the field
+    it sits next to — with the default stated, because a field the model is told
+    to fill is a field it fills."""
+    assert "TimeOfDay: <day or night" in ACTIVITY_INSTRUCTIONS
+    assert ACTIVITY_INSTRUCTIONS.index("TimeOfDay: <day") < ACTIVITY_INSTRUCTIONS.index(
+        "Activity: <three words"
+    )
+    assert "Most days are day" in ACTIVITY_INSTRUCTIONS
+
+
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        ("TimeOfDay: night, ", "night"),
+        ("TimeOfDay: day, ", "day"),
+        ("TimeOfDay: NIGHT, ", "night"),
+        ("", ""),
+        ("TimeOfDay: twilight, ", ""),
+    ],
+    ids=["night", "day", "upper-case", "absent", "not-one-of-the-two"],
+)
+def test_the_declared_hour_is_taken_when_it_is_one_of_the_two(field, expected, tmp_path, monkeypatch):
+    """A missing or malformed hour is the empty string, which the caption reads as
+    day: the panel is the day's card, and a night nobody asked for is not one."""
+    gateway = Gateway("Setting: outdoors, " + field + ANSWER)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.time_of_day == expected
+
+
+def test_a_night_scene_is_reused_when_the_date_is_re_rendered(tmp_path, monkeypatch):
+    """The hour rides in the cache value, so a re-render draws the picture its own
+    provenance describes rather than a daylight one."""
+    gateway = Gateway("Setting: outdoors, TimeOfDay: night, " + ANSWER)
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    second = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 1
+    assert second is not None and second.time_of_day == "night"
 
 
 @pytest.mark.parametrize(

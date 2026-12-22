@@ -44,7 +44,6 @@ def weather(**over) -> WeatherToday:
         precipitation_probability_pct=90,
         chip_lines=("Rain", "Clearing by afternoon"),
         phases=(),
-        is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
     )
@@ -471,18 +470,6 @@ def test_the_days_bounds_are_the_only_numbers_the_chip_draws(monkeypatch):
 
     numbers = [text for text, _, _ in _fitted_lines(monkeypatch, subject) if "°" in text]
     assert numbers == ["HI 37°", "LO 28°"]
-
-
-@pytest.mark.parametrize("daylight", [True, False], ids=["day", "night"])
-def test_the_chip_does_not_move_when_the_hour_moves(daylight):
-    """The chip is drawn once after the nightly and held all day, so nothing it
-    reads may change with the hour: the panel time leaking in makes the wall's
-    picture change underneath the day, which is what the chip replaced."""
-    hour_to_hour = weather(condition=WeatherCondition.SNOW, is_daylight_at_panel_time=daylight)
-
-    assert overlay_forecast(VENDORED_PANEL, hour_to_hour, font_path=FONT) == overlay_forecast(
-        VENDORED_PANEL, weather(condition=WeatherCondition.SNOW), font_path=FONT
-    )
 
 
 def test_the_chip_height_is_constant_regardless_of_content():

@@ -67,7 +67,8 @@ ACTIVITY_INSTRUCTIONS = (
     "\n"
     "Answer in exactly this form, on one line:\n"
     "Setting: <indoors or outdoors — one of those two words, first, before the "
-    "Activity>, "
+    "Activity>, TimeOfDay: <day or night — one of those two words, after the "
+    "Setting>, "
     "Activity: <three words at most>, Foreground: <a scene sentence: what they "
     "are doing, each animal's body position named — standing on hind legs and "
     "reaching, crouched low, mid-stride, sprawled on his back, perched — plus "
@@ -119,6 +120,8 @@ ACTIVITY_INSTRUCTIONS = (
     "- When the Setting is indoors, the Background names the dry floor material "
     "the cats are on — wooden boards, a rag rug, tiles — as a noun: the renderer "
     "follows nouns, and a named dry floor holds where a prohibition does not.\n"
+    "- Most days are day; say night when the day calls for it — an occasion that "
+    "belongs after dark.\n"
 
     "- Half the days are mundane (waiting, shopping, commuting, tidying) and half "
     "are exciting (snowball fights, festivals, games).\n"
@@ -179,6 +182,7 @@ _AIRBORNE = re.compile(
 
 _ANSWER = re.compile(
     r"(?:Setting:\s*(?P<setting>[A-Za-z]+)\s*,\s*)?"
+    r"(?:TimeOfDay:\s*(?P<time_of_day>[A-Za-z]+)\s*,\s*)?"
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
     r"Background:\s*(?P<background>.*?)(?:,\s*Composition:\s*(?P<composition>.*?))?"
     r"(?:,\s*Pose:\s*(?P<pose>.*?))?"
@@ -220,6 +224,11 @@ _OUTDOOR_PLACE = _place_pattern(_OUTDOOR_WORDS)
 _INDOOR_PLACE = _place_pattern(_INDOOR_WORDS)
 
 _SETTINGS = ("indoors", "outdoors")
+
+# The hours of the day a scene may declare. Anything outside this pair — a word
+# the model invented, or no field at all — leaves the scene with no declaration,
+# which the caption reads as day.
+_TIME_OF_DAY = ("day", "night")
 
 # How far below an even split the outdoor share of the history window may fall
 # before today's brief carries the hard outdoors requirement. Half is the
@@ -438,11 +447,11 @@ class ActivityGenerator:
                 {"role": "system", "content": _system_prompt(style)},
                 {"role": "user", "content": request},
             ],
-            # Sized so the seven-field answer fits with room: 420 truncated a
+            # Sized so the eight-field answer fits with room: 420 truncated a
             # four-field answer mid-Background and the strict parser then
             # published the table, so a cap under the content is what a week's
-            # fallback rate was — and the Setting, Composition, Pose and Style
-            # fields each make answers longer still.
+            # fallback rate was — and the Setting, TimeOfDay, Composition, Pose
+            # and Style fields each make answers longer still.
             "max_tokens": 900,
             "temperature": 0.9,
         }
@@ -515,6 +524,7 @@ class ActivityGenerator:
                 "composition": scene.composition,
                 "pose": scene.pose,
                 "setting": scene.setting,
+                "time_of_day": scene.time_of_day,
                 "style": scene.style,
             }
             _write_json(self._cache_path, self._cache)
@@ -585,6 +595,12 @@ def _parse(answer: str) -> Scene | None:
     required = ("activity", "foreground", "background")
     if not all(parts.get(field) for field in required):
         return None
+    # The hour of the day the scene is set in, when the answer named one of the
+    # two. Never a refusal, and never a stamp in the history: a night the model
+    # did not ask for is a day, and a night it did ask for says nothing about
+    # what the cats do that the no-repeat rule would refuse.
+    declared_hour = (parts.get("time_of_day") or "").casefold()
+    parts["time_of_day"] = declared_hour if declared_hour in _TIME_OF_DAY else ""
     # The Setting the answer named, when it named one of the two; otherwise the
     # Background's own words place the scene. Never a refusal: a picture of where
     # they are does not need the model to have repeated the label back.
@@ -606,7 +622,7 @@ def _parse(answer: str) -> Scene | None:
     raw_style = (match.group("style") or "").strip()
     if parts.get("style") and not raw_style.endswith((".", "!", "?")):
         parts["style"] = ""
-    fields = ("activity", "foreground", "background", "composition", "pose", "setting", "setting_explicit", "style")
+    fields = ("activity", "foreground", "background", "composition", "pose", "setting", "setting_explicit", "time_of_day", "style")
     return Scene(**{k: v for k, v in parts.items() if k in fields})
 
 

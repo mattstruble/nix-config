@@ -119,7 +119,6 @@ def weather() -> WeatherToday:
         precipitation_probability_pct=90,
         chip_lines=CHIP_LINES,
         phases=(PHASE,),
-        is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
     )

@@ -922,6 +922,22 @@ def test_the_sidecar_records_the_style_directives_the_picture_was_made_with(
     )
 
 
+@pytest.mark.parametrize(
+    ("declared", "recorded"),
+    [("night", "night"), ("", "")],
+    ids=["night", "missed"],
+)
+def test_the_sidecar_records_the_hour_the_scene_declared(tmp_path: Path, declared, recorded):
+    """The hour is the scene's to declare and nothing else chooses it, so the
+    sidecar is where a night panel is told from a day panel — and where an answer
+    that missed the field is told from one that asked for daylight."""
+    scene = replace(INVENTED, time_of_day=declared)
+    published = run(tmp_path, generator=StubGenerator(scene))
+
+    record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
+    assert record["time_of_day"] == recorded
+
+
 def test_the_sidecar_names_a_private_feed_by_its_label_not_its_address(
     tmp_path, monkeypatch, capsys
 ):

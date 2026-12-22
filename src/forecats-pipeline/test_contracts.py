@@ -34,7 +34,6 @@ def _weather(**over):
         precipitation_probability_pct=10,
         chip_lines=("Overcast", "Dry throughout"),
         phases=(),
-        is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=datetime(2026, 11, 18, 3, 0, tzinfo=UTC),
     )

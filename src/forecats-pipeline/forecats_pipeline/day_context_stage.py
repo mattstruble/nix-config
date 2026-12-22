@@ -311,22 +311,9 @@ def _weather_today(
         precipitation_probability_pct=source_day.precipitation_probability_pct,
         chip_lines=compose_chip_lines(major),
         phases=major.phases,
-        is_daylight_at_panel_time=_is_daylight(source_day, panel_time),
         source=source,
         fetched_at=fetched_at,
     )
-
-
-def _is_daylight(source_day: WeatherDay, panel_time: datetime) -> bool:
-    """Whether the panel's moment falls between the day's sun times.
-
-    A source that reported no sun times yields day, not night: the panel never
-    claims a darkness it did not measure, and a day scene drawn at midnight is
-    a cosmetic error in a way that a black panel is not.
-    """
-    if source_day.sunrise is None or source_day.sunset is None:
-        return True
-    return source_day.sunrise <= panel_time <= source_day.sunset
 
 
 def _ask_calendar(

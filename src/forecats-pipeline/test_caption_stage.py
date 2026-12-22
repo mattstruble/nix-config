@@ -52,7 +52,6 @@ def weather(**over) -> WeatherToday:
         precipitation_probability_pct=90,
         chip_lines=("Rain", "rain continuing after dark"),
         phases=(),
-        is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
     )
@@ -218,13 +217,12 @@ def test_a_researched_occasion_puts_the_things_themselves_in_the_prompt():
     assert "coloured rangoli" in text
 
 
-def test_a_clear_evening_is_not_asked_for_a_blue_sky():
-    """Halloween is an evening; 'bright warm sunlight' contradicts the date."""
-    evening = draft_caption(
-        context(
-            weather=weather(condition=WeatherCondition.CLEAR, is_daylight_at_panel_time=False)
-        ),
+def test_a_scene_declaring_night_is_not_asked_for_a_blue_sky():
+    """A night scene is an evening; 'bright warm sunlight' contradicts it."""
+    evening = _draft_caption(
+        context(weather=weather(condition=WeatherCondition.CLEAR)),
         two_pets(),
+        indoor_scene(time_of_day="night"),
     ).text
 
     assert "sunlight" not in evening
@@ -255,10 +253,10 @@ def test_a_night_panel_is_not_asked_for_a_brightly_lit_room():
     answer and are not ours to rewrite, so the hour rides on the line that names
     the room.
     """
-    night = context(
-        weather=weather(condition=WeatherCondition.MAINLY_CLEAR, is_daylight_at_panel_time=False)
+    night = context(weather=weather(condition=WeatherCondition.MAINLY_CLEAR))
+    scene = indoor_scene(
+        background="a bright room with a window looking out over rooftops", time_of_day="night"
     )
-    scene = indoor_scene(background="a bright room with a window looking out over rooftops")
 
     text = _draft_caption(night, two_pets(), scene).text
     setting = _line(text, "Setting: ")
@@ -269,7 +267,7 @@ def test_a_night_panel_is_not_asked_for_a_brightly_lit_room():
 
 
 def test_the_scene_line_is_told_the_hour_the_forecast_clause_already_read():
-    """One flag, two lines: the sky table and the Setting line cannot disagree.
+    """One declaration, two lines: the sky table and the Setting line cannot disagree.
 
     Both a generated scene and the table's are checked, both ways round, so a sky
     whose night table went missing cannot leave its scene in daylight either.
@@ -277,20 +275,54 @@ def test_the_scene_line_is_told_the_hour_the_forecast_clause_already_read():
     for condition in WeatherCondition:
         for scene in (indoor_scene(), table_scene(context(), two_pets())):
             texts = {
-                daylight: _draft_caption(
-                    context(
-                        weather=weather(
-                            condition=condition, is_daylight_at_panel_time=daylight
-                        )
-                    ),
+                hour: _draft_caption(
+                    context(weather=weather(condition=condition)),
                     two_pets(),
-                    scene,
+                    replace(scene, time_of_day=hour),
                 ).text
-                for daylight in (True, False)
+                for hour in ("day", "night")
             }
 
-            assert "night" in _line(texts[False], "Setting: "), f"{condition}: {scene}"
-            assert _NIGHT_SCENE not in texts[True], f"{condition}: {scene}"
+            assert "night" in _line(texts["night"], "Setting: "), f"{condition}: {scene}"
+            assert _NIGHT_SCENE not in texts["day"], f"{condition}: {scene}"
+
+
+@pytest.mark.parametrize(
+    ("declared", "table", "clause"),
+    [
+        ("night", _NIGHT_SKY_LIGHT, True),
+        ("day", _SKY_LIGHT, False),
+        ("", _SKY_LIGHT, False),
+    ],
+    ids=["night", "day", "missing"],
+)
+def test_the_declaration_is_what_picks_the_sky_table_and_the_clause(declared, table, clause):
+    """One word, two places, and no third source.
+
+    The scene's own declaration reaches the sky table and the night clause, and
+    `day` and a missing declaration are the same picture: the clock is not a
+    source, so nothing but the scene can put a panel after dark.
+    """
+    day = context(weather=weather(condition=WeatherCondition.SNOW))
+    scene = replace(table_scene(day, two_pets()), time_of_day=declared)
+
+    text = _draft_caption(day, two_pets(), scene).text
+
+    assert _line(text, "The forecast: ").endswith(table["snow"] + ".")
+    assert (_NIGHT_SCENE in text) is clause
+
+
+def test_the_table_fallback_scene_is_a_day():
+    """The scene nobody invented is drawn in daylight.
+
+    `table_scene` answers for a night with no generator to ask, and it declares
+    no hour: a fallback that silently claimed night would put every table day
+    after dark without a model having asked for it.
+    """
+    day = context()
+
+    assert table_scene(day, two_pets()).time_of_day == ""
+    assert _NIGHT_SCENE not in draft_caption(day, two_pets()).text
 
 
 def test_the_night_scene_clause_places_no_room_of_its_own():
@@ -340,9 +372,9 @@ def test_an_indoor_rainy_day_reads_the_weather_through_the_window():
 
 def test_an_indoor_night_rainy_day_also_reads_through_the_window():
     """Night changes the light, not the medium: indoors after dark is still the glass."""
-    day = context(weather=weather(condition=WeatherCondition.RAIN, is_daylight_at_panel_time=False))
+    day = context(weather=weather(condition=WeatherCondition.RAIN))
 
-    indoor = _draft_caption(day, two_pets(), indoor_scene()).text
+    indoor = _draft_caption(day, two_pets(), indoor_scene(time_of_day="night")).text
 
     forecast = [line for line in indoor.splitlines() if "The forecast:" in line][0]
     assert "window" in forecast or "glass" in forecast

@@ -507,6 +507,11 @@ def publish_panel(
             # re-render of this date reproduces, so the sidecar explains the
             # picture and not only the medium it was drawn in.
             "style_directives": scene.style,
+            # The hour the scene declared, and empty when it declared none: the
+            # caption reads an empty value as day, so a sidecar showing one is a
+            # record that the answer missed the field rather than that the day
+            # was drawn in daylight by choice.
+            "time_of_day": scene.time_of_day,
 # Who invented the scene, and why the table answered instead of a model: the
 # run prints the same fact, and the pod that prints it is deleted once the
 # claimer has read the Job's verdict.

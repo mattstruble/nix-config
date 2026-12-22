@@ -116,7 +116,6 @@ class WeatherToday:
     # afterwards. The hourly rows stay off this value because `asdict` recurses,
     # and a day's 24 rows would ride into every sidecar written on the volume.
     phases: tuple[PrecipitationPhase, ...]
-    is_daylight_at_panel_time: bool
     source: str
     fetched_at: datetime
 
@@ -346,6 +345,12 @@ class Scene:
     # for the classifier guess: a model-explicit "indoors" at an unlisted place
     # is knowledge, not a rendering fallback.
     setting_explicit: bool = False
+    # Whether the scene is set in daylight or after dark: `day`, `night`, or the
+    # empty string when the answer named neither, which reads as day. The caption
+    # keys its sky-light tables and its night clause off this and nothing else —
+    # the clock is not a source, because the nightly assembles at an hour that is
+    # night in every month of the year, and the panel is the day's card.
+    time_of_day: str = ""
     # How the whole picture is made in the day's art style: the concrete
     # "how the picture is made" directives the scene writer fleshes the style
     # out into — line quality, palette, light, texture, composition-in-medium —
@@ -360,7 +365,7 @@ class Scene:
         # sequence; they are put in the image prompt and written to the artefact,
         # so the scrub belongs to the constructor and holds with no researcher in
         # the run.
-        for name in ("activity", "foreground", "background", "pose", "composition", "setting", "style"):
+        for name in ("activity", "foreground", "background", "pose", "composition", "setting", "time_of_day", "style"):
             object.__setattr__(self, name, printable_text(getattr(self, name)))
 
 
