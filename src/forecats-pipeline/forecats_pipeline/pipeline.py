@@ -178,7 +178,6 @@ def run_nightly(
         location,
         weather_providers=weather_providers,
         calendar_provider=calendar_provider,
-        assembled_at=published_at,
     )
     if isinstance(context, PipelineRefusal):
         return context

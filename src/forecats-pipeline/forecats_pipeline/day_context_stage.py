@@ -13,7 +13,7 @@ socket at import time.
 """
 
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from urllib.parse import urlsplit
 
 from day_context import (
@@ -139,7 +139,6 @@ def build_day_context(
     *,
     weather_providers: Sequence[WeatherProvider],
     calendar_provider: CalendarProvider,
-    assembled_at: datetime | None = None,
 ) -> DayContext | PipelineRefusal:
     """Gather one day, or refuse and name every source that could not answer.
 
@@ -147,13 +146,7 @@ def build_day_context(
     schedule is a claim the panel can make — but it is recorded beside whatever
     it says.
     """
-    panel_time = assembled_at or datetime.now(timezone.utc)
-    weather, weather_refusals = fetch_weather(
-        day,
-        location,
-        weather_providers=weather_providers,
-        fetched_at=panel_time,
-    )
+    weather, weather_refusals = fetch_weather(day, location, weather_providers=weather_providers)
     if weather is None:
         return PipelineRefusal(
             stage="weather",
@@ -176,7 +169,6 @@ def fetch_weather(
     location: Location,
     *,
     weather_providers: Sequence[WeatherProvider],
-    fetched_at: datetime | None = None,
 ) -> tuple[WeatherToday | None, tuple[str, ...]]:
     """Ask the provider chain for one day's sky: the first answer that wins, or None.
 
@@ -187,16 +179,13 @@ def fetch_weather(
     """
     if not weather_providers:
         raise ValueError("at least one weather provider is required; a sky was not fetched")
-    return _ask_weather(
-        day, location, weather_providers, fetched_at or datetime.now(timezone.utc)
-    )
+    return _ask_weather(day, location, weather_providers)
 
 
 def _ask_weather(
     day: date,
     location: Location,
     providers: Sequence[WeatherProvider],
-    panel_time: datetime,
 ) -> tuple[WeatherToday | None, tuple[str, ...]]:
     refusals: list[str] = []
     for provider in providers:
@@ -211,7 +200,7 @@ def _ask_weather(
             continue
 
         try:
-            today = _weather_today(answer.value, answer.source, answer.fetched_at, panel_time)
+            today = _weather_today(answer.value, answer.source, answer.fetched_at)
         except ValueError as malformed:
             # `WeatherToday` refuses a reading outside the humane physical range
             # as malformed data; the provider's no-raise contract carries that
@@ -295,7 +284,6 @@ def _weather_today(
     source_day: WeatherDay,
     source: str,
     fetched_at: datetime,
-    panel_time: datetime,
 ) -> WeatherToday:
     major = derive_major_weather(source_day.hourly)
     return WeatherToday(
