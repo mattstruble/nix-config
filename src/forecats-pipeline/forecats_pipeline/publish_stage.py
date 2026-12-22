@@ -57,6 +57,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from fcntl import LOCK_EX, LOCK_UN, flock
+from io import BytesIO
 from os import close, fchmod, replace
 from pathlib import Path
 from shutil import move
@@ -298,6 +299,34 @@ def _device_color(hex_color: str) -> tuple[int, int, int]:
 
 PANEL_WHITE = _device_color(_SPECTRA6_COLOR_MAP["#FFFFFF"])
 PANEL_BLACK = _device_color(_SPECTRA6_COLOR_MAP["#000000"])
+
+# The six device colours the dither writes, in the color map's own order.
+_DEVICE_PALETTE = [_device_color(device) for device in _SPECTRA6_COLOR_MAP.values()]
+
+
+def _snap_to_device_palette(png: bytes) -> bytes:
+    """The composite re-quantised to the Spectra6 device colours, with no dither.
+
+    The device file's bytes are what the panel draws as they arrive, so every
+    pixel must be one of the six device colours; the chip composite is the only
+    thing between the dithered base — already palette-only — and that invariant,
+    because antialiased glyph edges and rounded-corner blends are not. The chip's
+    fill and ink are exact palette members, so an undithered nearest-colour snap
+    preserves them and moves only the blended bytes.
+    """
+    with Image.open(BytesIO(png)) as opened:
+        image = opened.convert("RGB")
+    flat: list[int] = []
+    for colour in _DEVICE_PALETTE:
+        flat.extend(colour)
+    flat.extend([0] * (256 * 3 - len(flat)))
+    palette_image = Image.new("P", (1, 1))
+    palette_image.putpalette(flat)
+    snapped = image.quantize(palette=palette_image, dither=Image.Dither.NONE)
+    snapped.putpalette(flat)
+    buffer = BytesIO()
+    snapped.convert("RGB").save(buffer, format="PNG")
+    return buffer.getvalue()
 
 class _ByteCause(StrEnum):
     """Why a rendition's bytes cannot be published: one member per answer `_bytes_refusal` gives.
@@ -1049,8 +1078,10 @@ def _write_device_file(
     dithered through the palette. And flat text under a dither is noise: the chip
     composited before the dither comes out of Floyd-Steinberg as mottled glyphs,
     so the dither runs over the base render first and the chip is composited over
-    the result. With no weather or no font there is no chip, and the device file
-    is the panel's own bytes dithered.
+    the result — and the composite is then snapped back to the six device colours
+    undithered, because the chip's blends are the only bytes the dither did not
+    leave palette-only. With no weather or no font there is no chip, and the
+    device file is the panel's own bytes dithered.
 
     The dither and nothing else over the base render: the picture is drawn at the
     device's own shape, so a crop or a resize here would answer a question the
@@ -1066,12 +1097,14 @@ def _write_device_file(
             _dither_to(picture, scratch)
         if weather is not None and overlay_font is not None:
             scratch.write_bytes(
-                overlay_forecast(
-                    scratch,
-                    weather,
-                    font_path=overlay_font,
-                    fill=PANEL_WHITE,
-                    ink=PANEL_BLACK,
+                _snap_to_device_palette(
+                    overlay_forecast(
+                        scratch,
+                        weather,
+                        font_path=overlay_font,
+                        fill=PANEL_WHITE,
+                        ink=PANEL_BLACK,
+                    )
                 )
             )
 

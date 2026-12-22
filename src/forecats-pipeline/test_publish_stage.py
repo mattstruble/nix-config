@@ -63,7 +63,7 @@ from forecats_pipeline.publish_stage import (
     weather_name,
 )
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, draw_placeholder
-from image_processing import SPECTRA6, recolor_image
+from image_processing import DISPLAY_PROFILES, SPECTRA6, recolor_image
 from PIL import Image
 
 PAYLOADS = {"api.open-meteo.com": {"daily": {"time": ["2026-03-08"]}}}
@@ -1252,6 +1252,29 @@ def test_the_device_file_carries_the_chip_in_the_panels_own_colors(tmp_path: Pat
     # And the panel's black, exactly, in the outline at the top edge mid-span.
     assert rgb.getpixel((x0 + chip_w // 2, y0)) == (25, 30, 33), (
         "the chip's outline is not the panel's black #191E21"
+    )
+
+
+def test_the_device_file_stays_inside_the_spectra6_palette_with_a_chip(tmp_path: Path):
+    """Every byte the chip composite leaves is one of the six device colours.
+
+    The panel draws the device file's bytes as they arrive and does no image
+    processing of its own, so a colour outside the six the dither writes is a
+    colour no ink was measured for. The chip's antialiased glyph edges and
+    rounded-corner blends are the only source of such bytes once the dither has
+    run, and the composite is snapped back to the palette before it is written;
+    this asserts the palette of the whole file, chip included.
+    """
+    publish(tmp_path, renditions=drawn(tmp_path), overlay_font=FONT)
+
+    with Image.open(tmp_path / device_file_name(DAY)) as device:
+        rgb = device.convert("RGB")
+    palette = {
+        tuple(int(colour[offset : offset + 2], 16) for offset in (1, 3, 5))
+        for colour in DISPLAY_PROFILES[SPECTRA6]["color_map"].values()
+    }
+    assert set(rgb.getdata()) <= palette, (
+        "the device file carries colours outside the Spectra6 palette"
     )
 
 
