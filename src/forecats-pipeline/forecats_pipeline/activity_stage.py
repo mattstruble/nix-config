@@ -122,7 +122,6 @@ ACTIVITY_INSTRUCTIONS = (
     "follows nouns, and a named dry floor holds where a prohibition does not.\n"
     "- Most days are day; say night when the day calls for it — an occasion that "
     "belongs after dark.\n"
-
     "- Half the days are mundane (waiting, shopping, commuting, tidying) and half "
     "are exciting (snowball fights, festivals, games).\n"
     "- Do not describe the weather itself, and do not describe what the pets look "
@@ -180,12 +179,13 @@ _AIRBORNE = re.compile(
     re.IGNORECASE,
 )
 
-# The TimeOfDay separator takes its comma optionally: a comma the model drops
-# there would otherwise abandon the whole optional prefix, discarding a
-# well-formed Setting with the hour.
+# Both separators take the comma optionally, and an hour beside punctuation must
+# not cost the Setting: a required comma, or an hour group that only matched bare
+# words, would abandon the whole optional prefix and discard a well-formed
+# Setting with the hour.
 _ANSWER = re.compile(
-    r"(?:Setting:\s*(?P<setting>[A-Za-z]+)\s*,\s*)?"
-    r"(?:TimeOfDay:\s*(?P<time_of_day>[A-Za-z]+)\s*,?\s*)?"
+    r"(?:Setting:\s*(?P<setting>[A-Za-z]+)\s*,?\s*)?"
+    r"(?:TimeOfDay:\s*(?P<time_of_day>[^,]*?)\s*,?\s*)?"
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
     r"Background:\s*(?P<background>.*?)(?:,\s*Composition:\s*(?P<composition>.*?))?"
     r"(?:,\s*Pose:\s*(?P<pose>.*?))?"
@@ -400,14 +400,12 @@ class ActivityGenerator:
         key = f"{context.for_day.isoformat()}\x1f{style}"
         if self._cache_path and key in self._cache:
             entry = self._cache[key]
-            # The read is unguarded: scene_for is called outside any try, and
-            # main's top-level handler turns an escape into a PipelineRefusal
-            # that fails every cached date of the nightly. An entry carrying a
-            # field this Scene does not have — one a build with another value
-            # shape left behind by a rollback — would raise in the constructor,
-            # so it is left unread and the night asks the model again.
-            if not set(entry) - set(Scene.__dataclass_fields__):
+            # An unknown field raises in the constructor; leave the entry unread
+            # and the night asks the model again.
+            try:
                 return Scene(**entry)
+            except (TypeError, ValueError):
+                pass
 
         scene: Scene | None = None
         outdoors_required = self._outdoors_required(context)
@@ -612,8 +610,10 @@ def _parse(answer: str) -> Scene | None:
     # The hour of the day the scene is set in, when the answer named one of the
     # two. Never a refusal, and never a stamp in the history: a night the model
     # did not ask for is a day, and a night it did ask for says nothing about
-    # what the cats do that the no-repeat rule would refuse.
-    declared_hour = (parts.get("time_of_day") or "").casefold()
+    # what the cats do that the no-repeat rule would refuse. An hour set off
+    # beside punctuation degrades to day rather than being cleaned into a match,
+    # so the whitelist reads the token as captured, not field-stripped.
+    declared_hour = (match.group("time_of_day") or "").casefold()
     parts["time_of_day"] = declared_hour if declared_hour in _TIME_OF_DAY else ""
     # The Setting the answer named, when it named one of the two; otherwise the
     # Background's own words place the scene. Never a refusal: a picture of where

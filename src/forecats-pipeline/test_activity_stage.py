@@ -356,6 +356,39 @@ def test_a_cache_entry_carrying_a_field_this_builds_scene_does_not_have_is_not_r
     assert scene is None
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        5,
+        None,
+        True,
+        {
+            "activity": None,
+            "foreground": "Milo and Mochi packing snow into a small cat-shaped snowman",
+            "background": "a snow-covered front garden with a picket fence",
+        },
+    ],
+    ids=["number", "null", "bool", "null-valued-field"],
+)
+def test_a_cache_entry_this_build_cannot_read_is_left_unread(entry, tmp_path, monkeypatch):
+    """The key-set guard caught only an unknown field. An entry that is not a
+    mapping at all — a number, a null, a bool — and a mapping whose value is
+    null are unreadable too. The entry is left unread; with no model to ask, the
+    night degrades to the table.
+    """
+
+    def down(request, timeout=None):
+        raise OSError("connection refused")
+
+    (tmp_path / "activity-cache.json").write_text(
+        json.dumps({"2026-01-14\x1f": entry}), encoding="utf-8"
+    )
+
+    scene = generator(tmp_path, down, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+
+
 def test_the_medium_instruction_cannot_parse_as_a_scene_answer(tmp_path, monkeypatch):
     """A brief echoed back verbatim is no answer.
 
@@ -700,6 +733,38 @@ def test_an_omitted_comma_after_time_of_day_still_yields_both_declarations():
     assert scene.setting == "outdoors"
     assert scene.setting_explicit is True
     assert scene.time_of_day == "night"
+
+
+def test_an_omitted_comma_after_the_setting_still_yields_both_declarations():
+    """The model drops the comma after the Setting as readily as after the hour,
+    and a comma required there abandons the whole optional prefix: a well-formed
+    Setting and a declared hour both lost, the Background left to the classifier.
+    The separator takes the comma optionally, so both declarations stand."""
+    scene = _parse(
+        "Setting: outdoors TimeOfDay: night, Activity: playing, "
+        "Foreground: two cats pouncing on a rug, Background: a sunny yard"
+    )
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.setting_explicit is True
+    assert scene.time_of_day == "night"
+
+
+def test_an_hour_set_off_beside_punctuation_keeps_the_setting_and_degrades_to_day():
+    """A period the model writes after the hour fails a bare-word hour group, and
+    the abandoned optional prefix discards the well-formed Setting with it. The
+    hour group scans to the next comma and the _TIME_OF_DAY whitelist rejects the
+    punctuated token, so the Setting stands and the hour degrades to day."""
+    scene = _parse(
+        "Setting: outdoors, TimeOfDay: night. Activity: playing, "
+        "Foreground: two cats pouncing on a rug, Background: a sunny yard"
+    )
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.setting_explicit is True
+    assert scene.time_of_day == ""
 
 
 def test_a_misplaced_time_of_day_degrades_to_day_with_its_text_inside_background():
