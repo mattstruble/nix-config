@@ -563,6 +563,49 @@ def test_the_weather_variant_tones_are_the_published_parchment_and_ink():
     assert overlay_stage._INK == (36, 27, 18)
 
 
+def test_the_exact_tones_snap_keeps_the_corners_rounded_over_the_base(tmp_path):
+    """The device path: every pixel the chip painted lands as exactly its two
+    tones, while the corner notches — where the chip layer never painted — keep
+    the base render's bytes, so the rounded corners survive the snap."""
+    white, black = (232, 232, 232), (25, 30, 33)
+    panel = flat_panel(tmp_path, 640, 480)
+
+    out = overlay_forecast(
+        panel, weather(), font_path=FONT, fill=white, ink=black, exact_tones=True
+    )
+    with Image.open(BytesIO(out)) as rendered:
+        image = rendered.convert("RGB")
+
+    # The painted chip's rect: on the flat field every pixel that differs is chip.
+    diff = ImageChops.difference(image, Image.new("RGB", image.size, FLAT)).convert("L")
+    left, top, right, bottom = diff.point(lambda v: 255 if v else 0).getbbox()
+
+    # The corners reveal the base: the notches inside the rect are the field's
+    # own bytes, not snapped tones — a square chip would have painted them.
+    for corner in ((left, top), (right - 1, top), (left, bottom - 1), (right - 1, bottom - 1)):
+        assert image.getpixel(corner) == FLAT, f"the corner notch at {corner} was snapped"
+
+    # Inside the rect nothing is off-tone: every pixel is the field, the exact
+    # fill or the exact ink — the glyph edges and the outline's blends landed on
+    # a tone, and no blend byte survives.
+    tones = {white, black, FLAT}
+    inside = {
+        image.getpixel((x, y))
+        for y in range(top, bottom)
+        for x in range(left, right)
+    }
+    assert inside <= tones, f"the chip region carries off-tone bytes: {sorted(inside - tones)}"
+    # And both tones are there: the flat fill below the type, the ink at the top
+    # edge mid-span.
+    band = {
+        image.getpixel((x, y))
+        for y in range(bottom - 10, bottom - 6)
+        for x in range(left + overlay_stage._RADIUS_PX, right - overlay_stage._RADIUS_PX)
+    }
+    assert band == {white}, "the fill is not the exact tone the chip was given"
+    assert image.getpixel((left + (right - left) // 2, top)) == black
+
+
 def test_the_chip_height_is_constant_regardless_of_content():
     """The chip's height does not vary with the text: it is two lines plus
     padding, always the same, because the caption's bottom-clearance clause is

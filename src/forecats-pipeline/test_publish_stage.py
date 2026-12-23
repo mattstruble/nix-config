@@ -42,12 +42,15 @@ from forecats_pipeline.overlay_stage import (
     _FIXED_PX,
     _FONT_PX,
     _RADIUS_PX,
+    _draw_chip,
     chip_rect,
     fit_to_width,
 )
 from forecats_pipeline.publish_stage import (
     FRESHNESS_NAME,
     GALLERY_NAME,
+    PANEL_BLACK,
+    PANEL_WHITE,
     THUMB_MAX_PX,
     banner_name,
     device_file_name,
@@ -1272,19 +1275,20 @@ def _chip_box(width: int, height: int) -> tuple[int, int, int, int]:
     return chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
 
 
-def test_every_pixel_inside_the_device_chip_is_exactly_one_of_the_two_tones(
+def test_the_device_chip_snaps_only_what_it_painted_and_keeps_its_corners(
     tmp_path: Path,
 ):
-    """Inside the chip's rect there is nothing but the chip's two tones.
+    """Inside the chip's rect: the pixels the chip painted are exactly its two
+    tones, and the corner notches carry the dithered base's own bytes.
 
     Palette membership is not the claim here: a mid-blend between the panel
     white and black is nearer to blue than to either chip tone, so a snap to
     the nearest of the six device colours keeps the file inside the palette
-    while drawing the glyph edges and the rounded corners in inks the panel
-    drives but the chip is not drawn in. Inside the rect every pixel is
-    therefore exactly the panel white #E8E8E8 or the panel black #191E21;
-    the dithered base outside the rect is the subset test's claim, not this
-    one's.
+    while drawing the glyph edges in inks the panel drives but the chip is not
+    drawn in. Every pixel the chip painted is therefore exactly the panel white
+    #E8E8E8 or the panel black #191E21; the notches inside the rounded corners
+    are pixels the chip never painted, and they are the dithered base — the
+    corners reveal it, they are not squared over it.
     """
     renditions = {
         PANEL.name: rendered(
@@ -1294,22 +1298,45 @@ def test_every_pixel_inside_the_device_chip_is_exactly_one_of_the_two_tones(
             tmp_path, BANNER.name, width_px=1600, height_px=480, prompt=BANNER_PROMPT
         ),
     }
+    # A base the dither keeps off the chip's two tones: the gradient stand-in
+    # dithers to white and black under the chip, and a notch squared over a
+    # white base still equals it, so on that base the notches' claim would pass
+    # without the chip ever leaving them alone. Red dithers to a device colour
+    # that is neither tone, and the notches can only reveal it.
+    buffer = BytesIO()
+    Image.new("RGB", (800, 480), (255, 0, 0)).save(buffer, format="PNG")
+    renditions[PANEL.name].image_path.write_bytes(buffer.getvalue())
 
     publish(tmp_path, renditions=renditions, overlay_font=FONT)
 
     x0, y0, chip_w, chip_h = _chip_box(800, 480)
     with Image.open(tmp_path / device_file_name(DAY)) as device:
         rgb = device.convert("RGB")
-    tones = {(232, 232, 232), (25, 30, 33)}
-    inside = {
-        rgb.getpixel((x, y))
-        for y in range(y0, y0 + chip_h)
-        for x in range(x0, x0 + chip_w)
-    }
-    assert inside <= tones, (
-        f"the chip's rect carries colours that are neither of its two tones: "
-        f"{sorted(inside - tones)}"
+    with Image.open(tmp_path / panel_name(DAY)) as panel:
+        dithered = recolor_image(panel, SPECTRA6)
+
+    # The painted mask, from the same layer the writer composited: the box and
+    # the weather are the ones the publish step drew with.
+    box, chip_layer = _draw_chip(
+        dithered.convert("RGBA"), weather(), FONT, PANEL_WHITE, PANEL_BLACK
     )
+    assert box == (x0, y0, chip_w, chip_h), "the mask is not the chip the file was written with"
+    alpha = chip_layer.getchannel("A").load()
+    device_pixels = rgb.load()
+    base_pixels = dithered.convert("RGB").load()
+    tones = {PANEL_WHITE, PANEL_BLACK}
+    for y in range(chip_h):
+        for x in range(chip_w):
+            pixel = device_pixels[x0 + x, y0 + y]
+            if alpha[x, y] == 0:
+                assert pixel == base_pixels[x0 + x, y0 + y], (
+                    f"the chip's notch at {(x0 + x, y0 + y)} does not reveal the dithered base"
+                )
+            else:
+                assert pixel in tones, (
+                    f"the chip painted {(x0 + x, y0 + y)} in {pixel}, "
+                    f"neither of its two tones"
+                )
 
 
 def test_the_device_file_stays_inside_the_spectra6_palette_with_a_chip(tmp_path: Path):
@@ -1319,8 +1346,9 @@ def test_the_device_file_stays_inside_the_spectra6_palette_with_a_chip(tmp_path:
     processing of its own, so a colour outside the six the dither writes is a
     colour no ink was measured for. The chip's antialiased glyph edges and
     rounded-corner blends are the only source of such bytes once the dither has
-    run, and the chip's rect is reduced to its two tones before it is written;
-    this asserts the palette of the whole file, chip included.
+    run, and the chip's painted pixels are reduced to its two tones before it is
+    written, its corner notches carrying the dithered base's own bytes; this
+    asserts the palette of the whole file, chip included.
     """
     publish(tmp_path, renditions=drawn(tmp_path), overlay_font=FONT)
 

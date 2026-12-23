@@ -1050,11 +1050,13 @@ def _write_device_file(
     dithered through the palette. And flat text under a dither is noise: the chip
     composited before the dither comes out of Floyd-Steinberg as mottled glyphs,
     so the dither runs over the base render first and the chip is composited over
-    the result — and the chip's bounding box is then reduced to exactly its two
-    tones, because an antialiased glyph edge or a rounded-corner blend is a byte
-    the dither did not leave palette-only, and the nearest of the six device
-    colours to such a byte is not one of the chip's. With no weather or no font
-    there is no chip, and the device file is the panel's own bytes dithered.
+    the result — and the pixels the chip painted are then reduced to exactly its
+    two tones, because an antialiased glyph edge or a rounded-corner blend is a
+    byte the dither did not leave palette-only, and the nearest of the six device
+    colours to such a byte is not one of the chip's; the corner notches the chip
+    never painted keep the dithered base's bytes, so the chip's corners stay
+    rounded. With no weather or no font there is no chip, and the device file is
+    the panel's own bytes dithered.
 
     The dither and nothing else over the base render: the picture is drawn at the
     device's own shape, so a crop or a resize here would answer a question the
