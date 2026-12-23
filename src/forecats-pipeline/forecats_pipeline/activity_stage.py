@@ -180,9 +180,12 @@ _AIRBORNE = re.compile(
     re.IGNORECASE,
 )
 
+# The TimeOfDay separator takes its comma optionally: a comma the model drops
+# there would otherwise abandon the whole optional prefix, discarding a
+# well-formed Setting with the hour.
 _ANSWER = re.compile(
     r"(?:Setting:\s*(?P<setting>[A-Za-z]+)\s*,\s*)?"
-    r"(?:TimeOfDay:\s*(?P<time_of_day>[A-Za-z]+)\s*,\s*)?"
+    r"(?:TimeOfDay:\s*(?P<time_of_day>[A-Za-z]+)\s*,?\s*)?"
     r"Activity:\s*(?P<activity>.*?),\s*Foreground:\s*(?P<foreground>.*?),\s*"
     r"Background:\s*(?P<background>.*?)(?:,\s*Composition:\s*(?P<composition>.*?))?"
     r"(?:,\s*Pose:\s*(?P<pose>.*?))?"

@@ -685,6 +685,42 @@ def test_the_declared_hour_is_taken_when_it_is_one_of_the_two(field, expected, t
     assert scene.time_of_day == expected
 
 
+def test_an_omitted_comma_after_time_of_day_still_yields_both_declarations():
+    """The model drops the comma after TimeOfDay often enough to matter, and a
+    comma required there abandons the whole optional prefix: a well-formed
+    Setting discarded with the hour, and a Background the classifier cannot
+    place defaulting the scene indoors. The separator inside the group takes
+    the comma optionally, so both declarations stand."""
+    scene = _parse(
+        "Setting: outdoors, TimeOfDay: night Activity: playing, "
+        "Foreground: two cats pouncing on a rug, Background: a sunny yard"
+    )
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.setting_explicit is True
+    assert scene.time_of_day == "night"
+
+
+def test_a_misplaced_time_of_day_degrades_to_day_with_its_text_inside_background():
+    """A TimeOfDay outside the position the answer form names is no declaration:
+    trailing the Background it degrades to day — missing or malformed means
+    day — and its literal text rides inside the Background, the swallow any
+    stray trailing field makes. Pinned so the degradation is deliberate: the
+    comma-tolerant separator covers a comma dropped beside the field, not a
+    field in the wrong place."""
+    scene = _parse(
+        "Setting: outdoors, Activity: Building a snow cat, "
+        "Foreground: Milo packs snow into a cat-shaped mound while Mochi "
+        "carries a branch, Background: a garden, TimeOfDay: night"
+    )
+
+    assert scene is not None
+    assert scene.time_of_day == ""
+    assert scene.setting == "outdoors"
+    assert scene.background == "a garden, TimeOfDay: night"
+
+
 def test_a_night_scene_is_reused_when_the_date_is_re_rendered(tmp_path, monkeypatch):
     """The hour rides in the cache value, so a re-render draws the picture its own
     provenance describes rather than a daylight one."""
