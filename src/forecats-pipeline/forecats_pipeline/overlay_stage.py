@@ -118,6 +118,7 @@ def overlay_forecast(
     font_path: Path | None = None,
     fill: tuple[int, int, int] = _PARCHMENT,
     ink: tuple[int, int, int] = _INK,
+    exact_tones: bool = False,
 ) -> bytes:
     """Return the panel with the caption chip composited at its bottom middle.
 
@@ -130,13 +131,22 @@ def overlay_forecast(
     `fill` and `ink` are the chip's two tones and default to the parchment and
     ink the weather variant is published in; the device file composites the same
     chip over its dither in the panel's own white and black, and passes them.
+
+    `exact_tones` reduces every pixel inside the chip's bounding box to the
+    nearer of `fill` and `ink`, so the chip lands as exactly those two tones.
+    The device file needs it: an antialiased glyph edge or a rounded-corner
+    blend is a byte between the two tones, and the nearest of the six device
+    colours to such a byte is not one of the chip's — the panel would draw the
+    edge in an ink the chip is not drawn in.
     """
     source = Path(panel).read_bytes()
     if font_path is None:
         return source
     with Image.open(panel) as opened:
         canvas = opened.convert("RGBA")
-    _draw_chip(canvas, weather, font_path, fill, ink)
+    chip_box = _draw_chip(canvas, weather, font_path, fill, ink)
+    if exact_tones:
+        _to_two_tones(canvas, chip_box, fill, ink)
     return _as_png(canvas)
 
 
@@ -145,13 +155,45 @@ def _degrees_f(celsius: float) -> int:
     return round(celsius * 9 / 5 + 32)
 
 
+def _to_two_tones(
+    canvas: Image.Image,
+    chip_box: tuple[int, int, int, int],
+    fill: tuple[int, int, int],
+    ink: tuple[int, int, int],
+) -> None:
+    """Every pixel inside the chip's bounding box becomes exactly `fill` or `ink`.
+
+    The box is the one `_draw_chip` drew in, so the bytes outside it — the base
+    render, already palette-only — are not touched. The box is clamped to the
+    canvas because a panel too short for the chip's height places it partly
+    above the top edge, and the composite clipped there the same way.
+    """
+    x0, y0, chip_w, chip_h = chip_box
+    clipped = (
+        max(0, x0),
+        max(0, y0),
+        min(canvas.width, x0 + chip_w),
+        min(canvas.height, y0 + chip_h),
+    )
+    region = canvas.crop(clipped).convert("RGB")
+    pixels = region.load()
+    for y in range(clipped[3] - clipped[1]):
+        for x in range(clipped[2] - clipped[0]):
+            r, g, b = pixels[x, y]
+            to_fill = (r - fill[0]) ** 2 + (g - fill[1]) ** 2 + (b - fill[2]) ** 2
+            to_ink = (r - ink[0]) ** 2 + (g - ink[1]) ** 2 + (b - ink[2]) ** 2
+            pixels[x, y] = fill if to_fill <= to_ink else ink
+    canvas.paste(region, clipped[:2])
+
+
 def _draw_chip(
     canvas: Image.Image,
     weather: WeatherToday,
     font_path: Path,
     fill: tuple[int, int, int],
     ink: tuple[int, int, int],
-) -> None:
+) -> tuple[int, int, int, int]:
+    """Draw the chip, and hand back the bounding box (x, y, w, h) it was drawn in."""
     width, height = canvas.size
     hi_word, hi_value = "HI", f"{_degrees_f(weather.temperature_high_c)}°"
     lo_word, lo_value = "LO", f"{_degrees_f(weather.temperature_low_c)}°"
@@ -214,6 +256,7 @@ def _draw_chip(
         draw.text((x_words, y_line2), line_two, font=words_font_two, fill=ink, anchor="lm")
 
     canvas.alpha_composite(chip, (x0, y0))
+    return (x0, y0, chip_w, chip_h)
 
 
 def _as_png(canvas: Image.Image) -> bytes:

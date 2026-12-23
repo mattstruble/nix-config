@@ -1255,6 +1255,63 @@ def test_the_device_file_carries_the_chip_in_the_panels_own_colors(tmp_path: Pat
     )
 
 
+def _chip_box(width: int, height: int) -> tuple[int, int, int, int]:
+    """The chip's rect, measured the way the renderer measures it: the day's
+    bounds are 46° and 35° (7.5°C and 1.5°C), and both columns fit at the
+    type size in the room the panel leaves.
+    """
+    numbers_room = width - _FIXED_PX
+    numbers_w = max(
+        fit_to_width(line, FONT, _FONT_PX, numbers_room).getlength(line)
+        for line in ("HI 46°", "LO 35°")
+    )
+    words_w = max(
+        fit_to_width(line, FONT, _FONT_PX, numbers_room - numbers_w).getlength(line)
+        for line in CHIP_LINES
+    )
+    return chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+
+
+def test_every_pixel_inside_the_device_chip_is_exactly_one_of_the_two_tones(
+    tmp_path: Path,
+):
+    """Inside the chip's rect there is nothing but the chip's two tones.
+
+    Palette membership is not the claim here: a mid-blend between the panel
+    white and black is nearer to blue than to either chip tone, so a snap to
+    the nearest of the six device colours keeps the file inside the palette
+    while drawing the glyph edges and the rounded corners in inks the panel
+    drives but the chip is not drawn in. Inside the rect every pixel is
+    therefore exactly the panel white #E8E8E8 or the panel black #191E21;
+    the dithered base outside the rect is the subset test's claim, not this
+    one's.
+    """
+    renditions = {
+        PANEL.name: rendered(
+            tmp_path, PANEL.name, width_px=800, height_px=480, prompt=PANEL_PROMPT
+        ),
+        BANNER.name: rendered(
+            tmp_path, BANNER.name, width_px=1600, height_px=480, prompt=BANNER_PROMPT
+        ),
+    }
+
+    publish(tmp_path, renditions=renditions, overlay_font=FONT)
+
+    x0, y0, chip_w, chip_h = _chip_box(800, 480)
+    with Image.open(tmp_path / device_file_name(DAY)) as device:
+        rgb = device.convert("RGB")
+    tones = {(232, 232, 232), (25, 30, 33)}
+    inside = {
+        rgb.getpixel((x, y))
+        for y in range(y0, y0 + chip_h)
+        for x in range(x0, x0 + chip_w)
+    }
+    assert inside <= tones, (
+        f"the chip's rect carries colours that are neither of its two tones: "
+        f"{sorted(inside - tones)}"
+    )
+
+
 def test_the_device_file_stays_inside_the_spectra6_palette_with_a_chip(tmp_path: Path):
     """Every byte the chip composite leaves is one of the six device colours.
 
@@ -1262,7 +1319,7 @@ def test_the_device_file_stays_inside_the_spectra6_palette_with_a_chip(tmp_path:
     processing of its own, so a colour outside the six the dither writes is a
     colour no ink was measured for. The chip's antialiased glyph edges and
     rounded-corner blends are the only source of such bytes once the dither has
-    run, and the composite is snapped back to the palette before it is written;
+    run, and the chip's rect is reduced to its two tones before it is written;
     this asserts the palette of the whole file, chip included.
     """
     publish(tmp_path, renditions=drawn(tmp_path), overlay_font=FONT)

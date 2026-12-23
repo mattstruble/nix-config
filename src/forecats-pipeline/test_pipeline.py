@@ -660,7 +660,7 @@ def test_the_weather_card_is_published_beside_the_panel_and_follows_the_drawing(
     # the base render dithered and the tones the chip is asked for are recorded.
     device_chip: list[tuple[object, object]] = []
 
-    def device_overlay(panel, weather, *, font_path=None, fill=None, ink=None):
+    def device_overlay(panel, weather, *, font_path=None, fill=None, ink=None, exact_tones=False):
         device_chip.append((fill, ink))
         return Path(panel).read_bytes()
 
