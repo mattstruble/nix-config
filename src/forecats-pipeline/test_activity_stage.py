@@ -322,6 +322,40 @@ def test_a_cache_key_written_before_the_style_existed_is_ignored(tmp_path, monke
     assert scene is not None and scene.activity == "Building a snow cat"
 
 
+def test_a_cache_entry_carrying_a_field_this_builds_scene_does_not_have_is_not_read(
+    tmp_path, monkeypatch
+):
+    """A rollback leaves entries a build with another value shape wrote.
+
+    The constructor raises TypeError on the unknown field, and the read is
+    unguarded — scene_for is called outside any try, and main's top-level
+    handler turns the escape into a PipelineRefusal, so every cached date of
+    the nightly fails instead of the table answering for it. The entry is
+    left unread; with no model to ask, the night degrades to the table.
+    """
+
+    def down(request, timeout=None):
+        raise OSError("connection refused")
+
+    (tmp_path / "activity-cache.json").write_text(
+        json.dumps(
+            {
+                "2026-01-14\x1f": {
+                    "activity": "Building a snow cat",
+                    "foreground": "Milo and Mochi packing snow into a small cat-shaped snowman",
+                    "background": "a snow-covered front garden with a picket fence",
+                    "palette": "a field only a build with another value shape has",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    scene = generator(tmp_path, down, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+
+
 def test_the_medium_instruction_cannot_parse_as_a_scene_answer(tmp_path, monkeypatch):
     """A brief echoed back verbatim is no answer.
 

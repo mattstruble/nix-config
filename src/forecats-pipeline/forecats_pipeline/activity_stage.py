@@ -389,11 +389,22 @@ class ActivityGenerator:
         changed is a different picture and asks again. Cache keys written before
         the style existed are bare dates and never match: they are ignored, not
         migrated, and a re-render of such a day draws a fresh scene — which is
-        the point of the key change.
+        the point of the key change. An entry whose value carries a field this
+        build's Scene does not have — one a build with another value shape left
+        behind by a rollback — is likewise not read: the night asks again, and
+        _remember rewrites the entry under this build's shape.
         """
         key = f"{context.for_day.isoformat()}\x1f{style}"
         if self._cache_path and key in self._cache:
-            return Scene(**self._cache[key])
+            entry = self._cache[key]
+            # The read is unguarded: scene_for is called outside any try, and
+            # main's top-level handler turns an escape into a PipelineRefusal
+            # that fails every cached date of the nightly. An entry carrying a
+            # field this Scene does not have — one a build with another value
+            # shape left behind by a rollback — would raise in the constructor,
+            # so it is left unread and the night asks the model again.
+            if not set(entry) - set(Scene.__dataclass_fields__):
+                return Scene(**entry)
 
         scene: Scene | None = None
         outdoors_required = self._outdoors_required(context)
