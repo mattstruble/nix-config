@@ -18,9 +18,12 @@ states two skies at once.
 
 The composite is a pure function of the base render and the forecast, and the
 base render's bytes are never written over: the pipeline composites the chip
-onto the render as drawn, publishes the result as the day's weather variant,
-and dithers the e-ink derivative from that composite. With no font nothing is
-drawn and the base render's own bytes come back unchanged.
+onto the render as drawn and publishes the result as the day's weather variant.
+The e-ink derivative is not that composite dithered: the device file must carry
+device colors, and flat text under a dither is noise, so the pipeline dithers
+the base render and composites this chip over the dither in the panel's own
+white and black — which is why the fill and the ink are parameters. With no
+font nothing is drawn and the base render's own bytes come back unchanged.
 '''
 
 from io import BytesIO
@@ -113,6 +116,9 @@ def overlay_forecast(
     weather: WeatherToday,
     *,
     font_path: Path | None = None,
+    fill: tuple[int, int, int] = _PARCHMENT,
+    ink: tuple[int, int, int] = _INK,
+    exact_tones: bool = False,
 ) -> bytes:
     """Return the panel with the caption chip composited at its bottom middle.
 
@@ -121,13 +127,28 @@ def overlay_forecast(
     and the panel's bytes come back unchanged. `font_path` must be a file in the
     nix store: a font resolved from a system path is a pipeline that works until
     the host changes.
+
+    `fill` and `ink` are the chip's two tones and default to the parchment and
+    ink the weather variant is published in; the device file composites the same
+    chip over its dither in the panel's own white and black, and passes them.
+
+    `exact_tones` reduces every pixel the chip painted to the nearer of `fill`
+    and `ink`, so the chip lands as exactly those two tones. The device file
+    needs it: an antialiased glyph edge or a rounded-corner blend is a byte
+    between the two tones, and the nearest of the six device colours to such a
+    byte is not one of the chip's — the panel would draw the edge in an ink the
+    chip is not drawn in. The corner notches inside the bounding box carry no
+    paint — the chip layer's alpha is zero there — and keep the base render's
+    bytes, so the rounded corners still reveal the art.
     """
     source = Path(panel).read_bytes()
     if font_path is None:
         return source
     with Image.open(panel) as opened:
         canvas = opened.convert("RGBA")
-    _draw_chip(canvas, weather, font_path)
+    chip_box, chip_layer = _draw_chip(canvas, weather, font_path, fill, ink)
+    if exact_tones:
+        _to_two_tones(canvas, chip_box, fill, ink, chip_layer)
     return _as_png(canvas)
 
 
@@ -136,19 +157,72 @@ def _degrees_f(celsius: float) -> int:
     return round(celsius * 9 / 5 + 32)
 
 
-def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> None:
+def _to_two_tones(
+    canvas: Image.Image,
+    chip_box: tuple[int, int, int, int],
+    fill: tuple[int, int, int],
+    ink: tuple[int, int, int],
+    chip_layer: Image.Image,
+) -> None:
+    """Every pixel the chip painted becomes exactly `fill` or `ink`.
+
+    The box is the one `_draw_chip` drew in, so the bytes outside it — the base
+    render, already palette-only — are not touched, and neither are the corner
+    notches inside it: the chip layer's alpha is zero there, the chip never
+    painted them, and the base render's dithered bytes are what the rounded
+    corners reveal. The box is clamped to the canvas because a panel too short
+    for the chip's height places it partly above the top edge, and the composite
+    clipped there the same way.
+    """
+    x0, y0, chip_w, chip_h = chip_box
+    clipped = (
+        max(0, x0),
+        max(0, y0),
+        min(canvas.width, x0 + chip_w),
+        min(canvas.height, y0 + chip_h),
+    )
+    region = canvas.crop(clipped).convert("RGB")
+    painted = chip_layer.crop(
+        (clipped[0] - x0, clipped[1] - y0, clipped[2] - x0, clipped[3] - y0)
+    ).getchannel("A")
+    pixels = region.load()
+    alpha = painted.load()
+    for y in range(clipped[3] - clipped[1]):
+        for x in range(clipped[2] - clipped[0]):
+            if alpha[x, y] == 0:
+                continue
+            r, g, b = pixels[x, y]
+            to_fill = (r - fill[0]) ** 2 + (g - fill[1]) ** 2 + (b - fill[2]) ** 2
+            to_ink = (r - ink[0]) ** 2 + (g - ink[1]) ** 2 + (b - ink[2]) ** 2
+            pixels[x, y] = fill if to_fill <= to_ink else ink
+    canvas.paste(region, clipped[:2])
+
+
+def _draw_chip(
+    canvas: Image.Image,
+    weather: WeatherToday,
+    font_path: Path,
+    fill: tuple[int, int, int],
+    ink: tuple[int, int, int],
+) -> tuple[tuple[int, int, int, int], Image.Image]:
+    """Draw the chip, and hand back the bounding box (x, y, w, h) it was drawn in
+    and the chip layer itself, whose alpha is the mask of what the chip painted."""
     width, height = canvas.size
-    hi = f"HI {_degrees_f(weather.temperature_high_c)}°"
-    lo = f"LO {_degrees_f(weather.temperature_low_c)}°"
+    hi_word, hi_value = "HI", f"{_degrees_f(weather.temperature_high_c)}°"
+    lo_word, lo_value = "LO", f"{_degrees_f(weather.temperature_low_c)}°"
+    hi, lo = f"{hi_word} {hi_value}", f"{lo_word} {lo_value}"
     line_one = weather.chip_lines[0]
     line_two = weather.chip_lines[1]
 
     # The room the panel leaves for the text columns beside the gap and padding.
     budget = width - _FIXED_PX
-    # Numbers column: the wider of the two stacked lines.
-    numbers_font = fit_to_width(hi, font_path, _FONT_PX, budget)
-    numbers_font_lo = fit_to_width(lo, font_path, _FONT_PX, budget)
-    numbers_w = max(numbers_font.getlength(hi), numbers_font_lo.getlength(lo))
+    # Numbers column: one font for both rows, fitted against the wider of the
+    # two full rows, so the rows share one type size and the two values can
+    # share one right edge.
+    probe = ImageFont.truetype(str(font_path), _FONT_PX)
+    wider = hi if probe.getlength(hi) >= probe.getlength(lo) else lo
+    numbers_font = fit_to_width(wider, font_path, _FONT_PX, budget)
+    numbers_w = max(numbers_font.getlength(hi), numbers_font.getlength(lo))
     # The words column is fitted against what is left after the numbers column's
     # measured width, not the whole budget: two columns fitted independently can
     # each reach past their share and sum beyond the panel.
@@ -167,8 +241,8 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     draw.rounded_rectangle(
         (0, 0, chip_w - 1, chip_h - 1),
         radius=_RADIUS_PX,
-        fill=_PARCHMENT,
-        outline=_INK,
+        fill=fill,
+        outline=ink,
         width=_OUTLINE_PX,
     )
 
@@ -178,18 +252,24 @@ def _draw_chip(canvas: Image.Image, weather: WeatherToday, font_path: Path) -> N
     x_numbers = _PAD_PX
     x_words = _PAD_PX + int(numbers_w) + _WORD_GAP_PX
 
-    # Stacked HI / LO column.
-    draw.text((x_numbers, y_line1), hi, font=numbers_font, fill=_INK, anchor="lm")
-    draw.text((x_numbers, y_line2), lo, font=numbers_font_lo, fill=_INK, anchor="lm")
+    # Stacked HI / LO column: the words flush to the column's left edge and the
+    # values flush to its right edge, so the two values share one right edge
+    # however the words and the digits differ in width.
+    x_numbers_right = x_numbers + int(numbers_w)
+    draw.text((x_numbers, y_line1), hi_word, font=numbers_font, fill=ink, anchor="lm")
+    draw.text((x_numbers_right, y_line1), hi_value, font=numbers_font, fill=ink, anchor="rm")
+    draw.text((x_numbers, y_line2), lo_word, font=numbers_font, fill=ink, anchor="lm")
+    draw.text((x_numbers_right, y_line2), lo_value, font=numbers_font, fill=ink, anchor="rm")
     # Words that do not fit the room the panel left them are not drawn, because
     # the chip is one flat opaque rectangle and a word cut to it is half a glyph
     # on the art.
     if words_w <= words_budget:
         # Two composed lines: event clause on top, tail below.
-        draw.text((x_words, y_line1), line_one, font=words_font, fill=_INK, anchor="lm")
-        draw.text((x_words, y_line2), line_two, font=words_font_two, fill=_INK, anchor="lm")
+        draw.text((x_words, y_line1), line_one, font=words_font, fill=ink, anchor="lm")
+        draw.text((x_words, y_line2), line_two, font=words_font_two, fill=ink, anchor="lm")
 
     canvas.alpha_composite(chip, (x0, y0))
+    return (x0, y0, chip_w, chip_h), chip
 
 
 def _as_png(canvas: Image.Image) -> bytes:

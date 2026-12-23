@@ -13,6 +13,7 @@ and every record names both.
 
 import dataclasses
 import json
+import os
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from fcntl import LOCK_EX, LOCK_NB, flock
@@ -37,13 +38,24 @@ from forecats_pipeline.contracts import (
     Staleness,
     WeatherToday,
 )
+from forecats_pipeline.overlay_stage import (
+    _FIXED_PX,
+    _FONT_PX,
+    _RADIUS_PX,
+    _draw_chip,
+    chip_rect,
+    fit_to_width,
+)
 from forecats_pipeline.publish_stage import (
     FRESHNESS_NAME,
     GALLERY_NAME,
+    PANEL_BLACK,
+    PANEL_WHITE,
     THUMB_MAX_PX,
     banner_name,
     device_file_name,
     existing_panel,
+    from_sidecar,
     panel_name,
     prompt_name,
     provenance_name,
@@ -55,7 +67,7 @@ from forecats_pipeline.publish_stage import (
     weather_name,
 )
 from forecats_pipeline.render_stage import REPORT_ADDRESS_ENV, draw_placeholder
-from image_processing import SPECTRA6, recolor_image
+from image_processing import DISPLAY_PROFILES, SPECTRA6, recolor_image
 from PIL import Image
 
 PAYLOADS = {"api.open-meteo.com": {"daily": {"time": ["2026-03-08"]}}}
@@ -109,6 +121,9 @@ PHASE = PrecipitationPhase(
 )
 CHIP_LINES = ("Rain", "rain continuing after dark")
 
+# The font the chip is drawn in, resolved by the devshell that runs this suite.
+FONT = Path(os.environ["FORECATS_PANEL_FONT"])
+
 
 def weather() -> WeatherToday:
     return WeatherToday(
@@ -119,7 +134,6 @@ def weather() -> WeatherToday:
         precipitation_probability_pct=90,
         chip_lines=CHIP_LINES,
         phases=(PHASE,),
-        is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
     )
@@ -387,6 +401,28 @@ def test_the_sidecar_carries_the_phases_and_no_hourly_rows(tmp_path: Path):
         }
     ]
     assert "hourly" not in record
+
+
+def test_from_sidecar_rebuilds_the_panel_and_the_weather(tmp_path: Path):
+    """The reader the install check rebuilds a published day with.
+
+    The sidecar is written field-for-field by `_cli_record` and `asdict`, and the
+    build's install check reads a published day back through this one function to
+    re-run the device-file writer over it. The round-trip against a real published
+    record is what makes a schema change fail here, beside the writer, rather than
+    in a heredoc in nix/forecats-pipeline.nix that no pytest run exercises.
+    """
+    renditions = drawn(tmp_path)
+    publish(tmp_path, renditions=renditions)
+
+    source, sky = from_sidecar(provenance(tmp_path), tmp_path)
+
+    # The one field that moves between the two: the sidecar names the published
+    # file, and the render left its bytes under the scratch name.
+    assert source == dataclasses.replace(
+        renditions[PANEL.name], image_path=tmp_path / panel_name(DAY)
+    )
+    assert sky == weather()
 
 
 def test_a_payload_filed_under_its_address_is_not_published(tmp_path: Path):
@@ -1153,29 +1189,189 @@ def test_the_device_file_is_the_panel_one_dither_pass_away(tmp_path: Path):
     assert raw_rgb(device) != raw_rgb(tmp_path / panel_name(DAY))
 
 
-def test_a_weather_card_publishes_beside_the_panel_and_becomes_what_is_dithered(
+def test_a_weather_card_publishes_beside_the_panel_without_passing_through_the_dither(
     tmp_path: Path,
 ):
-    """The card is the day's weather variant, and the device file is its dither.
+    """The card is the day's weather variant; the device file is no longer its dither.
 
-    The base render keeps the render's own bytes: the composite is published under
-    the weather variant's name, the device file is one pass over those bytes and
-    never over the panel's, and the gallery lists the variant because the file is
-    on the volume.
+    The device file must carry device colors and flat text under a dither is
+    noise, so the card's pixels never reach Floyd-Steinberg: the device file is
+    the base render dithered, and the chip is composited over that dither in the
+    panel's own tones — the test below. The gallery lists the variant because the
+    file is on the volume.
     """
     card = gradient_png(PANEL_PX[0], PANEL_PX[1])
 
     publish(tmp_path, weather_card=card)
 
     assert (tmp_path / weather_name(DAY)).read_bytes() == card
-    with Image.open(BytesIO(card)) as composite:
+    with Image.open(tmp_path / panel_name(DAY)) as panel:
         assert raw_rgb(tmp_path / device_file_name(DAY)) == recolor_image(
-            composite, SPECTRA6
+            panel, SPECTRA6
         ).tobytes()
     # A copy of the panel would satisfy the line above only if the pass were a
     # no-op, and a six-colour dither of a gradient is not one.
     assert raw_rgb(tmp_path / device_file_name(DAY)) != raw_rgb(tmp_path / panel_name(DAY))
     assert read_gallery(tmp_path)["days"][0]["variants"]["weather"] == weather_name(DAY)
+
+
+def _chip_box(width: int, height: int) -> tuple[int, int, int, int]:
+    """The chip's rect, measured the way the renderer measures it: the day's
+    bounds are 46° and 35° (7.5°C and 1.5°C), and both columns fit at the
+    type size in the room the panel leaves.
+    """
+    numbers_room = width - _FIXED_PX
+    numbers_w = max(
+        fit_to_width(line, FONT, _FONT_PX, numbers_room).getlength(line)
+        for line in ("HI 46°", "LO 35°")
+    )
+    words_w = max(
+        fit_to_width(line, FONT, _FONT_PX, numbers_room - numbers_w).getlength(line)
+        for line in CHIP_LINES
+    )
+    return chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+
+
+def test_the_device_file_carries_the_chip_in_the_panels_own_colors(tmp_path: Path):
+    """The chip is composited over the dither, in the panel's own white and black.
+
+    The device file must carry device colors, and flat text under a dither is
+    noise: the dither runs over the base render first and the chip lands on top
+    of it, so the chip's fill is exactly the panel white #E8E8E8 and its ink
+    exactly the panel black #191E21, with no dither noise inside the chip — and
+    every pixel outside the chip is the base render dithered.
+    """
+    renditions = {
+        PANEL.name: rendered(
+            tmp_path, PANEL.name, width_px=800, height_px=480, prompt=PANEL_PROMPT
+        ),
+        BANNER.name: rendered(
+            tmp_path, BANNER.name, width_px=1600, height_px=480, prompt=BANNER_PROMPT
+        ),
+    }
+
+    publish(tmp_path, renditions=renditions, overlay_font=FONT)
+
+    x0, y0, chip_w, chip_h = _chip_box(800, 480)
+
+    with Image.open(tmp_path / device_file_name(DAY)) as device:
+        rgb = device.convert("RGB")
+    with Image.open(tmp_path / panel_name(DAY)) as panel:
+        dithered = recolor_image(panel, SPECTRA6)
+
+    # Outside the chip the device file is the base render dithered: the chip
+    # touches nothing else.
+    width, height = rgb.size
+    for region in (
+        (0, 0, width, y0),
+        (0, y0, x0, y0 + chip_h),
+        (x0 + chip_w, y0, width, y0 + chip_h),
+        (0, y0 + chip_h, width, height),
+    ):
+        assert rgb.crop(region).tobytes() == dithered.crop(region).tobytes(), (
+            f"the chip touched {region}"
+        )
+
+    # Inside the chip: the panel's own white, exactly, in a band below the type
+    # and clear of the corners — no dither noise where the fill is.
+    fill_band = {
+        rgb.getpixel((x, y))
+        for y in range(y0 + chip_h - 10, y0 + chip_h - 6)
+        for x in range(x0 + _RADIUS_PX, x0 + chip_w - _RADIUS_PX)
+    }
+    assert fill_band == {(232, 232, 232)}, "the chip's fill is not the panel's white #E8E8E8"
+    # And the panel's black, exactly, in the outline at the top edge mid-span.
+    assert rgb.getpixel((x0 + chip_w // 2, y0)) == (25, 30, 33), (
+        "the chip's outline is not the panel's black #191E21"
+    )
+
+
+def test_the_device_chip_snaps_only_what_it_painted_and_keeps_its_corners(
+    tmp_path: Path,
+):
+    """Inside the chip's rect: the pixels the chip painted are exactly its two
+    tones, and the corner notches carry the dithered base's own bytes.
+
+    Palette membership is not the claim here: a mid-blend between the panel
+    white and black is nearer to blue than to either chip tone, so a snap to
+    the nearest of the six device colours keeps the file inside the palette
+    while drawing the glyph edges in inks the panel drives but the chip is not
+    drawn in. Every pixel the chip painted is therefore exactly the panel white
+    #E8E8E8 or the panel black #191E21; the notches inside the rounded corners
+    are pixels the chip never painted, and they are the dithered base — the
+    corners reveal it, they are not squared over it.
+    """
+    renditions = {
+        PANEL.name: rendered(
+            tmp_path, PANEL.name, width_px=800, height_px=480, prompt=PANEL_PROMPT
+        ),
+        BANNER.name: rendered(
+            tmp_path, BANNER.name, width_px=1600, height_px=480, prompt=BANNER_PROMPT
+        ),
+    }
+    # A base the dither keeps off the chip's two tones: the gradient stand-in
+    # dithers to white and black under the chip, and a notch squared over a
+    # white base still equals it, so on that base the notches' claim would pass
+    # without the chip ever leaving them alone. Red dithers to a device colour
+    # that is neither tone, and the notches can only reveal it.
+    buffer = BytesIO()
+    Image.new("RGB", (800, 480), (255, 0, 0)).save(buffer, format="PNG")
+    renditions[PANEL.name].image_path.write_bytes(buffer.getvalue())
+
+    publish(tmp_path, renditions=renditions, overlay_font=FONT)
+
+    x0, y0, chip_w, chip_h = _chip_box(800, 480)
+    with Image.open(tmp_path / device_file_name(DAY)) as device:
+        rgb = device.convert("RGB")
+    with Image.open(tmp_path / panel_name(DAY)) as panel:
+        dithered = recolor_image(panel, SPECTRA6)
+
+    # The painted mask, from the same layer the writer composited: the box and
+    # the weather are the ones the publish step drew with.
+    box, chip_layer = _draw_chip(
+        dithered.convert("RGBA"), weather(), FONT, PANEL_WHITE, PANEL_BLACK
+    )
+    assert box == (x0, y0, chip_w, chip_h), "the mask is not the chip the file was written with"
+    alpha = chip_layer.getchannel("A").load()
+    device_pixels = rgb.load()
+    base_pixels = dithered.convert("RGB").load()
+    tones = {PANEL_WHITE, PANEL_BLACK}
+    for y in range(chip_h):
+        for x in range(chip_w):
+            pixel = device_pixels[x0 + x, y0 + y]
+            if alpha[x, y] == 0:
+                assert pixel == base_pixels[x0 + x, y0 + y], (
+                    f"the chip's notch at {(x0 + x, y0 + y)} does not reveal the dithered base"
+                )
+            else:
+                assert pixel in tones, (
+                    f"the chip painted {(x0 + x, y0 + y)} in {pixel}, "
+                    f"neither of its two tones"
+                )
+
+
+def test_the_device_file_stays_inside_the_spectra6_palette_with_a_chip(tmp_path: Path):
+    """Every byte the chip composite leaves is one of the six device colours.
+
+    The panel draws the device file's bytes as they arrive and does no image
+    processing of its own, so a colour outside the six the dither writes is a
+    colour no ink was measured for. The chip's antialiased glyph edges and
+    rounded-corner blends are the only source of such bytes once the dither has
+    run, and the chip's painted pixels are reduced to its two tones before it is
+    written, its corner notches carrying the dithered base's own bytes; this
+    asserts the palette of the whole file, chip included.
+    """
+    publish(tmp_path, renditions=drawn(tmp_path), overlay_font=FONT)
+
+    with Image.open(tmp_path / device_file_name(DAY)) as device:
+        rgb = device.convert("RGB")
+    palette = {
+        tuple(int(colour[offset : offset + 2], 16) for offset in (1, 3, 5))
+        for colour in DISPLAY_PROFILES[SPECTRA6]["color_map"].values()
+    }
+    assert set(rgb.get_flattened_data()) <= palette, (
+        "the device file carries colours outside the Spectra6 palette"
+    )
 
 
 def test_a_second_device_variant_is_refused_rather_than_dithered_twice(

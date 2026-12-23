@@ -641,9 +641,10 @@ def test_the_weather_card_is_published_beside_the_panel_and_follows_the_drawing(
     """The caption strip is composited onto the base render and published beside it.
 
     The composite is a separate file: the panel keeps the render's own bytes, the
-    strip rides beside it as the weather variant, and the device file is the dither
-    of the composite. The day whose panel was not drawn is refused before the strip
-    is reached, so nothing published about that day claims a render happened.
+    strip rides beside it as the weather variant, and the device file is the base
+    render dithered with the chip composited over the dither — not the composite
+    dithered. The day whose panel was not drawn is refused before the strip is
+    reached, so nothing published about that day claims a render happened.
     """
     asked_for: list[Path] = []
     card_bytes = gradient_png(800, 480)
@@ -653,6 +654,17 @@ def test_the_weather_card_is_published_beside_the_panel_and_follows_the_drawing(
         return card_bytes
 
     monkeypatch.setattr("forecats_pipeline.pipeline.overlay_forecast", card)
+
+    # The device file's chip is composited over the dither by the publish step;
+    # mocked here to leave the dithered base unchanged, so the device file is
+    # the base render dithered and the tones the chip is asked for are recorded.
+    device_chip: list[tuple[object, object]] = []
+
+    def device_overlay(panel, weather, *, font_path=None, fill=None, ink=None, exact_tones=False):
+        device_chip.append((fill, ink))
+        return Path(panel).read_bytes()
+
+    monkeypatch.setattr("forecats_pipeline.publish_stage.overlay_forecast", device_overlay)
 
     outcome = run(
         tmp_path,
@@ -664,13 +676,17 @@ def test_the_weather_card_is_published_beside_the_panel_and_follows_the_drawing(
     if plated:
         assert isinstance(outcome, Published)
         assert (tmp_path / weather_name(DAY)).read_bytes() == card_bytes
-        # The composite is derived from the base render, never written over it: the
-        # panel keeps the render's bytes and the device file is the composite dithered.
+        # The composite is derived from the base render, never written over it:
+        # the panel keeps the render's bytes, and the device file is the base
+        # render dithered.
         assert published.read_bytes() != card_bytes
-        with Image.open(BytesIO(card_bytes)) as composite:
-            expected = recolor_image(composite, SPECTRA6).tobytes()
+        with Image.open(published) as panel:
+            expected = recolor_image(panel, SPECTRA6).tobytes()
         with Image.open(tmp_path / device_file_name(DAY)) as device:
             assert device.convert("RGB").tobytes() == expected
+        # The chip the device file carries is drawn in the panel's own white and
+        # black, not the weather variant's parchment and ink.
+        assert device_chip == [((232, 232, 232), (25, 30, 33))]
         assert "weather" in read_gallery(tmp_path)["days"][0]["variants"]
     else:
         assert isinstance(outcome, PipelineRefusal)
@@ -920,6 +936,22 @@ def test_the_sidecar_records_the_style_directives_the_picture_was_made_with(
         record["style_directives"]
         == "Thick, dark lead cames; light glows from behind the panels."
     )
+
+
+@pytest.mark.parametrize(
+    ("declared", "recorded"),
+    [("night", "night"), ("", "")],
+    ids=["night", "missed"],
+)
+def test_the_sidecar_records_the_hour_the_scene_declared(tmp_path: Path, declared, recorded):
+    """The hour is the scene's to declare and nothing else chooses it, so the
+    sidecar is where a night panel is told from a day panel — and where an answer
+    that missed the field is told from one that asked for daylight."""
+    scene = replace(INVENTED, time_of_day=declared)
+    published = run(tmp_path, generator=StubGenerator(scene))
+
+    record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
+    assert record["time_of_day"] == recorded
 
 
 def test_the_sidecar_names_a_private_feed_by_its_label_not_its_address(

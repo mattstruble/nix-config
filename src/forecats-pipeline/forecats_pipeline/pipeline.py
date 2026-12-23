@@ -178,7 +178,6 @@ def run_nightly(
         location,
         weather_providers=weather_providers,
         calendar_provider=calendar_provider,
-        assembled_at=published_at,
     )
     if isinstance(context, PipelineRefusal):
         return context
@@ -284,10 +283,12 @@ def run_nightly(
         )
 
     # The caption strip is composited onto the base render as drawn, never onto
-    # it: the composite is published beside the panel as the weather variant, and
-    # the e-ink derivative is dithered from the composite, so the picture the
-    # hardware inks is the one carrying the numbers. The composite is a pure
-    # function of the base render and the forecast.
+    # it: the composite is published beside the panel as the weather variant. The
+    # e-ink derivative is not that composite dithered — the device file must carry
+    # device colors, and flat text under a dither is noise — so the publish dithers
+    # the base render and composites the chip over the dither in the panel's own
+    # white and black, with the font this run drew the weather variant in.
+    # The composite is a pure function of the base render and the forecast.
     #
     # The strip is drawn on the panel alone: the plate is the wall's, and a banner
     # carrying a second copy of the same numbers would be two plates to keep
@@ -316,6 +317,7 @@ def run_nightly(
         # And who invented it, which is the sidecar's half of the same line.
         scene_origin=scene_origin,
         weather_card=weather_card,
+        overlay_font=overlay_font,
         output_dir=output_dir,
         report_address=report_address,
         published_at=published_at,

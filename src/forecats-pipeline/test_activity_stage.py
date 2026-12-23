@@ -116,7 +116,6 @@ def day(summary="snow", on=date(2026, 1, 14), occasions=()) -> DayContext:
             precipitation_probability_pct=85,
             chip_lines=("Snow", "snow continuing after dark"),
             phases=(),
-            is_daylight_at_panel_time=True,
             source="fixed",
             fetched_at=datetime(2026, 1, 1, tzinfo=UTC),
         ),
@@ -321,6 +320,73 @@ def test_a_cache_key_written_before_the_style_existed_is_ignored(tmp_path, monke
 
     assert gateway.calls == 1
     assert scene is not None and scene.activity == "Building a snow cat"
+
+
+def test_a_cache_entry_carrying_a_field_this_builds_scene_does_not_have_is_not_read(
+    tmp_path, monkeypatch
+):
+    """A rollback leaves entries a build with another value shape wrote.
+
+    The constructor raises TypeError on the unknown field, and the read is
+    unguarded — scene_for is called outside any try, and main's top-level
+    handler turns the escape into a PipelineRefusal, so every cached date of
+    the nightly fails instead of the table answering for it. The entry is
+    left unread; with no model to ask, the night degrades to the table.
+    """
+
+    def down(request, timeout=None):
+        raise OSError("connection refused")
+
+    (tmp_path / "activity-cache.json").write_text(
+        json.dumps(
+            {
+                "2026-01-14\x1f": {
+                    "activity": "Building a snow cat",
+                    "foreground": "Milo and Mochi packing snow into a small cat-shaped snowman",
+                    "background": "a snow-covered front garden with a picket fence",
+                    "palette": "a field only a build with another value shape has",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    scene = generator(tmp_path, down, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        5,
+        None,
+        True,
+        {
+            "activity": None,
+            "foreground": "Milo and Mochi packing snow into a small cat-shaped snowman",
+            "background": "a snow-covered front garden with a picket fence",
+        },
+    ],
+    ids=["number", "null", "bool", "null-valued-field"],
+)
+def test_a_cache_entry_this_build_cannot_read_is_left_unread(entry, tmp_path, monkeypatch):
+    """The key-set guard caught only an unknown field. An entry that is not a
+    mapping at all — a number, a null, a bool — and a mapping whose value is
+    null are unreadable too. The entry is left unread; with no model to ask, the
+    night degrades to the table.
+    """
+
+    def down(request, timeout=None):
+        raise OSError("connection refused")
+
+    (tmp_path / "activity-cache.json").write_text(
+        json.dumps({"2026-01-14\x1f": entry}), encoding="utf-8"
+    )
+
+    scene = generator(tmp_path, down, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is None
 
 
 def test_the_medium_instruction_cannot_parse_as_a_scene_answer(tmp_path, monkeypatch):
@@ -618,6 +684,118 @@ def test_an_unparseable_setting_is_classified_not_refused(tmp_path, monkeypatch)
 
     assert scene is not None
     assert scene.setting == "outdoors"
+
+
+def test_the_answer_form_names_the_time_of_day_beside_the_setting():
+    """The hour is the scene's to declare, and the brief says so beside the field
+    it sits next to — with the default stated, because a field the model is told
+    to fill is a field it fills."""
+    assert "TimeOfDay: <day or night" in ACTIVITY_INSTRUCTIONS
+    assert ACTIVITY_INSTRUCTIONS.index("TimeOfDay: <day") < ACTIVITY_INSTRUCTIONS.index(
+        "Activity: <three words"
+    )
+    assert "Most days are day" in ACTIVITY_INSTRUCTIONS
+
+
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        ("TimeOfDay: night, ", "night"),
+        ("TimeOfDay: day, ", "day"),
+        ("TimeOfDay: NIGHT, ", "night"),
+        ("", ""),
+        ("TimeOfDay: twilight, ", ""),
+    ],
+    ids=["night", "day", "upper-case", "absent", "not-one-of-the-two"],
+)
+def test_the_declared_hour_is_taken_when_it_is_one_of_the_two(field, expected, tmp_path, monkeypatch):
+    """A missing or malformed hour is the empty string, which the caption reads as
+    day: the panel is the day's card, and a night nobody asked for is not one."""
+    gateway = Gateway("Setting: outdoors, " + field + ANSWER)
+    scene = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert scene is not None
+    assert scene.time_of_day == expected
+
+
+def test_an_omitted_comma_after_time_of_day_still_yields_both_declarations():
+    """The model drops the comma after TimeOfDay often enough to matter, and a
+    comma required there abandons the whole optional prefix: a well-formed
+    Setting discarded with the hour, and a Background the classifier cannot
+    place defaulting the scene indoors. The separator inside the group takes
+    the comma optionally, so both declarations stand."""
+    scene = _parse(
+        "Setting: outdoors, TimeOfDay: night Activity: playing, "
+        "Foreground: two cats pouncing on a rug, Background: a sunny yard"
+    )
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.setting_explicit is True
+    assert scene.time_of_day == "night"
+
+
+def test_an_omitted_comma_after_the_setting_still_yields_both_declarations():
+    """The model drops the comma after the Setting as readily as after the hour,
+    and a comma required there abandons the whole optional prefix: a well-formed
+    Setting and a declared hour both lost, the Background left to the classifier.
+    The separator takes the comma optionally, so both declarations stand."""
+    scene = _parse(
+        "Setting: outdoors TimeOfDay: night, Activity: playing, "
+        "Foreground: two cats pouncing on a rug, Background: a sunny yard"
+    )
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.setting_explicit is True
+    assert scene.time_of_day == "night"
+
+
+def test_an_hour_set_off_beside_punctuation_keeps_the_setting_and_degrades_to_day():
+    """A period the model writes after the hour fails a bare-word hour group, and
+    the abandoned optional prefix discards the well-formed Setting with it. The
+    hour group scans to the next comma and the _TIME_OF_DAY whitelist rejects the
+    punctuated token, so the Setting stands and the hour degrades to day."""
+    scene = _parse(
+        "Setting: outdoors, TimeOfDay: night. Activity: playing, "
+        "Foreground: two cats pouncing on a rug, Background: a sunny yard"
+    )
+
+    assert scene is not None
+    assert scene.setting == "outdoors"
+    assert scene.setting_explicit is True
+    assert scene.time_of_day == ""
+
+
+def test_a_misplaced_time_of_day_degrades_to_day_with_its_text_inside_background():
+    """A TimeOfDay outside the position the answer form names is no declaration:
+    trailing the Background it degrades to day — missing or malformed means
+    day — and its literal text rides inside the Background, the swallow any
+    stray trailing field makes. Pinned so the degradation is deliberate: the
+    comma-tolerant separator covers a comma dropped beside the field, not a
+    field in the wrong place."""
+    scene = _parse(
+        "Setting: outdoors, Activity: Building a snow cat, "
+        "Foreground: Milo packs snow into a cat-shaped mound while Mochi "
+        "carries a branch, Background: a garden, TimeOfDay: night"
+    )
+
+    assert scene is not None
+    assert scene.time_of_day == ""
+    assert scene.setting == "outdoors"
+    assert scene.background == "a garden, TimeOfDay: night"
+
+
+def test_a_night_scene_is_reused_when_the_date_is_re_rendered(tmp_path, monkeypatch):
+    """The hour rides in the cache value, so a re-render draws the picture its own
+    provenance describes rather than a daylight one."""
+    gateway = Gateway("Setting: outdoors, TimeOfDay: night, " + ANSWER)
+    generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    second = generator(tmp_path, gateway, monkeypatch).scene_for(day(), two_pets())
+
+    assert gateway.calls == 1
+    assert second is not None and second.time_of_day == "night"
 
 
 @pytest.mark.parametrize(

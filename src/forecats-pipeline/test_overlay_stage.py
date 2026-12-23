@@ -12,7 +12,7 @@ from day_context import (
     PrecipitationPhase,
     WeatherCondition,
 )
-from PIL import Image, ImageChops, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from forecats_pipeline import overlay_stage
 from forecats_pipeline.chip import CERTAINTY_PCT, compose_chip_lines
@@ -44,7 +44,6 @@ def weather(**over) -> WeatherToday:
         precipitation_probability_pct=90,
         chip_lines=("Rain", "Clearing by afternoon"),
         phases=(),
-        is_daylight_at_panel_time=True,
         source="open-meteo",
         fetched_at=MORNING,
     )
@@ -200,13 +199,20 @@ def test_the_two_fitted_columns_sum_inside_the_narrowest_panel(monkeypatch, tmp_
     overlay_forecast(panel, subject, font_path=FONT)
 
     hi, lo = "HI -148°", "LO -148°"
-    numbers_w = max(measured[hi], measured[lo])
+    # The numbers column is one font fitted against the wider row, and its
+    # width is the max of the two full rows under that font; at this width
+    # both rows fit at the type size, so the max of the two fits is it.
+    numbers_room = width - overlay_stage._FIXED_PX
+    numbers_w = max(
+        fit_to_width(line, FONT, overlay_stage._FONT_PX, numbers_room).getlength(line)
+        for line in (hi, lo)
+    )
     words_w = max(measured[line] for line in subject.chip_lines)
 
     # The words lines are fitted against the whole budget less the numbers
     # column's measured width — one shared budget, not two whole ones.
-    assert budgets[hi] - numbers_w == budgets[subject.chip_lines[0]]
-    assert numbers_w + words_w <= width - overlay_stage._FIXED_PX
+    assert budgets[subject.chip_lines[0]] == numbers_room - numbers_w
+    assert numbers_w + words_w <= numbers_room
     x0, _, chip_w, _ = chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
     assert x0 >= 0 and x0 + chip_w <= width
 
@@ -237,7 +243,14 @@ def test_the_words_room_is_clamped_when_the_numbers_column_takes_it_all(monkeypa
     overlay_forecast(panel, subject, font_path=FONT)
 
     hi, lo = "HI -148°", "LO -148°"
-    numbers_w = max(measured[hi], measured[lo])
+    # Both rows come back at the shrink floor here, so the max of the two
+    # fits is the width the renderer's one fitted font measures them at.
+    numbers_w = max(
+        fit_to_width(
+            line, FONT, overlay_stage._FONT_PX, width - overlay_stage._FIXED_PX
+        ).getlength(line)
+        for line in (hi, lo)
+    )
     words_w = max(measured[line] for line in subject.chip_lines)
 
     # The case that used to hand the words lines a negative room: the numbers
@@ -464,25 +477,133 @@ def test_the_chip_draws_both_composed_lines(monkeypatch):
 
 def test_the_days_bounds_are_the_only_numbers_the_chip_draws(monkeypatch):
     """The chip is day-scale: two numbers, the day's own, and no reading of
-    now beside them."""
+    now beside them — and both rows in one font, which is what lets the two
+    values share one right edge."""
     subject = weather(
         condition=WeatherCondition.SNOW, temperature_high_c=3.0, temperature_low_c=-2.0
     )
 
-    numbers = [text for text, _, _ in _fitted_lines(monkeypatch, subject) if "°" in text]
-    assert numbers == ["HI 37°", "LO 28°"]
+    drawn: dict[str, int] = {}
+    real_text = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, font=None, **kwargs):
+        drawn[text] = font.size if font is not None else 0
+        return real_text(self, xy, text, *args, font=font, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    drawn_chip(subject, VENDORED_PANEL)
+
+    numbers = {text: size for text, size in drawn.items() if text in ("HI", "LO") or "°" in text}
+    assert numbers == {
+        "HI": overlay_stage._FONT_PX,
+        "LO": overlay_stage._FONT_PX,
+        "37°": overlay_stage._FONT_PX,
+        "28°": overlay_stage._FONT_PX,
+    }
 
 
-@pytest.mark.parametrize("daylight", [True, False], ids=["day", "night"])
-def test_the_chip_does_not_move_when_the_hour_moves(daylight):
-    """The chip is drawn once after the nightly and held all day, so nothing it
-    reads may change with the hour: the panel time leaking in makes the wall's
-    picture change underneath the day, which is what the chip replaced."""
-    hour_to_hour = weather(condition=WeatherCondition.SNOW, is_daylight_at_panel_time=daylight)
+def test_the_two_values_share_a_right_edge(tmp_path):
+    """The HI/LO words are flush to the column's left edge and the values
+    flush to its right edge: the two values end on the same column edge,
+    however the words and the digits differ in width."""
+    subject = weather(temperature_high_c=7.5, temperature_low_c=1.5)
+    panel = flat_panel(tmp_path, 640, 480)
+    image = drawn_chip(subject, panel)
 
-    assert overlay_forecast(VENDORED_PANEL, hour_to_hour, font_path=FONT) == overlay_forecast(
-        VENDORED_PANEL, weather(condition=WeatherCondition.SNOW), font_path=FONT
+    x0, y0, _, _ = chip_bbox(image, FLAT)
+    numbers_room = 640 - overlay_stage._FIXED_PX
+    numbers_w = max(
+        fit_to_width(line, FONT, overlay_stage._FONT_PX, numbers_room).getlength(line)
+        for line in ("HI 46°", "LO 35°")
     )
+    pad, line_h = overlay_stage._PAD_PX, overlay_stage._LINE_H_PX
+    right_edge = x0 + pad + int(numbers_w)
+
+    def value_right_edge(line_center: int) -> int:
+        """The rightmost drawn pixel of the row's value, inside the column."""
+        for x in range(right_edge - 1, x0 + pad - 1, -1):
+            for dy in range(-8, 9):
+                if image.getpixel((x, y0 + line_center + dy)) != _PARCHMENT:
+                    return x
+        raise AssertionError("the row drew no value in the numbers column")
+
+    assert value_right_edge(pad + line_h // 2) == value_right_edge(pad + line_h + line_h // 2)
+
+
+def test_the_chip_is_drawn_in_the_tones_it_is_given(tmp_path):
+    """The fill and ink are parameters: the device file composites the same
+    chip over its dither in the panel's own white and black."""
+    white, black = (232, 232, 232), (25, 30, 33)
+    panel = flat_panel(tmp_path, 640, 480)
+
+    out = overlay_forecast(panel, weather(), font_path=FONT, fill=white, ink=black)
+    with Image.open(BytesIO(out)) as rendered:
+        image = rendered.convert("RGB")
+
+    # The chip on a flat field in a colour neither tone takes: every pixel
+    # that is not the field is the chip.
+    diff = ImageChops.difference(image, Image.new("RGB", image.size, FLAT)).convert("L")
+    left, top, right, bottom = diff.point(lambda v: 255 if v else 0).getbbox()
+
+    # The fill, in a band below the type and clear of the corners: the flat
+    # tone the chip was given, not the default parchment.
+    band = {
+        image.getpixel((x, y))
+        for y in range(bottom - 10, bottom - 6)
+        for x in range(left + overlay_stage._RADIUS_PX, right - overlay_stage._RADIUS_PX)
+    }
+    assert band == {white}, "the fill is not the tone the chip was given"
+    # And the outline at the top edge mid-span: the ink tone it was given.
+    assert image.getpixel((left + (right - left) // 2, top)) == black
+
+
+def test_the_weather_variant_tones_are_the_published_parchment_and_ink():
+    """The web weather variant's two tones, as the page's chip is drawn."""
+    assert overlay_stage._PARCHMENT == (241, 232, 210)
+    assert overlay_stage._INK == (36, 27, 18)
+
+
+def test_the_exact_tones_snap_keeps_the_corners_rounded_over_the_base(tmp_path):
+    """The device path: every pixel the chip painted lands as exactly its two
+    tones, while the corner notches — where the chip layer never painted — keep
+    the base render's bytes, so the rounded corners survive the snap."""
+    white, black = (232, 232, 232), (25, 30, 33)
+    panel = flat_panel(tmp_path, 640, 480)
+
+    out = overlay_forecast(
+        panel, weather(), font_path=FONT, fill=white, ink=black, exact_tones=True
+    )
+    with Image.open(BytesIO(out)) as rendered:
+        image = rendered.convert("RGB")
+
+    # The painted chip's rect: on the flat field every pixel that differs is chip.
+    diff = ImageChops.difference(image, Image.new("RGB", image.size, FLAT)).convert("L")
+    left, top, right, bottom = diff.point(lambda v: 255 if v else 0).getbbox()
+
+    # The corners reveal the base: the notches inside the rect are the field's
+    # own bytes, not snapped tones — a square chip would have painted them.
+    for corner in ((left, top), (right - 1, top), (left, bottom - 1), (right - 1, bottom - 1)):
+        assert image.getpixel(corner) == FLAT, f"the corner notch at {corner} was snapped"
+
+    # Inside the rect nothing is off-tone: every pixel is the field, the exact
+    # fill or the exact ink — the glyph edges and the outline's blends landed on
+    # a tone, and no blend byte survives.
+    tones = {white, black, FLAT}
+    inside = {
+        image.getpixel((x, y))
+        for y in range(top, bottom)
+        for x in range(left, right)
+    }
+    assert inside <= tones, f"the chip region carries off-tone bytes: {sorted(inside - tones)}"
+    # And both tones are there: the flat fill below the type, the ink at the top
+    # edge mid-span.
+    band = {
+        image.getpixel((x, y))
+        for y in range(bottom - 10, bottom - 6)
+        for x in range(left + overlay_stage._RADIUS_PX, right - overlay_stage._RADIUS_PX)
+    }
+    assert band == {white}, "the fill is not the exact tone the chip was given"
+    assert image.getpixel((left + (right - left) // 2, top)) == black
 
 
 def test_the_chip_height_is_constant_regardless_of_content():

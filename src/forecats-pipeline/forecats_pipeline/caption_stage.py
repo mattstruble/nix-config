@@ -500,9 +500,9 @@ def draft_caption(
         composition_clause=composition_clause,
         date=context.for_day.strftime("%-d %B %Y"),
         location=location,
-        weather=_forecast(weather, scene.setting),
+        weather=_forecast(weather, scene),
         occasion=_occasion(context.occasions),
-        background=_setting_line(scene, weather.is_daylight_at_panel_time),
+        background=_setting_line(scene),
         style_block=style_block,
     )
     return Caption(text=text, template_hash=template_hash(), style=style)
@@ -589,21 +589,31 @@ def _consistency(household: Household) -> str:
     return "Rules about who is who:\n" + "\n".join(f"- {rule}" for rule in negatives) + "\n"
 
 
-def _setting_line(scene: Scene, daylight: bool) -> str:
+def _is_night(scene: Scene) -> bool:
+    """Whether the scene declared itself after dark.
+
+    `night` is the only word that reaches the night tables and the night clause.
+    An answer that named no TimeOfDay — the table's, or a cache written before
+    the field existed — is a day: the clock is not a source, and nothing tells a
+    panel it is dark but the scene that invented it.
+    """
+    return scene.time_of_day.casefold() == "night"
+
+
+def _setting_line(scene: Scene) -> str:
     line = f"{scene.setting} — {scene.background}" if scene.setting else scene.background
-    return line if daylight else f"{line} {_NIGHT_SCENE}"
+    return f"{line} {_NIGHT_SCENE}" if _is_night(scene) else line
 
 
-def _forecast(weather: WeatherToday, setting: str) -> str:
+def _forecast(weather: WeatherToday, scene: Scene) -> str:
     # Keyed by the scene's Setting: an indoor scene is told the weather through
     # the window, and never the ground-wet nouns, whose ripple and sheen the
     # renderer reads as floor features.
-    if setting.casefold() == "indoors":
-        table = (
-            _INDOOR_SKY_LIGHT if weather.is_daylight_at_panel_time else _INDOOR_NIGHT_SKY_LIGHT
-        )
+    night = _is_night(scene)
+    if scene.setting.casefold() == "indoors":
+        table = _INDOOR_NIGHT_SKY_LIGHT if night else _INDOOR_SKY_LIGHT
     else:
-        table = _SKY_LIGHT if weather.is_daylight_at_panel_time else _NIGHT_SKY_LIGHT
+        table = _NIGHT_SKY_LIGHT if night else _SKY_LIGHT
     light = table.get(weather.summary.casefold(), table["unknown"])
     return f"{weather.summary.replace('-', ' ')}, {light}"
 

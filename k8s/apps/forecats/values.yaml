@@ -215,8 +215,10 @@ nightly:
         memory: 24Gi
   # On: the nightly composites the caption chip onto the base render as drawn
   # and publishes the composite as the day's weather variant
-  # (panel-{date}-weather.png), and the e-ink derivative is dithered from that
-  # composite. The base render is never written over.
+  # (panel-{date}-weather.png). The device file is the base render dithered
+  # with the chip composited over that dither in the panel's own tones — the
+  # chip is never dithered, because flat text under a dither comes out as
+  # mottled glyphs. The base render is never written over.
   #
   # The numbers on the chip come from the forecast the source reported, never
   # from the model, and the caption keeps its "no text anywhere in the picture"

@@ -126,7 +126,6 @@ def test_a_day_is_the_sky_plus_whatever_the_feed_shows(new_york: Location):
         new_york,
         weather_providers=[sky()],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
 
     assert context.weather is not None
@@ -159,7 +158,6 @@ def test_the_major_weather_is_derived_from_the_hours_and_the_lines_come_with_it(
         new_york,
         weather_providers=[sky(condition=WeatherCondition.SNOW, hourly=raining)],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
 
     weather_today = context.weather
@@ -186,7 +184,6 @@ def test_the_fallback_sky_answers_and_the_primary_failure_stays_recorded(new_yor
             sky("hourly-fallback"),
         ],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
 
     assert context.weather is not None
@@ -203,7 +200,6 @@ def test_both_skies_down_refuses_and_names_every_cause(new_york: Location):
             down("hourly-fallback", FailureKind.UNAUTHORIZED, "token expired"),
         ],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
 
     assert isinstance(refusal, PipelineRefusal)
@@ -219,7 +215,6 @@ def test_a_sky_that_did_not_report_precipitation_is_refused_not_dried_out(new_yo
         new_york,
         weather_providers=[sky(precipitation_mm=None, precipitation_probability_pct=None)],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
 
     assert isinstance(refusal, PipelineRefusal)
@@ -239,7 +234,6 @@ def test_a_sky_that_arrived_without_a_series_is_refused_not_shaped_by_the_render
         new_york,
         weather_providers=[shapeless, sky("hourly-fallback")],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
 
     assert context.weather is not None
@@ -253,7 +247,6 @@ def test_a_sky_that_arrived_without_a_series_is_refused_not_shaped_by_the_render
         new_york,
         weather_providers=[shapeless],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert isinstance(alone, PipelineRefusal)
     assert "hourly series" in alone.reason
@@ -275,7 +268,6 @@ def test_a_wet_day_whose_hours_answered_no_precipitation_is_refused_not_dried_ou
         new_york,
         weather_providers=[blank, sky("hourly-fallback")],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert with_fallback.weather is not None
     assert with_fallback.weather.source == "hourly-fallback"
@@ -286,7 +278,6 @@ def test_a_wet_day_whose_hours_answered_no_precipitation_is_refused_not_dried_ou
         new_york,
         weather_providers=[blank],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert isinstance(alone, PipelineRefusal)
     assert "no hourly precipitation amount" in alone.reason
@@ -311,7 +302,6 @@ def test_a_dry_day_whose_hours_report_rain_is_refused_not_labelled_raining(new_y
         new_york,
         weather_providers=[contradictory, sky("hourly-fallback")],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert with_fallback.weather is not None
     assert with_fallback.weather.source == "hourly-fallback"
@@ -321,7 +311,6 @@ def test_a_dry_day_whose_hours_report_rain_is_refused_not_labelled_raining(new_y
         new_york,
         weather_providers=[contradictory],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert isinstance(alone, PipelineRefusal)
     assert "reported the day as dry but its hourly rows report rain" in alone.reason
@@ -342,7 +331,6 @@ def test_a_wet_day_whose_hours_all_answered_dry_is_refused_not_dried_out(new_yor
         new_york,
         weather_providers=[contradictory],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert isinstance(alone, PipelineRefusal)
     assert "none of its hourly rows reported rain" in alone.reason
@@ -361,7 +349,6 @@ def test_a_day_the_source_left_blank_is_not_the_same_as_a_day_it_called_dry(new_
         new_york,
         weather_providers=[blank],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert isinstance(blank_day, PipelineRefusal)
     assert "no hourly precipitation amount" in blank_day.reason
@@ -372,7 +359,6 @@ def test_a_day_the_source_left_blank_is_not_the_same_as_a_day_it_called_dry(new_
         new_york,
         weather_providers=[dry],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert not isinstance(dry_day, PipelineRefusal)
     assert dry_day.weather is not None
@@ -390,7 +376,6 @@ def test_a_sky_with_an_impossible_temperature_fails_the_fetch(new_york: Location
         new_york,
         weather_providers=[unhumane_sky(), sky()],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert with_fallback.weather is not None
     assert with_fallback.weather.source == "open-meteo"
@@ -400,7 +385,6 @@ def test_a_sky_with_an_impossible_temperature_fails_the_fetch(new_york: Location
         new_york,
         weather_providers=[unhumane_sky()],
         calendar_provider=ics_provider(),
-        assembled_at=MORNING,
     )
     assert isinstance(alone, PipelineRefusal)
     assert "open-meteo: malformed:" in alone.reason
@@ -413,7 +397,6 @@ def test_a_dead_feed_leaves_the_day_renderable_and_names_the_feed_that_died(new_
         new_york,
         weather_providers=[sky()],
         calendar_provider=failing_ics_provider(),
-        assembled_at=MORNING,
     )
 
     assert context.occasions == ()
@@ -439,7 +422,6 @@ def test_a_calendar_title_is_scrubbed_with_no_researcher_to_scrub_it(new_york: L
         new_york,
         weather_providers=[sky()],
         calendar_provider=IcsCalendarProvider(StubFeed(text=escaped), FEED_URL),
-        assembled_at=MORNING,
     )
 
     titles = [occasion.title for occasion in context.occasions]
@@ -469,54 +451,6 @@ def test_no_payload_is_filed_under_the_address_it_was_fetched_from():
     log.record("https://cloud.example.invalid/dav/public-calendars/token-abc123?export", "ics")
 
     assert sorted(log.bodies()) == ["api.open-meteo.com", "cloud.example.invalid"]
-
-
-@pytest.mark.parametrize(
-    ("for_day", "sunrise_at", "sunset_at"),
-    (
-        # Three days across the year, each with the sun times a New York source
-        # reports for it; the exact minutes are not the point, that sunrise
-        # follows 01:00 is.
-        (date(2026, 1, 15), (7, 13), (17, 4)),
-        (date(2026, 6, 12), (5, 26), (20, 31)),
-        (date(2026, 12, 12), (6, 57), (16, 35)),
-    ),
-)
-def test_the_nightly_hour_is_night_in_every_month(
-    new_york: Location, for_day: date, sunrise_at: tuple[int, int], sunset_at: tuple[int, int]
-):
-    """The nightly cron fires at 01:00 America/New_York and main() passes the
-    real clock as the panel time, and 01:00 precedes sunrise year-round in New
-    York — so every nightly reaches the night caption table, which is what the
-    published 2026-12-12 prompt shows ("moonlight thinning through high cloud").
-    """
-    panel_time = datetime(for_day.year, for_day.month, for_day.day, 1, 0, tzinfo=new_york.zone)
-    source_day = WeatherDay(
-        day=for_day,
-        condition=WeatherCondition.CLEAR,
-        temperature_min_c=1.0,
-        temperature_max_c=7.5,
-        precipitation_mm=0.0,
-        precipitation_probability_pct=0,
-        hourly=hourly_shape(for_day, condition=WeatherCondition.CLEAR),
-        sunrise=datetime(for_day.year, for_day.month, for_day.day, *sunrise_at, tzinfo=new_york.zone),
-        sunset=datetime(for_day.year, for_day.month, for_day.day, *sunset_at, tzinfo=new_york.zone),
-    )
-
-    context = build_day_context(
-        for_day,
-        new_york,
-        weather_providers=[
-            StubWeatherProvider(
-                "open-meteo", Fetched(value=source_day, source="open-meteo", fetched_at=panel_time)
-            )
-        ],
-        calendar_provider=ics_provider(),
-        assembled_at=panel_time.astimezone(UTC),
-    )
-
-    assert not isinstance(context, PipelineRefusal)
-    assert context.weather.is_daylight_at_panel_time is False
 
 
 def test_two_feeds_sharing_a_label_keep_their_own_bodies():
