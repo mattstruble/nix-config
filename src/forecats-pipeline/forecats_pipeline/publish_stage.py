@@ -65,6 +65,7 @@ from typing import IO, assert_never
 
 from PIL import Image
 
+from day_context import PrecipitationPhase, WeatherCondition
 from forecats_pipeline.contracts import (
     BANNER,
     PANEL,
@@ -96,6 +97,7 @@ __all__ = [
     "banner_name",
     "device_file_name",
     "existing_panel",
+    "from_sidecar",
     "panel_name",
     "prompt_name",
     "provenance_name",
@@ -839,6 +841,55 @@ def _cli_record(day: date, source: Rendered) -> dict[str, object]:
         "reference_photos": [str(photo) for photo in source.reference_photos],
         "placeholder": source.placeholder_reason,
     }
+
+
+def from_sidecar(
+    record: Mapping[str, object], output_dir: Path
+) -> tuple[Rendered, WeatherToday | None]:
+    """The panel and the day's weather, as the values the run drew and published from.
+
+    The reader for what `_cli_record` and `asdict` write into the sidecar, and
+    the only place that knows the published record's value shape: the install
+    check re-runs the device-file writer over a published day through this
+    reader, so a schema change breaks the round-trip test beside it rather than
+    a heredoc in nix/forecats-pipeline.nix.
+    """
+    drawn = record["renditions"][PANEL.name]
+    source = Rendered(
+        rendition=PANEL.name,
+        image_path=output_dir / drawn["file"],
+        renderer=drawn["renderer"],
+        prompt=drawn["prompt"],
+        seed=drawn["seed"],
+        width_px=drawn["width_px"],
+        height_px=drawn["height_px"],
+        weights=tuple(drawn["weights"]),
+        reference_photos=tuple(Path(photo) for photo in drawn["reference_photos"]),
+        placeholder_reason=drawn["placeholder"],
+    )
+    sky = record["weather"]
+    if sky is None:
+        return source, None
+    return source, WeatherToday(
+        condition=WeatherCondition(sky["condition"]),
+        temperature_high_c=sky["temperature_high_c"],
+        temperature_low_c=sky["temperature_low_c"],
+        precipitation_mm=sky["precipitation_mm"],
+        precipitation_probability_pct=sky["precipitation_probability_pct"],
+        chip_lines=tuple(sky["chip_lines"]),
+        phases=tuple(
+            PrecipitationPhase(
+                condition=WeatherCondition(phase["condition"]),
+                starts_at=datetime.fromisoformat(phase["starts_at"]),
+                ends_at=datetime.fromisoformat(phase["ends_at"]),
+                precipitation_mm=phase["precipitation_mm"],
+                precipitation_probability_pct=phase["precipitation_probability_pct"],
+            )
+            for phase in sky["phases"]
+        ),
+        source=sky["source"],
+        fetched_at=datetime.fromisoformat(sky["fetched_at"]),
+    )
 
 
 def retained_days(output_dir: Path) -> tuple[date, ...]:

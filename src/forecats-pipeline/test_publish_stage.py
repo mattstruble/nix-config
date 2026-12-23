@@ -55,6 +55,7 @@ from forecats_pipeline.publish_stage import (
     banner_name,
     device_file_name,
     existing_panel,
+    from_sidecar,
     panel_name,
     prompt_name,
     provenance_name,
@@ -400,6 +401,28 @@ def test_the_sidecar_carries_the_phases_and_no_hourly_rows(tmp_path: Path):
         }
     ]
     assert "hourly" not in record
+
+
+def test_from_sidecar_rebuilds_the_panel_and_the_weather(tmp_path: Path):
+    """The reader the install check rebuilds a published day with.
+
+    The sidecar is written field-for-field by `_cli_record` and `asdict`, and the
+    build's install check reads a published day back through this one function to
+    re-run the device-file writer over it. The round-trip against a real published
+    record is what makes a schema change fail here, beside the writer, rather than
+    in a heredoc in nix/forecats-pipeline.nix that no pytest run exercises.
+    """
+    renditions = drawn(tmp_path)
+    publish(tmp_path, renditions=renditions)
+
+    source, sky = from_sidecar(provenance(tmp_path), tmp_path)
+
+    # The one field that moves between the two: the sidecar names the published
+    # file, and the render left its bytes under the scratch name.
+    assert source == dataclasses.replace(
+        renditions[PANEL.name], image_path=tmp_path / panel_name(DAY)
+    )
+    assert sky == weather()
 
 
 def test_a_payload_filed_under_its_address_is_not_published(tmp_path: Path):
@@ -1192,6 +1215,23 @@ def test_a_weather_card_publishes_beside_the_panel_without_passing_through_the_d
     assert read_gallery(tmp_path)["days"][0]["variants"]["weather"] == weather_name(DAY)
 
 
+def _chip_box(width: int, height: int) -> tuple[int, int, int, int]:
+    """The chip's rect, measured the way the renderer measures it: the day's
+    bounds are 46° and 35° (7.5°C and 1.5°C), and both columns fit at the
+    type size in the room the panel leaves.
+    """
+    numbers_room = width - _FIXED_PX
+    numbers_w = max(
+        fit_to_width(line, FONT, _FONT_PX, numbers_room).getlength(line)
+        for line in ("HI 46°", "LO 35°")
+    )
+    words_w = max(
+        fit_to_width(line, FONT, _FONT_PX, numbers_room - numbers_w).getlength(line)
+        for line in CHIP_LINES
+    )
+    return chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
+
+
 def test_the_device_file_carries_the_chip_in_the_panels_own_colors(tmp_path: Path):
     """The chip is composited over the dither, in the panel's own white and black.
 
@@ -1212,19 +1252,7 @@ def test_the_device_file_carries_the_chip_in_the_panels_own_colors(tmp_path: Pat
 
     publish(tmp_path, renditions=renditions, overlay_font=FONT)
 
-    # The chip's rect, measured the way the renderer measures it: the day's
-    # bounds are 46° and 35° (7.5°C and 1.5°C), and both columns fit at the
-    # type size in the room an 800px panel leaves.
-    numbers_room = 800 - _FIXED_PX
-    numbers_w = max(
-        fit_to_width(line, FONT, _FONT_PX, numbers_room).getlength(line)
-        for line in ("HI 46°", "LO 35°")
-    )
-    words_w = max(
-        fit_to_width(line, FONT, _FONT_PX, numbers_room - numbers_w).getlength(line)
-        for line in CHIP_LINES
-    )
-    x0, y0, chip_w, chip_h = chip_rect(800, 480, numbers_w=numbers_w, words_w=words_w)
+    x0, y0, chip_w, chip_h = _chip_box(800, 480)
 
     with Image.open(tmp_path / device_file_name(DAY)) as device:
         rgb = device.convert("RGB")
@@ -1256,23 +1284,6 @@ def test_the_device_file_carries_the_chip_in_the_panels_own_colors(tmp_path: Pat
     assert rgb.getpixel((x0 + chip_w // 2, y0)) == (25, 30, 33), (
         "the chip's outline is not the panel's black #191E21"
     )
-
-
-def _chip_box(width: int, height: int) -> tuple[int, int, int, int]:
-    """The chip's rect, measured the way the renderer measures it: the day's
-    bounds are 46° and 35° (7.5°C and 1.5°C), and both columns fit at the
-    type size in the room the panel leaves.
-    """
-    numbers_room = width - _FIXED_PX
-    numbers_w = max(
-        fit_to_width(line, FONT, _FONT_PX, numbers_room).getlength(line)
-        for line in ("HI 46°", "LO 35°")
-    )
-    words_w = max(
-        fit_to_width(line, FONT, _FONT_PX, numbers_room - numbers_w).getlength(line)
-        for line in CHIP_LINES
-    )
-    return chip_rect(width, height, numbers_w=numbers_w, words_w=words_w)
 
 
 def test_the_device_chip_snaps_only_what_it_painted_and_keeps_its_corners(
@@ -1358,7 +1369,7 @@ def test_the_device_file_stays_inside_the_spectra6_palette_with_a_chip(tmp_path:
         tuple(int(colour[offset : offset + 2], 16) for offset in (1, 3, 5))
         for colour in DISPLAY_PROFILES[SPECTRA6]["color_map"].values()
     }
-    assert set(rgb.getdata()) <= palette, (
+    assert set(rgb.get_flattened_data()) <= palette, (
         "the device file carries colours outside the Spectra6 palette"
     )
 

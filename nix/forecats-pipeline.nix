@@ -298,14 +298,13 @@
           import json
           import os
           import tempfile
-          from datetime import date, datetime
+          from datetime import date
           from pathlib import Path
 
-          from day_context import PrecipitationPhase, WeatherCondition
-          from forecats_pipeline.contracts import Rendered, WeatherToday
           from forecats_pipeline.publish_stage import (
               _write_device_file,
               device_file_name,
+              from_sidecar,
               provenance_name,
           )
 
@@ -314,43 +313,7 @@
           record = json.loads(
               (panels / provenance_name(day)).read_text(encoding="utf-8")
           )
-
-          drawn = record["renditions"]["panel"]
-          source = Rendered(
-              rendition="panel",
-              image_path=panels / drawn["file"],
-              renderer=drawn["renderer"],
-              prompt=drawn["prompt"],
-              seed=drawn["seed"],
-              width_px=drawn["width_px"],
-              height_px=drawn["height_px"],
-              weights=tuple(drawn["weights"]),
-              reference_photos=tuple(
-                  Path(photo) for photo in drawn["reference_photos"]
-              ),
-              placeholder_reason=drawn["placeholder"],
-          )
-          sky = record["weather"]
-          weather = WeatherToday(
-              condition=WeatherCondition(sky["condition"]),
-              temperature_high_c=sky["temperature_high_c"],
-              temperature_low_c=sky["temperature_low_c"],
-              precipitation_mm=sky["precipitation_mm"],
-              precipitation_probability_pct=sky["precipitation_probability_pct"],
-              chip_lines=tuple(sky["chip_lines"]),
-              phases=tuple(
-                  PrecipitationPhase(
-                      condition=WeatherCondition(phase["condition"]),
-                      starts_at=datetime.fromisoformat(phase["starts_at"]),
-                      ends_at=datetime.fromisoformat(phase["ends_at"]),
-                      precipitation_mm=phase["precipitation_mm"],
-                      precipitation_probability_pct=phase["precipitation_probability_pct"],
-                  )
-                  for phase in sky["phases"]
-              ),
-              source=sky["source"],
-              fetched_at=datetime.fromisoformat(sky["fetched_at"]),
-          )
+          source, weather = from_sidecar(record, panels)
 
           with tempfile.TemporaryDirectory() as scratch:
               _write_device_file(
