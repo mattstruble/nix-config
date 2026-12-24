@@ -107,7 +107,7 @@ nightly:
   run:
     # The wall-clock bound on one run: every attempt plus every gap between them.
     # The claimer refuses to start an attempt it cannot finish inside what is
-    # left, so this is also "how late can today's panel be drawn" — 04:40 at the
+    # left, so this is also "how late can today's panel be drawn" — 05:00 at the
     # latest, with 01:00 as the normal answer.
     #
     # It must hold two attempts and the gap between them, and clear them by
@@ -118,7 +118,7 @@ nightly:
     # stops clearing two of them plus the gap, and names the numbers it summed.
     # ForecatsPanelNotDrawn's threshold must clear a whole day plus this
     # (asserted in templates/nightly-alerts.yaml).
-    deadlineSeconds: 13200
+    deadlineSeconds: 14400
     # What the run waits after an attempt that got no card or drew nothing, before
     # claiming again. Every attempt runs the claimer, and the claimer spends one
     # eviction of its own when it finds no free card, so this gap is also how long
