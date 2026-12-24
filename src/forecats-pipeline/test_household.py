@@ -28,6 +28,10 @@ def test_the_shipped_household_loads_and_keeps_both_brothers_distinct():
     # grey tabby and a tuxedo. Neither word may come back.
     joined = " ".join(pet.visual_description for pet in household.pets).lower()
     assert "tuxedo" not in joined and "grey" not in joined
+    # Mochi's line states his own markings as presence. A "white" token in it is
+    # Milo's, and the model draws what a line names whether or not it is negated.
+    mochi = next(pet for pet in household.pets if pet.name == "Mochi")
+    assert "white" not in mochi.visual_description.lower()
 
 
 @pytest.mark.skipif(

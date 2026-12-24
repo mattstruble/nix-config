@@ -928,17 +928,12 @@ in
           # CUDA build, which the macOS deploy machine cannot run, and the path
           # stays in the deploy closure through system.extraDependencies.
           sdCliBinary: "${builtins.unsafeDiscardStringContext cfg.forecats.sdCliBinary}"
-          # How the reference photos enter the render, verbatim into the CLI's
-          # --ref-image-args; empty keeps the model definition's preset. The
-          # preset routes the photos to the DiT as VAE latents — the channel that
-          # made every panel echo the reference photos' sitting composition,
-          # rendered both ways with one caption and one seed on 2026-11-28.
-          # pass_to_dit=false keeps them on the vision conditioner, where they
-          # say who the cats are, and leaves the pose to the scene brief. It is
-          # a host value beside sdCliBinary because both are about the CLI the
-          # host names, and identity is the thing to watch if a panel stops
-          # looking like the household: the fallback is this value emptied.
-          refImageArgs: "pass_to_dit=false"
+          # Empty keeps the model definition's preset, which routes the photos to
+          # the DiT as VAE latents — the only channel by which the denoiser sees
+          # either cat's coat, and the two brothers differ in coat alone. The
+          # alternative (pass_to_dit=false, vision conditioner only) was measured
+          # on 2026-12-17: it drew Milo's white markings on Mochi.
+          refImageArgs: ""
         gpu:
           pool: "${cfg.forecats.gpuPool}"
         # The release whose Prometheus CR selects the rules this chart ships.

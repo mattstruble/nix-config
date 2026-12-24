@@ -34,6 +34,7 @@ from forecats_pipeline.contracts import (
     Published,
     Rendered,
     SceneOrigin,
+    day_pets,
     day_seed,
 )
 from forecats_pipeline.day_context_stage import (
@@ -240,10 +241,9 @@ def run_nightly(
     # only thing the two drawings are promised to have in common: a diffusion
     # model draws one seed at one aspect ratio and cannot redraw it wider.
     seed = day_seed(day)
-    # Derived from the pets, not passed separately: the prompt numbers the
-    # reference images by position, so a list that could be reordered apart
-    # from the caption would point `<Picture 1>` at the wrong animal.
-    reference_photos = [pet.reference_photo for pet in household.pets]
+    # The caption's identity lines and these photos come from one rotation
+    # source, because the prompt numbers the reference images by position.
+    reference_photos = [pet.reference_photo for pet in day_pets(household, day)]
     # One scene brief, one caption per surface: the composition clause is the only
     # line a rendition changes, and it is the line that names the shape to draw.
     captions = {

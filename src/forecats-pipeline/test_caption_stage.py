@@ -26,7 +26,7 @@ from conftest import two_pets
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, _classify_setting
 from forecats_pipeline.contracts import Household, Pet
 from forecats_pipeline.contracts import BANNER, PANEL, RENDITIONS, Rendition
-from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday, day_seed
+from forecats_pipeline.contracts import DayContext, Occasion, WeatherToday, day_pets, day_seed
 from forecats_pipeline.household import load_household
 from day_context.weather import WeatherCondition
 
@@ -859,6 +859,27 @@ def test_the_identity_order_rotates_so_neither_cat_owns_the_left():
         first_line = caption.text.split("The pets:\n", 1)[1].splitlines()[0]
         orders.add(re.match(r"- \S+ is (\w+):", first_line).group(1))
     assert orders == {"Milo", "Mochi"}
+
+
+def test_the_identity_lines_and_the_reference_photos_share_one_order():
+    """The prompt numbers reference images by position, so the two lists must agree.
+
+    The caption's identity lines and the renderer's reference photos both derive
+    from `day_pets`; a caption ordering them differently from the photos would
+    point a picture at the wrong cat. One odd and one even day, because the
+    rotation is `day_seed % len(pets)` and one day exercises one branch only.
+    """
+    household = load_household(HOUSEHOLD_FILE)
+    for day in (date(2026, 12, 17), date(2026, 12, 18)):
+        caption = draft_caption(context(for_day=day), household).text
+        block = caption.split("The pets:\n", 1)[1].split("\n\n", 1)[0]
+        named = [
+            re.match(r"- (\S+) is (\w+):", line).groups()
+            for line in block.splitlines()
+            if line.startswith("- ")
+        ]
+        expected = [(pet.reference_photo.name, pet.name) for pet in day_pets(household, day)]
+        assert named == expected
 
 
 def test_each_cat_carries_one_contrast_line_binding_its_photo_name_and_markings():

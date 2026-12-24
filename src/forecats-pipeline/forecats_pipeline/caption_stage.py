@@ -35,6 +35,7 @@ from forecats_pipeline.contracts import (
     Rendition,
     Scene,
     WeatherToday,
+    day_pets,
     day_seed,
 )
 
@@ -546,18 +547,6 @@ def _background_for(summary: str, season: str) -> str:
     return by_season.get(season) or by_season["any"]
 
 
-def _day_pets(household: Household, for_day: date) -> tuple:
-    """The pets in the order the day's caption names them.
-
-    Milo is first in the household file, and a text-to-image model places the
-    first subject it reads on the left of the frame — a week of that is Milo
-    owning the left half. The order rotates by day like the styles; the
-    name-to-photo binding is explicit per line, so nothing else moves.
-    """
-    pets = household.pets
-    return pets[day_seed(for_day) % len(pets) :] + pets[: day_seed(for_day) % len(pets)]
-
-
 def _identities(household: Household, for_day: date) -> str:
     """One affirmative line per cat, binding its photo, its name and its markings.
 
@@ -569,7 +558,7 @@ def _identities(household: Household, for_day: date) -> str:
     rides along because the activity brief does not say who does what.
     """
     lines = []
-    for pet in _day_pets(household, for_day):
+    for pet in day_pets(household, for_day):
         line = f"- {pet.reference_photo.name} is {pet.name}: {pet.visual_description.strip()}"
         if pet.personality and pet.personality.strip():
             line += f" {pet.name} is {pet.personality.strip()}"
