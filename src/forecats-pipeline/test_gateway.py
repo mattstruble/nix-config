@@ -15,7 +15,9 @@ import time
 import urllib.error
 
 import pytest
+from forecats_pipeline import gateway
 from forecats_pipeline.gateway import (
+    WAKE_RETRY_WAIT_SECONDS,
     ModelCallTimeout,
     completion_content,
     post_completion,
@@ -24,6 +26,12 @@ from forecats_pipeline.gateway import (
 ENDPOINT = "http://model.test/v1/chat/completions"
 ASK = {"model": "gemma-4-26b-a4b", "messages": [{"role": "user", "content": "Diwali"}]}
 WORKER_NAME = "forecats-model-call"
+
+
+@pytest.fixture(autouse=True)
+def fresh_nightly(monkeypatch):
+    """Every test starts the nightly the pipeline process would: no retry spent."""
+    monkeypatch.setattr(gateway, "_wake_retry_spent", False)
 
 
 def every_worker_ended() -> bool:
@@ -228,3 +236,106 @@ def test_a_request_that_was_never_built_still_ends_the_call():
 
     with pytest.raises(TypeError):
         post_completion(ENDPOINT, unsendable, timeout=0.5)
+
+
+def _not_ready(request, timeout=None):
+    raise urllib.error.HTTPError(ENDPOINT, 503, "Service Unavailable", None, None)
+
+
+def test_a_wake_not_ready_refusal_is_retried_once_after_its_wait(monkeypatch):
+    """The call a cold wake refused is asked again once the weights have loaded.
+
+    mjolnir, 2026-12-24: the scene call reached a gemma pod still loading, the
+    router surfaced 503 `not-ready` after ~2 minutes, and the night answered with
+    the table fallback — no style, a generic puddle scene. The wait between the
+    attempts is the cold-start remainder the refusal said was still running, and
+    one retry is the whole policy: the wake happens once a night.
+    """
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+    attempts = iter(
+        [
+            _not_ready,
+            lambda request, timeout=None: FakeResponse(
+                {"choices": [{"message": {"content": "the scene"}}]},
+            ),
+        ]
+    )
+    calls: list[int] = []
+
+    def attempt(request, timeout=None):
+        calls.append(1)
+        return next(attempts)(request, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", attempt)
+
+    answer = post_completion(ENDPOINT, ASK, timeout=5)
+
+    assert completion_content(answer) == "the scene"
+    assert calls == [1, 1]
+    assert sleeps == [WAKE_RETRY_WAIT_SECONDS]
+
+
+def test_a_wake_retry_that_still_refuses_is_the_refusal_the_caller_sees(monkeypatch):
+    """One retry is the whole policy, and what it could not answer is what the
+    caller's fallback answers for."""
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    monkeypatch.setattr("urllib.request.urlopen", _not_ready)
+
+    with pytest.raises(urllib.error.HTTPError) as refusal:
+        post_completion(ENDPOINT, ASK, timeout=5)
+
+    assert refusal.value.code == 503
+
+
+def test_a_second_cold_pod_refusal_in_one_nightly_is_not_retried(monkeypatch):
+    """The latch the render budget prices against is the policy over the wire.
+
+    The budget prices one wake retry per nightly because the wake happens once a
+    night; a call that answers 503 after that one spent is not the wake still
+    loading but something new wrong with the pod, and a second 120 s wait plus a
+    second attempt is the 720 s a four-call gather was never priced to spend.
+    """
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    calls: list[int] = []
+
+    def attempt(request, timeout=None):
+        calls.append(1)
+        raise _not_ready(request, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", attempt)
+
+    with pytest.raises(urllib.error.HTTPError):
+        post_completion(ENDPOINT, ASK, timeout=5)
+    assert gateway._wake_retry_spent
+
+    with pytest.raises(urllib.error.HTTPError) as second:
+        post_completion(ENDPOINT, ASK, timeout=5)
+
+    assert second.value.code == 503
+    # Two attempts for the first call (ask + the one retry), one for the second.
+    assert len(calls) == 3
+
+
+def test_a_refusal_that_is_not_the_wake_is_not_retried(monkeypatch):
+    """An auth failure, a 404, a dead endpoint is not the wake, and paying for a
+    second attempt at one is a budget spent on a call that was never going to
+    answer."""
+
+    def unauthorized(request, timeout=None):
+        raise urllib.error.HTTPError(ENDPOINT, 401, "Unauthorized", None, None)
+
+    calls: list[int] = []
+
+    def attempt(request, timeout=None):
+        calls.append(1)
+        raise unauthorized(request, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", attempt)
+
+    with pytest.raises(urllib.error.HTTPError) as refusal:
+        post_completion(ENDPOINT, ASK, timeout=5)
+
+    assert refusal.value.code == 401
+    assert len(calls) == 1
+    assert not gateway._wake_retry_spent

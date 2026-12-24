@@ -55,6 +55,7 @@ __all__ = [
     "Staleness",
     "WeatherToday",
     "Household",
+    "day_pets",
     "day_seed",
     "printable_text",
 ]
@@ -68,6 +69,23 @@ def day_seed(for_day: date) -> int:
     the day's place in the household's list of art styles are this one number.
     """
     return int(for_day.strftime("%Y%m%d"))
+
+
+def day_pets(household: "Household", for_day: date) -> "tuple[Pet, ...]":
+    """The pets in the order the day's caption names them.
+
+    Milo is first in the household file, and a text-to-image model places the
+    first subject it reads on the left of the frame — a week of that is Milo
+    owning the left half. The order rotates by day like the styles.
+
+    The caption's identity lines and the reference photos handed to the renderer
+    both come from here: the prompt numbers the reference images by position, so
+    a list ordered differently from the caption points a picture at the wrong
+    animal.
+    """
+    pets = household.pets
+    offset = day_seed(for_day) % len(pets)
+    return pets[offset:] + pets[:offset]
 
 
 def printable_text(text: str) -> str:
