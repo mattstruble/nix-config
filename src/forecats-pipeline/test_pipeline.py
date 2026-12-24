@@ -12,7 +12,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 
@@ -816,6 +816,32 @@ def test_the_sidecar_records_the_feed_that_was_read(tmp_path: Path):
     record = Path(published.provenance_path).read_text(encoding="utf-8")
     assert "BEGIN:VCALENDAR" in record
     assert "open-meteo" in record
+
+
+def test_the_sidecar_records_the_reference_photos_in_the_order_the_prompt_numbers(tmp_path: Path):
+    """The prompt numbers reference images by position.
+
+    The sidecar is the record of what the render was handed, so its photo list
+    must agree with the caption's identity lines on the day they were drawn
+    together: an odd-seed day rotates to Mochi first, and a list recorded in
+    household order there would disagree with the prompt the picture came from.
+    The entry-point test runs the even day, so the odd branch is pinned here.
+    """
+    odd_day = date(2026, 3, 9)
+    published = run_nightly(
+        odd_day,
+        place(),
+        published_at=MORNING,
+        output_dir=tmp_path,
+        report_address=REPORT_INBOX,
+        **collaborators(),
+    )
+
+    record = json.loads(Path(published.provenance_path).read_text(encoding="utf-8"))
+    assert record["renditions"][PANEL.name]["reference_photos"] == [
+        "/refs/mochi.jpg",
+        "/refs/milo.jpg",
+    ]
 
 
 def test_the_sidecar_records_the_style_the_day_was_drawn_in(tmp_path: Path):
