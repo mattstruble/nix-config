@@ -45,7 +45,7 @@ import math
 from pathlib import Path
 
 from forecats_pipeline.activity_stage import BRIEF_OCCASIONS, SCENE_CALLS_PER_NIGHTLY
-from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS
+from forecats_pipeline.gateway import MODEL_CALL_TIMEOUT_SECONDS, WAKE_RETRY_WAIT_SECONDS
 from forecats_pipeline.render_stage import RENDITIONS, RENDER_TIMEOUT_SECONDS
 
 __all__ = [
@@ -98,7 +98,18 @@ PUBLISH_MARGIN_SECONDS = 115.0
 # an occasion past the cap costs a model call no caption can use.
 MODEL_CALLS_PER_NIGHTLY = SCENE_CALLS_PER_NIGHTLY + BRIEF_OCCASIONS
 
-GATHER_SECONDS = MODEL_CALLS_PER_NIGHTLY * MODEL_CALL_TIMEOUT_SECONDS + GATHER_HTTP_SECONDS
+# One wake retry per nightly: a model woken mid-night can refuse a call with
+# 502/503 `not-ready` while its weights load, and `gateway.post_completion`
+# retries such a refusal once after its wait. The wake happens once a night, so
+# one retry's worst case — a full timed-out attempt plus the wait — is priced
+# here rather than once per call.
+WAKE_RETRY_SECONDS = MODEL_CALL_TIMEOUT_SECONDS + WAKE_RETRY_WAIT_SECONDS
+
+GATHER_SECONDS = (
+    MODEL_CALLS_PER_NIGHTLY * MODEL_CALL_TIMEOUT_SECONDS
+    + WAKE_RETRY_SECONDS
+    + GATHER_HTTP_SECONDS
+)
 
 # One render timeout per rendition: the pod draws them in turn, and the timeout is
 # per call and not per night.

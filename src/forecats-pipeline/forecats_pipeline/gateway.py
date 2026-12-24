@@ -47,6 +47,7 @@ from collections.abc import Mapping, Sequence
 
 __all__ = [
     "MODEL_CALL_TIMEOUT_SECONDS",
+    "WAKE_RETRY_WAIT_SECONDS",
     "ModelCallTimeout",
     "completion_content",
     "post_completion",
@@ -60,6 +61,23 @@ __all__ = [
 # nightly's gather, so a stage that ran with a bound of its own left the render pod
 # short of the night that sum was sized for.
 MODEL_CALL_TIMEOUT_SECONDS = 300.0
+
+# How long the one wake retry waits between its two attempts. A model woken
+# mid-night answers 502/503 `not-ready` while its weights load, and the router
+# surfaces that state after ~2 minutes instead of holding the request inside its
+# wake deadline (mjolnir, 2026-12-24: two 503s at 06:04, two minutes after the
+# gemma pod was placed, against an 80 s nominal load that a dirty eviction ran
+# long). The wait is a cold-start remainder — the measured load plus the margin a
+# slow one needs — not the whole cold-start budget, and the retry is a second
+# call the render budget prices (`render_budget.py`). A wait shorter than this is
+# a retry against the same loading pod; the number is the pod-to-Ready time with
+# the slack the dirty-card handoff showed it can need.
+WAKE_RETRY_WAIT_SECONDS = 120.0
+
+# The statuses a loading pod answers with. Anything else — an auth failure, a
+# 404, a timed-out generation — is not the wake, and retrying it would be paying
+# twice for a call that was never going to answer.
+_WAKE_RETRIABLE_CODES = frozenset({502, 503})
 
 
 class ModelCallTimeout(TimeoutError):
@@ -85,25 +103,13 @@ def _close_abandoned(responses: Sequence[http.client.HTTPResponse]) -> None:
             response.close()
 
 
-def post_completion(
+def _exchange_once(
     endpoint: str,
     body: Mapping[str, object],
-    *,
-    headers: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None,
     timeout: float,
 ) -> object:
-    """The gateway's answer to `body`, decoded, or the exception that stopped it.
-
-    `timeout` bounds the whole exchange — the connect, the send, and every byte of
-    the body — against the monotonic clock. Whatever stopped the worker propagates
-    unchanged, the endpoint's refusal as plainly as a request that was never built,
-    because what a stage's fallback answers for is that and not this module's. One
-    exit produces one outcome, and a body that was read whole is an answer even when
-    the socket then refused to close.
-
-    Raises:
-        ModelCallTimeout: when the deadline passes with the body still arriving.
-    """
+    """One attempt: the gateway's answer to `body`, or the exception that stopped it."""
     outcome: list[object] = []
     finished = threading.Event()
     # The response the worker is reading through, and the fact that the caller has
@@ -178,6 +184,40 @@ def post_completion(
     if isinstance(result, BaseException):
         raise result
     return result
+
+
+def post_completion(
+    endpoint: str,
+    body: Mapping[str, object],
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout: float,
+) -> object:
+    """The gateway's answer to `body`, decoded, or the exception that stopped it.
+
+    `timeout` bounds each attempt — the connect, the send, and every byte of the
+    body — against the monotonic clock. Whatever stopped the attempt propagates
+    unchanged, the endpoint's refusal as plainly as a request that was never built,
+    because what a stage's fallback answers for is that and not this module's. One
+    attempt produces one outcome, and a body that was read whole is an answer even
+    when the socket then refused to close.
+
+    A model woken mid-night answers 502/503 `not-ready` while its weights load, and
+    the router surfaces that state instead of holding the request inside its wake
+    deadline, so one such refusal earns a single retry after `WAKE_RETRY_WAIT_SECONDS`
+    — the call the wake needed and did not get. The retry is a second call with the
+    same bound, and `render_budget.py` prices one per nightly.
+
+    Raises:
+        ModelCallTimeout: when an attempt's deadline passes with the body still arriving.
+    """
+    try:
+        return _exchange_once(endpoint, body, headers, timeout)
+    except urllib.error.HTTPError as refusal:
+        if refusal.code not in _WAKE_RETRIABLE_CODES:
+            raise
+    time.sleep(WAKE_RETRY_WAIT_SECONDS)
+    return _exchange_once(endpoint, body, headers, timeout)
 
 
 def completion_content(payload: object) -> str:
