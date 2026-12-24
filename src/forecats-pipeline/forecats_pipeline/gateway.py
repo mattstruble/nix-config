@@ -42,6 +42,7 @@ import http.client
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
 
@@ -78,6 +79,14 @@ WAKE_RETRY_WAIT_SECONDS = 120.0
 # 404, a timed-out generation — is not the wake, and retrying it would be paying
 # twice for a call that was never going to answer.
 _WAKE_RETRIABLE_CODES = frozenset({502, 503})
+
+# Whether the nightly has spent its one wake retry. The pipeline process lives
+# one nightly long, so a module flag is the latch the render budget prices
+# against: exactly one retry per nightly, whatever a night's later calls
+# answer. A second cold-pod refusal is not the wake still running — it is
+# something new wrong with the pod — and the caller's fallback answers for it
+# as it answers for any other refusal.
+_wake_retry_spent = False
 
 
 class ModelCallTimeout(TimeoutError):
@@ -204,18 +213,22 @@ def post_completion(
 
     A model woken mid-night answers 502/503 `not-ready` while its weights load, and
     the router surfaces that state instead of holding the request inside its wake
-    deadline, so one such refusal earns a single retry after `WAKE_RETRY_WAIT_SECONDS`
-    — the call the wake needed and did not get. The retry is a second call with the
-    same bound, and `render_budget.py` prices one per nightly.
+    deadline, so the nightly's first such refusal earns a single retry after
+    `WAKE_RETRY_WAIT_SECONDS` — the call the wake needed and did not get. The retry
+    is a second call with the same bound, and `render_budget.py` prices exactly one
+    per nightly, which the `_wake_retry_spent` latch enforces: a later refusal in
+    the same night propagates unretired, so the policy and the priced term agree.
 
     Raises:
         ModelCallTimeout: when an attempt's deadline passes with the body still arriving.
     """
+    global _wake_retry_spent
     try:
         return _exchange_once(endpoint, body, headers, timeout)
     except urllib.error.HTTPError as refusal:
-        if refusal.code not in _WAKE_RETRIABLE_CODES:
+        if refusal.code not in _WAKE_RETRIABLE_CODES or _wake_retry_spent:
             raise
+    _wake_retry_spent = True
     time.sleep(WAKE_RETRY_WAIT_SECONDS)
     return _exchange_once(endpoint, body, headers, timeout)
 

@@ -100,9 +100,10 @@ MODEL_CALLS_PER_NIGHTLY = SCENE_CALLS_PER_NIGHTLY + BRIEF_OCCASIONS
 
 # One wake retry per nightly: a model woken mid-night can refuse a call with
 # 502/503 `not-ready` while its weights load, and `gateway.post_completion`
-# retries such a refusal once after its wait. The wake happens once a night, so
-# one retry's worst case — a full timed-out attempt plus the wait — is priced
-# here rather than once per call.
+# retries such a refusal once after its wait — once per nightly, enforced by
+# its `_wake_retry_spent` latch, so the policy here and the one over the wire
+# cannot disagree. One retry's worst case — a full timed-out attempt plus the
+# wait — is priced here rather than once per call.
 WAKE_RETRY_SECONDS = MODEL_CALL_TIMEOUT_SECONDS + WAKE_RETRY_WAIT_SECONDS
 
 GATHER_SECONDS = (

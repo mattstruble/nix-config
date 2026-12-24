@@ -15,6 +15,7 @@ import time
 import urllib.error
 
 import pytest
+from forecats_pipeline import gateway
 from forecats_pipeline.gateway import (
     WAKE_RETRY_WAIT_SECONDS,
     ModelCallTimeout,
@@ -25,6 +26,12 @@ from forecats_pipeline.gateway import (
 ENDPOINT = "http://model.test/v1/chat/completions"
 ASK = {"model": "gemma-4-26b-a4b", "messages": [{"role": "user", "content": "Diwali"}]}
 WORKER_NAME = "forecats-model-call"
+
+
+@pytest.fixture(autouse=True)
+def fresh_nightly(monkeypatch):
+    """Every test starts the nightly the pipeline process would: no retry spent."""
+    monkeypatch.setattr(gateway, "_wake_retry_spent", False)
 
 
 def every_worker_ended() -> bool:
@@ -281,6 +288,35 @@ def test_a_wake_retry_that_still_refuses_is_the_refusal_the_caller_sees(monkeypa
     assert refusal.value.code == 503
 
 
+def test_a_second_cold_pod_refusal_in_one_nightly_is_not_retried(monkeypatch):
+    """The latch the render budget prices against is the policy over the wire.
+
+    The budget prices one wake retry per nightly because the wake happens once a
+    night; a call that answers 503 after that one spent is not the wake still
+    loading but something new wrong with the pod, and a second 120 s wait plus a
+    second attempt is the 720 s a four-call gather was never priced to spend.
+    """
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    calls: list[int] = []
+
+    def attempt(request, timeout=None):
+        calls.append(1)
+        raise _not_ready(request, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", attempt)
+
+    with pytest.raises(urllib.error.HTTPError):
+        post_completion(ENDPOINT, ASK, timeout=5)
+    assert gateway._wake_retry_spent
+
+    with pytest.raises(urllib.error.HTTPError) as second:
+        post_completion(ENDPOINT, ASK, timeout=5)
+
+    assert second.value.code == 503
+    # Two attempts for the first call (ask + the one retry), one for the second.
+    assert len(calls) == 3
+
+
 def test_a_refusal_that_is_not_the_wake_is_not_retried(monkeypatch):
     """An auth failure, a 404, a dead endpoint is not the wake, and paying for a
     second attempt at one is a budget spent on a call that was never going to
@@ -302,3 +338,4 @@ def test_a_refusal_that_is_not_the_wake_is_not_retried(monkeypatch):
 
     assert refusal.value.code == 401
     assert len(calls) == 1
+    assert not gateway._wake_retry_spent

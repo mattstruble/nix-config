@@ -71,7 +71,7 @@ def day_seed(for_day: date) -> int:
     return int(for_day.strftime("%Y%m%d"))
 
 
-def day_pets(household: "Household", for_day: date) -> tuple:
+def day_pets(household: "Household", for_day: date) -> "tuple[Pet, ...]":
     """The pets in the order the day's caption names them.
 
     Milo is first in the household file, and a text-to-image model places the
@@ -84,7 +84,8 @@ def day_pets(household: "Household", for_day: date) -> tuple:
     animal.
     """
     pets = household.pets
-    return pets[day_seed(for_day) % len(pets) :] + pets[: day_seed(for_day) % len(pets)]
+    offset = day_seed(for_day) % len(pets)
+    return pets[offset:] + pets[:offset]
 
 
 def printable_text(text: str) -> str:
