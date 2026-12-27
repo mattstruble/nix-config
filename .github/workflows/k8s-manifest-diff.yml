@@ -130,6 +130,15 @@ jobs:
               [ -f "$CHART_VALUES/$label-$chart" ] && F+=(-f "$CHART_VALUES/$label-$chart")
               helm template "$chart" "$dir" "${F[@]}" || rc=1
             done
+            # k8s/manifests/ carries cluster objects the oneshot in
+            # nix/services/k3s.nix applies, not helm output, so no chart render
+            # shows them — and a PR that changes one would otherwise read as "No
+            # changes to the rendered manifests". Concatenated here so the diff
+            # covers them the way it covers a chart template.
+            local manifest
+            for manifest in "$root"/k8s/manifests/*.yaml; do
+              if [ -f "$manifest" ]; then cat "$manifest"; fi
+            done
             return $rc
           }
           render . pr > /tmp/pr.yaml

@@ -1,0 +1,71 @@
+# The read-only cluster credential: an agent working over ssh as mestruble, with
+# no sudo on mjolnir, reads the cluster through a kubeconfig at
+# /etc/rancher/k3s/k3s-readonly.yaml that the ai-chart-apply oneshot renders
+# from a TokenRequest minted on every activation.
+#
+# No rule below matches secrets, and none grants pods/exec or pods/attach.
+# Every sops value on this cluster — telegram bot token, grafana admin password,
+# litellm master key — lands as a Kubernetes Secret, so a rule reaching secrets
+# would hand all of them to whoever can read that file.
+#
+# Kubernetes RBAC grants only: there is no rule that denies, so the exclusions
+# above are the absence of a rule here, written out, and not a deny inherited
+# from the built-in view ClusterRole. The role is a literal resource list rather
+# than an aggregated view role because aggregation inherits whatever a later
+# kubernetes release adds to the built-in role, which is the one thing this list
+# must not do.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  # kube-system/ because that namespace already has a prune pass, and an object
+  # no pass owns is an object a deleted manifest leaves standing in the cluster.
+  name: kube-reader
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kube-reader
+rules:
+  # services/proxy is `create`, not `get`: that is the verb the API
+  # authorizes against for a service proxy request, and it is the agent's route
+  # to the firing list and the workload's logs without a port-forward tunnel.
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    verbs: ["create"]
+  # The logs subresources are a separate resource path from the pods and nodes
+  # above, so a get on those does not carry them.
+  - apiGroups: [""]
+    resources: ["pods/log", "nodes/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources:
+      - pods
+      - events
+      - nodes
+      - namespaces
+      - services
+      - endpoints
+      - configmaps
+      - persistentvolumeclaims
+      - persistentvolumes
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kube-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-reader
+subjects:
+  - kind: ServiceAccount
+    name: kube-reader
+    namespace: kube-system
