@@ -2429,6 +2429,9 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                 printf '%s' "$CERT_MANAGER_CF_TOKEN" > "$T/secret-cf-token"
             ${wikiSecretFiles}
               )
+              # The kube-reader mint below mints a fresh bound JWT each
+              # activation; the lever that invalidates every token minted from
+              # the SA is deleting the ServiceAccount (or its ClusterRoleBinding).
               $KCTL apply -f "$T/monitoring-kubelet-sa.json" \
                 && $KCTL apply -f "$T/kube-system-kube-reader-sa.json" \
                 && $KCTL create token kube-reader --namespace kube-system \
@@ -2444,9 +2447,10 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                       # pair above: the SA is applied WITHOUT --prune (the
                       # kube-system pass owns its deletion) so a fresh install has
                       # it before the mint, and the mint re-runs on every
-                      # activation. So does the kubeconfig render — writing the
-                      # file once would leave it carrying the token of the run that
-                      # wrote it, and a stale token authenticates as nothing.
+                      # activation. So does the kubeconfig render — re-rendering
+                      # keeps the file pointing at a token the current run
+                      # minted; it is not rotation, because a previous token
+                      # stays valid until its expiry or ServiceAccount deletion.
                       #
                       # Server and CA are read out of the admin kubeconfig instead
                       # of written here: both move when the node's address or the
@@ -2455,19 +2459,17 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                       # because /var/lib/rancher is not readable by the user this
                       # file exists for.
                       #
-                      # The render is a subshell under `set -e` behind an `if`, and
-                      # both halves carry weight. A guard that only sets a status
-                      # stops nothing in a group with commands after it, and this
-                      # chain runs under `set +e`, so the guards exit — which the
-                      # subshell makes cheap, because an exit that reached the
-                      # script would cost the Secrets, the dashboards and all
-                      # seven apply passes behind it for a host-local reason (an
-                      # unreadable k3s.yaml, a group this host does not have). The
-                      # gate then discards the subshell's status the way the wiki
-                      # rotation gate does: the reason is in the journal, and the
-                      # rest of the generation lands.
+                      # The render is a subshell behind an `if`: every fallible
+                      # command in it is explicitly guarded with `exit 1`, and
+                      # the subshell is what keeps that exit from reaching the
+                      # script — an exit that reached the script would cost the
+                      # Secrets, the dashboards and all seven apply passes behind
+                      # it for a host-local reason (an unreadable k3s.yaml, a
+                      # group this host does not have). The gate then discards
+                      # the subshell's status the way the wiki rotation gate
+                      # does: the reason is in the journal, and the rest of the
+                      # generation lands.
                       if (
-                        set -e
                         umask 077
                         KUBE_READER_ADMIN="/etc/rancher/k3s/k3s.yaml"
                         # `// empty` and not a bare key: yq answers a missing key
@@ -2505,15 +2507,16 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                           "    token: $KUBE_READER_TOKEN" \
                           > "$T/k3s-readonly.yaml"
                         [ -s "$T/k3s-readonly.yaml" ] || { echo "error: the kubeconfig render left $T/k3s-readonly.yaml empty" >&2; exit 1; }
-                        # root and the group mestruble belongs to, at 0640: k3s.yaml
-                        # is root:root 0600 behind a sudo password, so a root:root
-                        # 0640 file is unreadable by the very user it exists for.
-                        # The group is read from the user declaration rather than
-                        # named here — a literal is a second place for the same
-                        # fact to be wrong. --write-kubeconfig-mode and
-                        # --write-kubeconfig-group were rejected: they hand out
-                        # the admin credential, not a read-only one.
-                        install -o root -g "${config.users.users.mestruble.group}" \
+                        # root:mestruble 0640: k3s.yaml is root:root 0600 behind
+                        # a sudo password, so a root:root file is unreadable by
+                        # the very user it exists for. The group is declared with
+                        # its membership in nix/users/mestruble.nix and named
+                        # here through it — the user's own group is "users",
+                        # which would hand the file to every normal user.
+                        # --write-kubeconfig-mode and --write-kubeconfig-group
+                        # were rejected: they hand out the admin credential, not
+                        # a read-only one.
+                        install -o root -g "${config.users.groups.mestruble.name}" \
                           -m 0640 "$T/k3s-readonly.yaml" /etc/rancher/k3s/k3s-readonly.yaml
                       ); then
                         echo "kube-reader: /etc/rancher/k3s/k3s-readonly.yaml refreshed from a token minted by this run" >&2
