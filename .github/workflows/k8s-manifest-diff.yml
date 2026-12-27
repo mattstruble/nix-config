@@ -135,9 +135,15 @@ jobs:
             # shows them — and a PR that changes one would otherwise read as "No
             # changes to the rendered manifests". Concatenated here so the diff
             # covers them the way it covers a chart template.
+            # The separator per file is not decoration: no manifest begins with
+            # `---`, so files run together into one malformed document, and the
+            # banner names the file the hunk came from.
             local manifest
             for manifest in "$root"/k8s/manifests/*.yaml; do
-              if [ -f "$manifest" ]; then cat "$manifest"; fi
+              if [ -f "$manifest" ]; then
+                printf '# --- manifests/%s\n---\n' "$(basename "$manifest")"
+                cat "$manifest"
+              fi
             done
             return $rc
           }

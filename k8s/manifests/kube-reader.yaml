@@ -1,17 +1,26 @@
-# The read-only cluster credential: an agent working over ssh as mestruble, with
-# no sudo on mjolnir, reads the cluster through a kubeconfig at
-# /etc/rancher/k3s/k3s-readonly.yaml that the ai-chart-apply oneshot renders
-# from a TokenRequest minted on every activation. "Read-only" describes the
-# object API only; the services/proxy rule below is a route into the workload
-# mesh, and the decision to grant it is recorded beside that rule.
+# The read-only cluster credential: a kubeconfig at
+# /etc/rancher/k3s/k3s-readonly.yaml, rendered by the ai-chart-apply oneshot
+# from a TokenRequest minted on every activation.
 #
-# The pods/log rule below is kubectl logs, and container stdout is not
-# secret-free: the wiki mariadb entrypoint prints its generated root password
-# there once, kubelet persists that stdout to a log file on the node, and only
-# the path into Loki redacts it. The account is reachable only from inside its
-# own pod (MARIADB_ROOT_HOST=localhost) and no rule grants pods/exec,
-# pods/attach or pods/portforward, so the exposure is disclosure of that one
-# log line, not escalation.
+# Use it: export KUBECONFIG=/etc/rancher/k3s/k3s-readonly.yaml, then
+#   k3s kubectl get --raw "/api/v1/namespaces/monitoring/services/kps-kube-prometheus-stack-alertmanager:9093/proxy/api/v2/alerts"
+#
+# What the credential bounds is the token, not the session: a leaked token is
+# scoped to the object API below, while the ssh session it lives on reaches
+# root on mjolnir through the deploy-rs NOPASSWD rule in
+# nix/system/settings/security.nix. Keeping the file from an unprivileged
+# reader is the 0640 root:mestruble install in that oneshot, not this role.
+#
+# "Read-only" describes the object API only, and the pods/log rule below is
+# kubectl logs, whose exposure is general: the stdout of every container in
+# every namespace is not secret-free. The wiki mariadb entrypoint prints its
+# generated root password there once
+# (k8s/apps/wiki/templates/mariadb-deployment.yaml,
+# MARIADB_RANDOM_ROOT_PASSWORD), kubelet persists that stdout to a log file on
+# the node, and only the path into Loki redacts it. It is disclosure and not
+# escalation: the account is reachable only from inside its own pod
+# (MARIADB_ROOT_HOST=localhost), and no rule grants pods/exec, pods/attach or
+# pods/portforward.
 #
 # The role is a literal resource list rather than an aggregated view role
 # because aggregation inherits whatever a later kubernetes release adds to the
@@ -23,27 +32,38 @@ metadata:
   # no pass owns is an object a deleted manifest leaves standing in the cluster.
   name: kube-reader
   namespace: kube-system
+# No workload runs as this SA and its token is minted explicitly, so a token
+# mounted into a pod would be a credential no pod was granted.
+automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: kube-reader
 rules:
-  # The apiserver derives the authorizing verb from the HTTP method on
-  # services/proxy (GET -> get, POST -> create), so the agent's GET of the
-  # firing-alert list needs get beside create.
-  # The unscoped grant is deliberate: the proxy hands the caller's method and
-  # body to the backing pod where RBAC no longer applies, some backends have no
-  # auth at all, and Alertmanager's API accepts POST writes — which is why the
-  # role stops at proxy verbs and grants no nodes/proxy.
+  # The proxy GET is the read into the workload itself: the apiserver forwards
+  # it to the backing pod, past this role, where nothing authorizes the request
+  # — which is what the Alertmanager read above travels through.
+  # The write direction is deliberately absent: the apiserver derives the verb
+  # from the HTTP method, so create would be POST to every Service in the
+  # cluster, and Alertmanager has no auth of its own
+  # (k8s/apps/monitoring/values/kube-prometheus-stack.yaml) — /api/v2/silences
+  # would let this token suppress the alerts it exists to read.
   - apiGroups: [""]
     resources: ["services/proxy"]
-    verbs: ["get", "create"]
+    verbs: ["get"]
   # The logs subresource is a separate resource path from pods, so a get on
   # pods does not carry it.
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
+  # nodes/proxy is not granted beside services/proxy: it would repeat that read
+  # into every kubelet.
+  #
+  # No rule below matches secrets: every sops value on this cluster — the
+  # telegram bot token, the grafana admin password, the litellm master key —
+  # lands as a Kubernetes Secret, and a token that could read them would hold
+  # all of them.
   - apiGroups: [""]
     resources:
       - pods
