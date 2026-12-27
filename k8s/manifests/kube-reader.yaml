@@ -1,19 +1,21 @@
 # The read-only cluster credential: an agent working over ssh as mestruble, with
 # no sudo on mjolnir, reads the cluster through a kubeconfig at
 # /etc/rancher/k3s/k3s-readonly.yaml that the ai-chart-apply oneshot renders
-# from a TokenRequest minted on every activation.
+# from a TokenRequest minted on every activation. "Read-only" describes the
+# object API only; the services/proxy rule below is a route into the workload
+# mesh, and the decision to grant it is recorded beside that rule.
 #
-# No rule below matches secrets, and none grants pods/exec or pods/attach.
-# Every sops value on this cluster — telegram bot token, grafana admin password,
-# litellm master key — lands as a Kubernetes Secret, so a rule reaching secrets
-# would hand all of them to whoever can read that file.
+# The pods/log rule below is kubectl logs, and container stdout is not
+# secret-free: the wiki mariadb entrypoint prints its generated root password
+# there once, kubelet persists that stdout to a log file on the node, and only
+# the path into Loki redacts it. The account is reachable only from inside its
+# own pod (MARIADB_ROOT_HOST=localhost) and no rule grants pods/exec,
+# pods/attach or pods/portforward, so the exposure is disclosure of that one
+# log line, not escalation.
 #
-# Kubernetes RBAC grants only: there is no rule that denies, so the exclusions
-# above are the absence of a rule here, written out, and not a deny inherited
-# from the built-in view ClusterRole. The role is a literal resource list rather
-# than an aggregated view role because aggregation inherits whatever a later
-# kubernetes release adds to the built-in role, which is the one thing this list
-# must not do.
+# The role is a literal resource list rather than an aggregated view role
+# because aggregation inherits whatever a later kubernetes release adds to the
+# built-in role, which is the one thing this list must not do.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -27,16 +29,20 @@ kind: ClusterRole
 metadata:
   name: kube-reader
 rules:
-  # services/proxy is `create`, not `get`: that is the verb the API
-  # authorizes against for a service proxy request, and it is the agent's route
-  # to the firing list and the workload's logs without a port-forward tunnel.
+  # The apiserver derives the authorizing verb from the HTTP method on
+  # services/proxy (GET -> get, POST -> create), so the agent's GET of the
+  # firing-alert list needs get beside create.
+  # The unscoped grant is deliberate: the proxy hands the caller's method and
+  # body to the backing pod where RBAC no longer applies, some backends have no
+  # auth at all, and Alertmanager's API accepts POST writes — which is why the
+  # role stops at proxy verbs and grants no nodes/proxy.
   - apiGroups: [""]
     resources: ["services/proxy"]
-    verbs: ["create"]
-  # The logs subresources are a separate resource path from the pods and nodes
-  # above, so a get on those does not carry them.
+    verbs: ["get", "create"]
+  # The logs subresource is a separate resource path from pods, so a get on
+  # pods does not carry it.
   - apiGroups: [""]
-    resources: ["pods/log", "nodes/log"]
+    resources: ["pods/log"]
     verbs: ["get"]
   - apiGroups: [""]
     resources:
