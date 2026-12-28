@@ -298,12 +298,6 @@ in
         (k: " \\\n                    --from-file=${k}=\"$T/secret-wiki-${wikiSecretName k}\"")
         wikiSecretKeys);
       wikiValuesText = ''
-        # The namespace this chart is applied into. The apply's -n places every
-        # object, but one template has to name a namespace inside a string it
-        # emits — the PrometheusRule's label selector — and the render runs with
-        # no --namespace, so .Release.Namespace would answer "default" and the
-        # alert would watch a namespace the CronJob never runs in.
-        namespace: ${wikiStorage.claimNamespace}
         timezone: ${clusterTimeZone}
         bookstack:
           uid: ${toString wikiStorage.bookstackUid}
@@ -1791,6 +1785,11 @@ in
             TAR="${pkgs.gnutar}/bin/tar"
             YQ="${pkgs.yq}/bin/yq"
             OPENSSL="${pkgs.openssl}/bin/openssl"
+            # Both service-account tokens are minted for ten years: a shorter TTL
+            # would need re-mint machinery (a controller, or a deploy hook that
+            # renews the Secret) which this host deliberately doesn't run, which is
+            # an accepted trade-off for a single-node homelab.
+            TOKEN_DURATION="87600h"
             # tar -z spawns gzip as a child; it's not on the activation PATH.
             export PATH="${pkgs.gzip}/bin:$PATH"
             # pipefail: the create secret | label_all pipelines below must
@@ -2097,18 +2096,18 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # cert-manager CRDs, and it sits outside every prune pass.
             label_all cert-manager-objects-cluster ".kind == \"ClusterIssuer\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-cluster.json"
             label_all cert-manager-objects-kube-system ".kind == \"Certificate\" or .kind == \"TLSStore\"" ${k8sDir}/manifests/wildcard-cert.yaml > "$T/cert-manager-objects-kube-system.json"
-            # The two selectors above name kinds by hand, so a document in
-            # wildcard-cert.yaml matching neither is dropped from both bundles and
-            # reaches no cluster — and the [ -s ] guards below cannot see it,
-            # because both stay green on the file's other documents. Comparing the
-            # union of the two bundles against the file is what catches that. A
-            # green run claims every document landed in exactly one bundle, not in
-            # the right one: a new document is a scope decision, made by extending
-            # one of the two selectors.
-            wildcard_doc_ids() {
+            # Every split below names kinds by hand, so a document in the source
+            # file matching none of them is dropped from every bundle and reaches no
+            # cluster — and the [ -s ] guards on those bundles cannot see it, because
+            # each stays green on the file's other documents. Comparing the union of
+            # the bundles against the source file is what catches that. A green run
+            # claims every document landed in exactly one bundle, not in the right
+            # one: a new document is a scope decision, made by extending one of the
+            # selectors.
+            doc_ids() {
               "$YQ" -r 'select(.apiVersion != null) | .kind + "/" + (.metadata.name // "")' "$@" | LC_ALL=C sort
             }
-            [ "$(wildcard_doc_ids ${k8sDir}/manifests/wildcard-cert.yaml)" = "$(wildcard_doc_ids "$T/cert-manager-objects-cluster.json" "$T/cert-manager-objects-kube-system.json")" ] || {
+            [ "$(doc_ids ${k8sDir}/manifests/wildcard-cert.yaml)" = "$(doc_ids "$T/cert-manager-objects-cluster.json" "$T/cert-manager-objects-kube-system.json")" ] || {
               echo "error: the two cert-manager-objects bundles do not account for every document in ${k8sDir}/manifests/wildcard-cert.yaml" >&2
               exit 1
             }
@@ -2127,12 +2126,35 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # Prometheus selects rules by; the manifest carries no copy.
             $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/wildcard-cert-alerts.yaml"
             label_all monitoring "true" "$T/wildcard-cert-alerts.yaml" > "$T/monitoring-wildcard-alerts.json"
+            # Same release-label stamping for the wiki egress-probe alert: the
+            # chart's render has no source for the release label, and a second
+            # copy could drift (see the manifest's header).
+            $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wiki-oidc-egress-alerts.yaml > "$T/wiki-oidc-egress-alerts.yaml"
+            # The expr's namespace is a literal in the manifest (render-time
+            # substitution was rejected as fragile); it must stay
+            # wikiStorage.claimNamespace, or the alert watches an empty
+            # namespace and never fires — the grep fails the generation.
+            grep -q "namespace=\"${wikiStorage.claimNamespace}\"" "$T/wiki-oidc-egress-alerts.yaml" || { echo "error: k8s/manifests/wiki-oidc-egress-alerts.yaml hardcodes a namespace that no longer matches wikiStorage.claimNamespace; update the expr" >&2; exit 1; }
+            label_all monitoring "true" "$T/wiki-oidc-egress-alerts.yaml" > "$T/monitoring-wiki-alerts.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
             # extracting only the binding left the roleRef dangling when the
             # role lived only in the manifest (the 2026-10-05 kubelet 403).
             label_all monitoring ".kind == \"ServiceAccount\"" ${k8sDir}/manifests/kubelet-monitoring.yaml > "$T/monitoring-kubelet-sa.json"
             label_all cluster ".kind == \"ClusterRoleBinding\" or .kind == \"ClusterRole\"" ${k8sDir}/manifests/kubelet-monitoring.yaml > "$T/cluster-kubelet-crb.json"
+            # kube-reader (k8s/manifests/kube-reader.yaml), split the same way.
+            # Its ServiceAccount joins the kube-system pass instead of sitting
+            # outside every pass: a pass that owns an object is a pass that
+            # deletes it when the manifest goes, and kube-system/ is a namespace
+            # with a pass already, so no selector of its own has to be invented.
+            # The binding AND the role both come from the manifest — extracting
+            # only the binding is the dangling roleRef above.
+            label_all kube-system ".kind == \"ServiceAccount\"" ${k8sDir}/manifests/kube-reader.yaml > "$T/kube-system-kube-reader-sa.json"
+            label_all cluster ".kind == \"ClusterRoleBinding\" or .kind == \"ClusterRole\"" ${k8sDir}/manifests/kube-reader.yaml > "$T/cluster-kube-reader-rbac.json"
+            [ "$(doc_ids ${k8sDir}/manifests/kube-reader.yaml)" = "$(doc_ids "$T/kube-system-kube-reader-sa.json" "$T/cluster-kube-reader-rbac.json")" ] || {
+              echo "error: the two kube-reader bundles do not account for every document in ${k8sDir}/manifests/kube-reader.yaml" >&2
+              exit 1
+            }
             label_all default "true" ${appChartRenders.ai}/rendered.yaml ${k8sDir}/manifests/ai-networkpolicies.yaml > "$T/default-ai.json"
             label_all monitoring "true" ${monitoringChartRendered.loki}/rendered.yaml ${monitoringChartRendered.alloy}/rendered.yaml ${k8sDir}/manifests/cloud-model-rates.yaml ${k8sDir}/manifests/ai-model-metrics.yaml > "$T/monitoring-charts.json"
             # gpu/ pass: dcgm-exporter + its netpol + its ServiceMonitor
@@ -2180,9 +2202,9 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                 forecats_skip "the ai render carries no ${swapk8sSpecsName} ConfigMap, which is where the claimer's wake reads the pod specs it creates a model from"
               fi
             fi
-            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cert-manager-cluster.json" > "$T/cluster.yaml"
-            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" "$T/monitoring-wildcard-alerts.json" > "$T/monitoring-static.json"
-            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" > "$T/kube-system.yaml"
+            cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cluster-kube-reader-rbac.json" "$T/cert-manager-cluster.json" > "$T/cluster.yaml"
+            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" "$T/monitoring-wildcard-alerts.json" "$T/monitoring-wiki-alerts.json" > "$T/monitoring-static.json"
+            cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" "$T/kube-system-kube-reader-sa.json" > "$T/kube-system.yaml"
             # Last line of defense: every apply pass reads one of these
             # bundles; an empty one means the render produced nothing for
             # that scope and the prune pass would delete it.
@@ -2208,6 +2230,14 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             [ -s "$T/cert-manager-objects-kube-system.json" ] || { echo "error: rendered cert-manager-objects-kube-system.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-wildcard-sm.json" ] || { echo "error: rendered cert-manager-wildcard-sm.json is empty" >&2; exit 1; }
             [ -s "$T/monitoring-wildcard-alerts.json" ] || { echo "error: rendered monitoring-wildcard-alerts.json is empty" >&2; exit 1; }
+            [ -s "$T/monitoring-wiki-alerts.json" ] || { echo "error: rendered monitoring-wiki-alerts.json is empty" >&2; exit 1; }
+            # The kube-reader halves are guarded on their own because the two
+            # bundle guards above stay green on kps and cert-manager documents:
+            # core/v1/ServiceAccount, ClusterRole and ClusterRoleBinding are all
+            # in PRUNE_ALLOWLIST, so an empty half here is a live object the pass
+            # deletes on the next activation, and nothing else in the run says so.
+            [ -s "$T/kube-system-kube-reader-sa.json" ] || { echo "error: rendered kube-system-kube-reader-sa.json is empty" >&2; exit 1; }
+            [ -s "$T/cluster-kube-reader-rbac.json" ] || { echo "error: rendered cluster-kube-reader-rbac.json is empty" >&2; exit 1; }
             # The last two guards skip their own pass instead of failing the
             # generation: wiki and forecats are optional services, and each owns
             # an apply pass that can be left out of this run whole. forecats is
@@ -2243,6 +2273,13 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             }
 
             WIKI_DATADIR_CHECKED=0
+            # The kube-reader segment mints at most once per activation: the
+            # latch is set the moment the apply+mint succeeds, before the
+            # render runs, so a retry iteration never re-mints after a failed
+            # render — the render's reason is already in the journal, and it is
+            # retried on the next activation. Each unrecorded re-mint would
+            # leave a superseded token valid until its TOKEN_DURATION expiry.
+            KUBE_READER_MINTED=0
 
             # 150 x 2s = 5min: the API server can take well over 60s to be
             # ready after a fresh boot (large etcd, slow disk). A failed
@@ -2378,12 +2415,8 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
               done
               # kubelet SA + RBAC (system:node-reader) must exist before its
               # token is minted (k8s 1.24+ no longer auto-creates SA token
-              # secrets). The token is minted for 10 years — accepted
-              # trade-off for a single-node homelab: a shorter TTL would need
-              # re-mint machinery (a controller or a deploy hook that renews
-              # the Secret) which we deliberately don't run. The SA is applied
-              # WITHOUT --prune (the monitoring pass covers deletion) so a
-              # fresh install gets it before the token mint.
+              # secrets). The SA is applied WITHOUT --prune (the monitoring pass
+              # covers deletion) so a fresh install gets it before the token mint.
               # grafana admin creds as a proper K8s Secret (idempotent apply);
               # llm-api-key: the pod API key for llama.cpp /metrics auth;
               # litellm-metrics-key: the dedicated key for the gateway /metrics
@@ -2415,11 +2448,123 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
               )
               $KCTL apply -f "$T/monitoring-kubelet-sa.json" \
                 && $KCTL create token kubelet-monitoring --namespace monitoring \
-                    --duration=87600h > "$T/kubelet-token" \
+                    --duration="$TOKEN_DURATION" > "$T/kubelet-token" \
                 && $KCTL create secret generic kubelet-monitoring-token \
                     --namespace monitoring \
                     --from-file=token="$T/kubelet-token" \
                     --dry-run=client -o yaml | label_all monitoring "true" > "$T/monitoring-kubelet-token.json" \
+                && {
+                      # The kube-reader credential is its own segment: its SA
+                      # apply, its mint and its kubeconfig render are all
+                      # best-effort, and nothing behind them in this chain reads
+                      # their output — the kubelet-monitoring-token Secret above
+                      # is the only minted token a Secret consumes.
+                      #
+                      # The mint re-runs on every activation, and so does the
+                      # render — re-rendering keeps the file pointing at a token
+                      # this run minted; it is not rotation, because a previous
+                      # token stays valid until its expiry or ServiceAccount
+                      # deletion. The lever that invalidates every token minted
+                      # from the SA is deleting the ServiceAccount (or its
+                      # ClusterRoleBinding).
+                      #
+                      # The SA is applied WITHOUT --prune here as well (the
+                      # kube-system pass owns its deletion) so a fresh install
+                      # has it before the mint.
+                      KUBE_READER_DEST="/etc/rancher/k3s/k3s-readonly.yaml"
+                      if [ "$KUBE_READER_MINTED" = 0 ]; then
+                        if $KCTL apply -f "$T/kube-system-kube-reader-sa.json" \
+                          && $KCTL create token kube-reader --namespace kube-system \
+                              --duration="$TOKEN_DURATION" > "$T/kube-reader-token"; then
+                          KUBE_READER_MINTED=1
+                          # Server and CA are read out of the admin kubeconfig
+                          # instead of written here: both move when the node's
+                          # address or the cluster CA changes, and that file is the
+                          # only thing that follows them. The CA goes in as data
+                          # rather than by path because /var/lib/rancher is not
+                          # readable by the user this file exists for.
+                          #
+                          # The render is a subshell behind an `if`: every fallible
+                          # command in it carries its own `exit 1` guard, and the
+                          # subshell is what keeps those exits from reaching the
+                          # script — an exit that reached the script would cost the
+                          # Secrets, the dashboards and every apply pass behind it
+                          # for a host-local reason (an unreadable k3s.yaml, a group
+                          # this host does not have). The gate then discards the
+                          # subshell's status the way the wiki rotation gate does:
+                          # the reason is in the journal, and the rest of the
+                          # generation lands.
+                          if (
+                            umask 077
+                            KUBE_READER_ADMIN="/etc/rancher/k3s/k3s.yaml"
+                            # `// empty` and not a bare key: yq answers a missing key
+                            # with the four letters "null", which is a non-empty
+                            # string, so the guard below would read it as a CA and
+                            # render `certificate-authority-data: null`.
+                            KUBE_READER_SERVER="$("$YQ" -r '.clusters[0].cluster.server // empty' "$KUBE_READER_ADMIN")"
+                            KUBE_READER_CA="$("$YQ" -r '.clusters[0].cluster."certificate-authority-data" // empty' "$KUBE_READER_ADMIN")"
+                            [ -n "$KUBE_READER_SERVER" ] && [ -n "$KUBE_READER_CA" ] || {
+                              echo "error: $KUBE_READER_ADMIN carries no cluster server or no certificate-authority-data" >&2
+                              exit 1
+                            }
+                            KUBE_READER_TOKEN="$(cat "$T/kube-reader-token")"
+                            [ -n "$KUBE_READER_TOKEN" ] || { echo "error: the kube-reader token mint produced an empty token" >&2; exit 1; }
+                            # printf, a shell builtin, and not `yq --arg`: a value in a
+                            # command's argv is readable from /proc/*/cmdline for the
+                            # length of the activation.
+                            # A temp beside the destination and not in $T: mv across
+                            # filesystems is a copy, and a copy is what leaves the
+                            # destination half-written.
+                            KUBE_READER_TMP="$(mktemp "$KUBE_READER_DEST.XXXXXX")" \
+                              || { echo "error: no temporary kubeconfig could be created beside $KUBE_READER_DEST" >&2; exit 1; }
+                            # Nothing but this trap reaps the temp: it lives beside
+                            # the destination, outside $T, and from here on it holds
+                            # a live token — a render that exits before the mv would
+                            # otherwise leave one behind per activation.
+                            trap 'rm -f "$KUBE_READER_TMP"' EXIT
+                            printf '%s\n' \
+                              'apiVersion: v1' \
+                              'kind: Config' \
+                              'clusters:' \
+                              '- name: default' \
+                              '  cluster:' \
+                              "    server: $KUBE_READER_SERVER" \
+                              "    certificate-authority-data: $KUBE_READER_CA" \
+                              'contexts:' \
+                              '- name: default' \
+                              '  context:' \
+                              '    cluster: default' \
+                              '    user: kube-reader' \
+                              'current-context: default' \
+                              'users:' \
+                              '- name: kube-reader' \
+                              '  user:' \
+                              "    token: $KUBE_READER_TOKEN" \
+                              > "$KUBE_READER_TMP"
+                            [ -s "$KUBE_READER_TMP" ] || { echo "error: the kubeconfig render left $KUBE_READER_TMP empty" >&2; exit 1; }
+                            # root:mestruble 0640: k3s.yaml is root:root 0600 behind
+                            # a sudo password, so a root:root file is unreadable by
+                            # the very user it exists for. The group is declared with
+                            # its membership in nix/users/mestruble.nix and named
+                            # here through it — the user's own group is "users",
+                            # which would hand the file to every normal user.
+                            # --write-kubeconfig-mode and --write-kubeconfig-group
+                            # were rejected: they hand out the admin credential, not
+                            # a read-only one.
+                            chown "root:${config.users.groups.mestruble.name}" "$KUBE_READER_TMP" \
+                              && chmod 0640 "$KUBE_READER_TMP" \
+                              && mv -f "$KUBE_READER_TMP" "$KUBE_READER_DEST" \
+                              || { echo "error: $KUBE_READER_DEST was not installed (see above)" >&2; exit 1; }
+                          ); then
+                            echo "kube-reader: /etc/rancher/k3s/k3s-readonly.yaml refreshed from a token minted by this run" >&2
+                          else
+                            echo "kube-reader: error: the read-only kubeconfig was not rendered (the reason is above); $KUBE_READER_DEST keeps whatever it held before, and the rest of the activation continues" >&2
+                          fi
+                        else
+                          echo "kube-reader: error: the ServiceAccount apply or the token mint failed (the reason is above); no credential is refreshed, and the rest of the activation continues" >&2
+                        fi
+                      fi
+                    } \
                 && $KCTL create secret generic litellm-keys \
                     --namespace default \
                     --from-file=master-key="$T/secret-master-key" \

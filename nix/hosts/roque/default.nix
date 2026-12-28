@@ -61,16 +61,19 @@
       # UniFi DNS record and mjolnir's VXLAN peer rule.
       services.k3s.extraFlags = [ "--node-taint" "dedicated=roborock:NoSchedule" ];
 
-      # Flannel VXLAN between the nodes (UDP 8472, node IP to node IP), and
-      # the kubelet port: the kube-prometheus-stack's cluster-wide scrape
-      # arrives from the pod CIDR, but apiserver→kubelet traffic (`kubectl
-      # logs`, `exec`, `port-forward`) arrives from mjolnir's NODE address —
-      # the server is hostNetwork — and without that rule the one command an
-      # operator reaches for when a pod misbehaves hangs until it times out.
-      # The node-exporter is hostNetwork too, so Prometheus scrapes it from
-      # the pod CIDR on 9100; without that rule the kube-prometheus-stack
-      # reports the target down (TargetDown) even though the pod is Ready and
-      # sits in the Service endpoints.
+      # Flannel VXLAN between the nodes (UDP 8472, node IP to node IP). The
+      # mjolnirLanIp rules cover mjolnir as a source; the pod-CIDR rules
+      # cover in-cluster sources whose traffic is not masqueraded.
+      # apiserver→kubelet traffic (`kubectl logs`, `exec`, `port-forward`)
+      # arrives from mjolnir's NODE address — the server is hostNetwork —
+      # and without that rule the one command an operator reaches for when a
+      # pod misbehaves hangs until it times out.
+      # The node-exporter is hostNetwork too, but Prometheus runs as a pod
+      # on mjolnir and pod traffic to roque's LAN address is masqueraded to
+      # mjolnir's LAN address, so the scrape arrives from mjolnir, not the
+      # pod CIDR; without that rule the kube-prometheus-stack reports the
+      # target down (TargetDown) even though the pod is Ready and sits in
+      # the Service endpoints.
       # 10.0.0.4 is mjolnir; 10.42.0.0/16 is k3s' default cluster-cidr
       # (services.k3s cluster-cidr is not exposed by the nix k3s module — the
       # same constant the server's oneshot asserts against).
@@ -78,6 +81,7 @@
         udp dport 8472 ip saddr ${mjolnirLanIp} accept
         tcp dport 10250 ip saddr ${mjolnirLanIp} accept
         tcp dport 10250 ip saddr 10.42.0.0/16 accept
+        tcp dport 9100 ip saddr ${mjolnirLanIp} accept
         tcp dport 9100 ip saddr 10.42.0.0/16 accept
       '';
 

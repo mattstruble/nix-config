@@ -216,12 +216,56 @@ alertmanager:
   config:
     route:
       receiver: telegram
-      # The chart's default config adds a Watchdog sub-route with receiver "null",
-      # which is undefined and fails validation. Clear it.
-      routes: []
+      group_by: ["namespace"]
+      group_wait: 2m
+      group_interval: 30m
+      repeat_interval: 12h
+      routes:
+        # Watchdog fires by design while Alertmanager is healthy, so it routes to
+        # the drop sink; Alertmanager requires every route receiver declared and
+        # Helm replaces the chart's receivers list, so "null" must be declared below.
+        - match:
+            alertname: Watchdog
+          receiver: "null"
+        # Criticals nag hourly; everything else repeats at the root's 12h. The
+        # receiver is inherited from the root route (telegram).
+        - match:
+            severity: critical
+          repeat_interval: 1h
+    # Helm replaces the chart's default inhibit rules; the InfoInhibitor pair at
+    # the end of the list is carried forward to keep info-severity noise silent.
+    inhibit_rules:
+      # One critical per area silences the warning pile beneath it. equal
+      # fingerprints only the labels present on each alert, so alerts that both
+      # lack a namespace label share one fingerprint and inhibit each other as
+      # one group.
+      - source_matchers:
+          - severity="critical"
+        target_matchers:
+          - severity="warning"
+        equal: ["namespace"]
+      # The purpose-built probe alert is the single source for probe-job failures;
+      # the built-in KubeJobFailed keeps covering other wiki jobs — job_name is
+      # the precise key, namespace alone would silence every wiki job failure.
+      - source_matchers:
+          - alertname="WikiOidcEgressBlocked"
+        target_matchers:
+          - alertname="KubeJobFailed"
+          - namespace="wiki"
+        equal: ["job_name"]
+      - source_matchers:
+          - alertname="InfoInhibitor"
+        target_matchers:
+          - severity="info"
+        equal: ["namespace"]
+      - target_matchers:
+          - alertname="InfoInhibitor"
     receivers:
       - name: telegram
         telegram_configs:
           - bot_token: ${TELEGRAM_BOT_TOKEN}
             chat_id: ${TELEGRAM_CHAT_ID}
             api_url: https://api.telegram.org
+      # Alertmanager has no built-in null receiver — an integration-less receiver
+      # is its drop sink.
+      - name: "null"

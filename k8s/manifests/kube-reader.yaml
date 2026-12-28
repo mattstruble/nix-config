@@ -1,0 +1,102 @@
+# The read-only cluster credential: a kubeconfig at
+# /etc/rancher/k3s/k3s-readonly.yaml, rendered by the ai-chart-apply oneshot
+# from a TokenRequest minted on every activation.
+#
+# Use it: export KUBECONFIG=/etc/rancher/k3s/k3s-readonly.yaml, then
+#   k3s kubectl get --raw "/api/v1/namespaces/monitoring/services/kps-kube-prometheus-stack-alertmanager:9093/proxy/api/v2/alerts"
+#
+# What the credential bounds is the token, not the session: a leaked token is
+# scoped to the object API below, while the ssh session it lives on reaches
+# root on mjolnir through the deploy-rs NOPASSWD rule in
+# nix/system/settings/security.nix. Keeping the file from an unprivileged
+# reader is the 0640 root:mestruble install in that oneshot, not this role.
+#
+# "Read-only" describes the object API only, and the pods/log rule below is
+# kubectl logs, whose exposure is general: the stdout of every container in
+# every namespace is not secret-free. The wiki mariadb entrypoint prints its
+# generated root password there once
+# (k8s/apps/wiki/templates/mariadb-deployment.yaml,
+# MARIADB_RANDOM_ROOT_PASSWORD), kubelet persists that stdout to a log file on
+# the node, and only the path into Loki redacts it. It is disclosure and not
+# escalation: the account is reachable only from inside its own pod
+# (MARIADB_ROOT_HOST=localhost), and no rule grants pods/exec, pods/attach or
+# pods/portforward.
+#
+# The role is a literal resource list rather than an aggregated view role
+# because aggregation inherits whatever a later kubernetes release adds to the
+# built-in role, which is the one thing this list must not do.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  # kube-system/ because that namespace already has a prune pass, and an object
+  # no pass owns is an object a deleted manifest leaves standing in the cluster.
+  name: kube-reader
+  namespace: kube-system
+# No workload runs as this SA and its token is minted explicitly, so a token
+# mounted into a pod would be a credential no pod was granted.
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kube-reader
+rules:
+  # The proxy GET is the read into the workload itself: the apiserver forwards
+  # it to the backing pod, past this role, where nothing authorizes the request
+  # — which is what the Alertmanager read above travels through. The get
+  # reaches every Service in the cluster, not only the monitoring ones, and the
+  # backing pod's own auth is the only limit — deliberately unscoped, because
+  # resourceNames would copy the kps release name into this manifest, and
+  # nix/services/k3s.nix renders the release from `kpsRelease` precisely to
+  # avoid a second copy.
+  # The write direction is deliberately absent: the apiserver derives the verb
+  # from the HTTP method, so create would be POST to every Service in the
+  # cluster, and Alertmanager has no auth of its own
+  # (k8s/apps/monitoring/values/kube-prometheus-stack.yaml) — /api/v2/silences
+  # would let this token suppress the alerts it exists to read.
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    verbs: ["get"]
+  # The logs subresource is a separate resource path from pods, so a get on
+  # pods does not carry it.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  # nodes/proxy is not granted beside services/proxy: it would repeat that read
+  # into every kubelet.
+  #
+  # No rule below matches secrets: every sops value on this cluster — the
+  # telegram bot token, the grafana admin password, the litellm master key —
+  # lands as a Kubernetes Secret, and a token that could read them would hold
+  # all of them.
+  - apiGroups: [""]
+    resources:
+      - pods
+      - events
+      - nodes
+      - namespaces
+      - services
+      - endpoints
+      - configmaps
+      - persistentvolumeclaims
+      - persistentvolumes
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kube-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-reader
+subjects:
+  - kind: ServiceAccount
+    name: kube-reader
+    namespace: kube-system

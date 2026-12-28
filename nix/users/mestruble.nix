@@ -15,6 +15,15 @@
         };
       };
 
+      # The kube-reader kubeconfig (nix/services/k3s.nix) installs as
+      # root:mestruble 0640, so this group must exist and this user must be in
+      # it — the user's own group defaults to "users", which would hand the
+      # file to every normal user the host gains.
+      # extraGroups takes effect for new sessions only: an ssh session opened
+      # before the activation that first lands this group keeps the old
+      # supplementary set and reads the file EACCES until it is re-established.
+      users.groups.mestruble = { };
+
       users.users = {
         root = {
           hashedPasswordFile = config.sops.secrets."users/root/password".path;
@@ -28,6 +37,7 @@
           hashedPasswordFile = config.sops.secrets."users/mestruble/password".path;
           description = "Matt Struble";
           extraGroups = [
+            "mestruble"
             "networkmanager"
             "wheel"
           ];

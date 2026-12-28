@@ -1,6 +1,6 @@
 # Values for the wiki chart (BookStack + MariaDB).
 #
-# `namespace`, the `uid`/`gid` pairs, everything under `persistence:`,
+# The `uid`/`gid` pairs, everything under `persistence:`,
 # `secret.keys`, `oidc.issuer` and `oidc.egressCidrs` are deliberately absent: nix
 # supplies them at render (`wikiStorage`, `wikiSecretKeys` and
 # `wikiOidcEgressCidrs` in nix/services/k3s.nix, `issuerUrl` in

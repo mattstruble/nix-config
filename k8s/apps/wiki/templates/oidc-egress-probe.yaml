@@ -9,9 +9,11 @@ NetworkPolicy and the resolver being tested are the ones that fail: it is the
 pod's view, not a public resolver's, and it covers the whole path (DNS answer,
 policy, routing, TLS, the endpoint answering) rather than the first hop of it.
 
-A failing job is the signal; the PrometheusRule below turns it into the
-Telegram alert. `kube_job_status_failed` is kube-state-metrics' own, so nothing
-here scrapes anything.
+A failing job is the signal; k8s/manifests/wiki-oidc-egress-alerts.yaml turns it
+into the Telegram alert — the rule lives in that stamped manifest because kps
+Prometheus selects rules by the kps release label, which this chart's render has
+no source for, and a second copy of it could drift. `kube_job_status_failed` is
+kube-state-metrics' own, so nothing here scrapes anything.
 */ -}}
 apiVersion: batch/v1
 kind: CronJob
@@ -74,28 +76,3 @@ spec:
                 capabilities:
                   drop:
                     - ALL
----
-apiVersion: monitoring.coreos.com/v1
-kind: PrometheusRule
-metadata:
-  name: wiki-oidc-egress
-  labels:
-    app.kubernetes.io/component: oidc-egress-probe
-    app.kubernetes.io/part-of: wiki
-spec:
-  groups:
-    - name: wiki
-      rules:
-        - alert: WikiOidcEgressBlocked
-          # CronJob jobs are named <cronjob>-<timestamp>, hence the prefix match.
-          expr: kube_job_status_failed{namespace="{{ required "namespace: set by wikiStorage in nix/services/k3s.nix, the namespace the apply pass uses" .Values.namespace }}",job_name=~"wiki-oidc-egress-.*"} == 1
-          labels:
-            severity: warning
-          annotations:
-            summary: "the wiki namespace cannot fetch the OIDC discovery document"
-            description: >-
-              The wiki-oidc-egress probe job failed. BookStack's login does the
-              same fetch, so no one can log in until it succeeds. The usual cause
-              is the edge address moving out from under
-              services.k3s.wikiOidcEgressCidrs; check the job's logs before the
-              NetworkPolicy.
