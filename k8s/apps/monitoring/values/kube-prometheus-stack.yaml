@@ -227,6 +227,13 @@ alertmanager:
         - match:
             alertname: Watchdog
           receiver: "null"
+        # The HA arm's node-failure premise is permanently un-actionable on this
+        # single-GPU-node topology (the fleet's models need mjolnir's cards), so
+        # this routes to the drop sink like Watchdog — revisit if a second GPU
+        # node appears.
+        - match:
+            alertname: KubeMemoryOvercommit
+          receiver: "null"
         # Criticals nag hourly; everything else repeats at the root's 12h. The
         # receiver is inherited from the root route (telegram).
         - match:
