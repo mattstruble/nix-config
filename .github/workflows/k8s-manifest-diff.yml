@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: cachix/install-nix-action@v30
+      - uses: cachix/install-nix-action@v32
 
       - name: The agent host's k3s contract must hold
         run: |
@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: cachix/install-nix-action@v30
+      - uses: cachix/install-nix-action@v32
 
       - name: Bundle must be linked by the build, not pinned in values
         run: |
@@ -83,7 +83,7 @@ jobs:
           version: v4.3.0
 
       # the bundles below are nix build outputs; the eval needs a nix
-      - uses: cachix/install-nix-action@v30
+      - uses: cachix/install-nix-action@v32
 
       - name: Render PR and base, build comment
         run: |
