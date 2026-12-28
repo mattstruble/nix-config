@@ -221,9 +221,9 @@ alertmanager:
       group_interval: 30m
       repeat_interval: 12h
       routes:
-        # Watchdog fires by design while Alertmanager is healthy, so paging on it
-        # pages on nothing; "null" is Alertmanager's built-in receiver, no
-        # declaration needed, and the canary metric keeps its consumer.
+        # Watchdog fires by design while Alertmanager is healthy, so it routes to
+        # the drop sink; Alertmanager requires every route receiver declared and
+        # Helm replaces the chart's receivers list, so "null" must be declared below.
         - match:
             alertname: Watchdog
           receiver: "null"
@@ -232,8 +232,13 @@ alertmanager:
         - match:
             severity: critical
           repeat_interval: 1h
+    # Helm replaces the chart's default inhibit rules; the InfoInhibitor pair at
+    # the end of the list is carried forward to keep info-severity noise silent.
     inhibit_rules:
-      # One critical per area silences the warning pile beneath it.
+      # One critical per area silences the warning pile beneath it. equal
+      # fingerprints only the labels present on each alert, so alerts that both
+      # lack a namespace label share one fingerprint and inhibit each other as
+      # one group.
       - source_matchers:
           - severity="critical"
         target_matchers:
@@ -248,9 +253,19 @@ alertmanager:
           - alertname="KubeJobFailed"
           - namespace="wiki"
         equal: ["job_name"]
+      - source_matchers:
+          - alertname="InfoInhibitor"
+        target_matchers:
+          - severity="info"
+        equal: ["namespace"]
+      - target_matchers:
+          - alertname="InfoInhibitor"
     receivers:
       - name: telegram
         telegram_configs:
           - bot_token: ${TELEGRAM_BOT_TOKEN}
             chat_id: ${TELEGRAM_CHAT_ID}
             api_url: https://api.telegram.org
+      # Alertmanager has no built-in null receiver — an integration-less receiver
+      # is its drop sink.
+      - name: "null"
