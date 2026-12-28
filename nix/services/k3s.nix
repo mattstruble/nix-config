@@ -2132,6 +2132,11 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # Prometheus selects rules by; the manifest carries no copy.
             $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/wildcard-cert-alerts.yaml"
             label_all monitoring "true" "$T/wildcard-cert-alerts.yaml" > "$T/monitoring-wildcard-alerts.json"
+            # Same release-label stamping for the wiki egress-probe alert, moved
+            # out of the wiki chart because the chart cannot stamp it (see the
+            # manifest's header).
+            $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wiki-oidc-egress-alerts.yaml > "$T/wiki-oidc-egress-alerts.yaml"
+            label_all monitoring "true" "$T/wiki-oidc-egress-alerts.yaml" > "$T/monitoring-wiki-alerts.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
             # extracting only the binding left the roleRef dangling when the
@@ -2199,7 +2204,7 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
               fi
             fi
             cat "$T/cluster-kps.json" "$T/cluster-kubelet-crb.json" "$T/cluster-kube-reader-rbac.json" "$T/cert-manager-cluster.json" > "$T/cluster.yaml"
-            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" "$T/monitoring-wildcard-alerts.json" > "$T/monitoring-static.json"
+            cat "$T/monitoring-kubelet-sa.json" "$T/monitoring-kps.json" "$T/monitoring-charts.json" "$T/monitoring-wildcard-alerts.json" "$T/monitoring-wiki-alerts.json" > "$T/monitoring-static.json"
             cat "$T/kube-system-kps.json" "$T/cert-manager-kube-system.json" "$T/kube-system-kube-reader-sa.json" > "$T/kube-system.yaml"
             # Last line of defense: every apply pass reads one of these
             # bundles; an empty one means the render produced nothing for
@@ -2226,6 +2231,7 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             [ -s "$T/cert-manager-objects-kube-system.json" ] || { echo "error: rendered cert-manager-objects-kube-system.json is empty" >&2; exit 1; }
             [ -s "$T/cert-manager-wildcard-sm.json" ] || { echo "error: rendered cert-manager-wildcard-sm.json is empty" >&2; exit 1; }
             [ -s "$T/monitoring-wildcard-alerts.json" ] || { echo "error: rendered monitoring-wildcard-alerts.json is empty" >&2; exit 1; }
+            [ -s "$T/monitoring-wiki-alerts.json" ] || { echo "error: rendered monitoring-wiki-alerts.json is empty" >&2; exit 1; }
             # The kube-reader halves are guarded on their own because the two
             # bundle guards above stay green on kps and cert-manager documents:
             # core/v1/ServiceAccount, ClusterRole and ClusterRoleBinding are all

@@ -1,0 +1,29 @@
+# WikiOidcEgressBlocked: the wiki chart's probe CronJob fails when the BookStack
+# pod's path to the OIDC discovery document breaks, and this alert turns the
+# failing job into the Telegram page. It lives here rather than in the wiki
+# chart because the kps Prometheus selects rules by the kps release label — the
+# release label is not written here: it is stamped from `kpsRelease` in
+# nix/services/k3s.nix, because a second copy could drift.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: wiki-oidc-egress
+spec:
+  groups:
+    - name: wiki
+      rules:
+        - alert: WikiOidcEgressBlocked
+          # CronJob jobs are named <cronjob>-<timestamp>, hence the prefix match.
+          # The namespace is hardcoded: a manifest has no chart values, and the
+          # namespace the apply pass uses is wikiStorage in nix/services/k3s.nix.
+          expr: kube_job_status_failed{namespace="wiki",job_name=~"wiki-oidc-egress-.*"} == 1
+          labels:
+            severity: warning
+          annotations:
+            summary: "the wiki namespace cannot fetch the OIDC discovery document"
+            description: >-
+              The wiki-oidc-egress probe job failed. BookStack's login does the
+              same fetch, so no one can log in until it succeeds. The usual cause
+              is the edge address moving out from under
+              services.k3s.wikiOidcEgressCidrs; check the job's logs before the
+              NetworkPolicy.
