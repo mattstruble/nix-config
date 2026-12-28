@@ -137,9 +137,13 @@ jobs:
             # covers them the way it covers a chart template.
             # The separator per file is not decoration: no manifest begins with
             # `---`, so files run together into one malformed document, and the
-            # banner names the file the hunk came from.
+            # banner names the file the hunk came from. Both extensions are
+            # iterated because the repo's own manifest discovery (the
+            # prune-allowlist check in nix/services/k3s.nix) reads `*.yaml` and
+            # `*.yml`: a `.yml` manifest would apply to the cluster yet silently
+            # vanish from this preview.
             local manifest
-            for manifest in "$root"/k8s/manifests/*.yaml; do
+            for manifest in "$root"/k8s/manifests/*.yaml "$root"/k8s/manifests/*.yml; do
               if [ -f "$manifest" ]; then
                 printf '# --- manifests/%s\n---\n' "$(basename "$manifest")"
                 cat "$manifest"

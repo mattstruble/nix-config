@@ -10,10 +10,10 @@ pod's view, not a public resolver's, and it covers the whole path (DNS answer,
 policy, routing, TLS, the endpoint answering) rather than the first hop of it.
 
 A failing job is the signal; k8s/manifests/wiki-oidc-egress-alerts.yaml turns it
-into the Telegram alert — the kps Prometheus selects rules by the kps release
-label, which this chart cannot stamp, so the rule lives in a stamped manifest
-instead. `kube_job_status_failed` is kube-state-metrics' own, so nothing here
-scrapes anything.
+into the Telegram alert — the rule lives in that stamped manifest because kps
+Prometheus selects rules by the kps release label, which this chart's render has
+no source for, and a second copy of it could drift. `kube_job_status_failed` is
+kube-state-metrics' own, so nothing here scrapes anything.
 */ -}}
 apiVersion: batch/v1
 kind: CronJob

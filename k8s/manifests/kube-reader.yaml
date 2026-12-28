@@ -43,7 +43,12 @@ metadata:
 rules:
   # The proxy GET is the read into the workload itself: the apiserver forwards
   # it to the backing pod, past this role, where nothing authorizes the request
-  # — which is what the Alertmanager read above travels through.
+  # — which is what the Alertmanager read above travels through. The get
+  # reaches every Service in the cluster, not only the monitoring ones, and the
+  # backing pod's own auth is the only limit — deliberately unscoped, because
+  # resourceNames would copy the kps release name into this manifest, and
+  # nix/services/k3s.nix renders the release from `kpsRelease` precisely to
+  # avoid a second copy.
   # The write direction is deliberately absent: the apiserver derives the verb
   # from the HTTP method, so create would be POST to every Service in the
   # cluster, and Alertmanager has no auth of its own
