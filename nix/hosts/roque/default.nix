@@ -61,12 +61,13 @@
       # UniFi DNS record and mjolnir's VXLAN peer rule.
       services.k3s.extraFlags = [ "--node-taint" "dedicated=roborock:NoSchedule" ];
 
-      # Flannel VXLAN between the nodes (UDP 8472, node IP to node IP), and
-      # the kubelet port: the kube-prometheus-stack's cluster-wide scrape
-      # arrives from the pod CIDR, but apiserver→kubelet traffic (`kubectl
-      # logs`, `exec`, `port-forward`) arrives from mjolnir's NODE address —
-      # the server is hostNetwork — and without that rule the one command an
-      # operator reaches for when a pod misbehaves hangs until it times out.
+      # Flannel VXLAN between the nodes (UDP 8472, node IP to node IP). The
+      # mjolnirLanIp rules cover mjolnir as a source; the pod-CIDR rules
+      # cover in-cluster sources whose traffic is not masqueraded.
+      # apiserver→kubelet traffic (`kubectl logs`, `exec`, `port-forward`)
+      # arrives from mjolnir's NODE address — the server is hostNetwork —
+      # and without that rule the one command an operator reaches for when a
+      # pod misbehaves hangs until it times out.
       # The node-exporter is hostNetwork too, but Prometheus runs as a pod
       # on mjolnir and pod traffic to roque's LAN address is masqueraded to
       # mjolnir's LAN address, so the scrape arrives from mjolnir, not the
