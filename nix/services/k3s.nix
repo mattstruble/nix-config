@@ -298,12 +298,6 @@ in
         (k: " \\\n                    --from-file=${k}=\"$T/secret-wiki-${wikiSecretName k}\"")
         wikiSecretKeys);
       wikiValuesText = ''
-        # The namespace this chart is applied into. The apply's -n places every
-        # object, but one template has to name a namespace inside a string it
-        # emits — the PrometheusRule's label selector — and the render runs with
-        # no --namespace, so .Release.Namespace would answer "default" and the
-        # alert would watch a namespace the CronJob never runs in.
-        namespace: ${wikiStorage.claimNamespace}
         timezone: ${clusterTimeZone}
         bookstack:
           uid: ${toString wikiStorage.bookstackUid}
@@ -2132,10 +2126,15 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             # Prometheus selects rules by; the manifest carries no copy.
             $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wildcard-cert-alerts.yaml > "$T/wildcard-cert-alerts.yaml"
             label_all monitoring "true" "$T/wildcard-cert-alerts.yaml" > "$T/monitoring-wildcard-alerts.json"
-            # Same release-label stamping for the wiki egress-probe alert, moved
-            # out of the wiki chart because the chart cannot stamp it (see the
-            # manifest's header).
+            # Same release-label stamping for the wiki egress-probe alert: the
+            # chart's render has no source for the release label, and a second
+            # copy could drift (see the manifest's header).
             $YQ -y ".metadata.labels.release = \"${kpsRelease}\"" ${k8sDir}/manifests/wiki-oidc-egress-alerts.yaml > "$T/wiki-oidc-egress-alerts.yaml"
+            # The expr's namespace is a literal in the manifest (render-time
+            # substitution was rejected as fragile); it must stay
+            # wikiStorage.claimNamespace, or the alert watches an empty
+            # namespace and never fires — the grep fails the generation.
+            grep -q "namespace=\"${wikiStorage.claimNamespace}\"" "$T/wiki-oidc-egress-alerts.yaml" || { echo "error: k8s/manifests/wiki-oidc-egress-alerts.yaml hardcodes a namespace that no longer matches wikiStorage.claimNamespace; update the expr" >&2; exit 1; }
             label_all monitoring "true" "$T/wiki-oidc-egress-alerts.yaml" > "$T/monitoring-wiki-alerts.json"
             # kubelet SA (monitoring/) + RBAC (cluster scope) split. Both the
             # ClusterRoleBinding AND its ClusterRole come from the manifest —
@@ -2274,9 +2273,12 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
             }
 
             WIKI_DATADIR_CHECKED=0
-            # Each retry iteration that passes the kube-reader mint would otherwise leave a
-            # superseded ten-year token valid and unrecorded, so the segment runs at most
-            # once successfully per activation.
+            # The kube-reader segment mints at most once per activation: the
+            # latch is set the moment the apply+mint succeeds, before the
+            # render runs, so a retry iteration never re-mints after a failed
+            # render — the render's reason is already in the journal, and it is
+            # retried on the next activation. Each unrecorded re-mint would
+            # leave a superseded token valid until its TOKEN_DURATION expiry.
             KUBE_READER_MINTED=0
 
             # 150 x 2s = 5min: the API server can take well over 60s to be
@@ -2474,90 +2476,90 @@ ${lib.concatMapStringsSep "\n" (entry: "            ${entry}") pruneAllowlist}
                         if $KCTL apply -f "$T/kube-system-kube-reader-sa.json" \
                           && $KCTL create token kube-reader --namespace kube-system \
                               --duration="$TOKEN_DURATION" > "$T/kube-reader-token"; then
-                        # Server and CA are read out of the admin kubeconfig
-                        # instead of written here: both move when the node's
-                        # address or the cluster CA changes, and that file is the
-                        # only thing that follows them. The CA goes in as data
-                        # rather than by path because /var/lib/rancher is not
-                        # readable by the user this file exists for.
-                        #
-                        # The render is a subshell behind an `if`: every fallible
-                        # command in it carries its own `exit 1` guard, and the
-                        # subshell is what keeps those exits from reaching the
-                        # script — an exit that reached the script would cost the
-                        # Secrets, the dashboards and every apply pass behind it
-                        # for a host-local reason (an unreadable k3s.yaml, a group
-                        # this host does not have). The gate then discards the
-                        # subshell's status the way the wiki rotation gate does:
-                        # the reason is in the journal, and the rest of the
-                        # generation lands.
-                        if (
-                          umask 077
-                          KUBE_READER_ADMIN="/etc/rancher/k3s/k3s.yaml"
-                          # `// empty` and not a bare key: yq answers a missing key
-                          # with the four letters "null", which is a non-empty
-                          # string, so the guard below would read it as a CA and
-                          # render `certificate-authority-data: null`.
-                          KUBE_READER_SERVER="$("$YQ" -r '.clusters[0].cluster.server // empty' "$KUBE_READER_ADMIN")"
-                          KUBE_READER_CA="$("$YQ" -r '.clusters[0].cluster."certificate-authority-data" // empty' "$KUBE_READER_ADMIN")"
-                          [ -n "$KUBE_READER_SERVER" ] && [ -n "$KUBE_READER_CA" ] || {
-                            echo "error: $KUBE_READER_ADMIN carries no cluster server or no certificate-authority-data" >&2
-                            exit 1
-                          }
-                          KUBE_READER_TOKEN="$(cat "$T/kube-reader-token")"
-                          [ -n "$KUBE_READER_TOKEN" ] || { echo "error: the kube-reader token mint produced an empty token" >&2; exit 1; }
-                          # printf, a shell builtin, and not `yq --arg`: a value in a
-                          # command's argv is readable from /proc/*/cmdline for the
-                          # length of the activation.
-                          # A temp beside the destination and not in $T: mv across
-                          # filesystems is a copy, and a copy is what leaves the
-                          # destination half-written.
-                          KUBE_READER_TMP="$(mktemp "$KUBE_READER_DEST.XXXXXX")" \
-                            || { echo "error: no temporary kubeconfig could be created beside $KUBE_READER_DEST" >&2; exit 1; }
-                          # Nothing but this trap reaps the temp: it lives beside
-                          # the destination, outside $T, and from here on it holds
-                          # a live token — a render that exits before the mv would
-                          # otherwise leave one behind per activation.
-                          trap 'rm -f "$KUBE_READER_TMP"' EXIT
-                          printf '%s\n' \
-                            'apiVersion: v1' \
-                            'kind: Config' \
-                            'clusters:' \
-                            '- name: default' \
-                            '  cluster:' \
-                            "    server: $KUBE_READER_SERVER" \
-                            "    certificate-authority-data: $KUBE_READER_CA" \
-                            'contexts:' \
-                            '- name: default' \
-                            '  context:' \
-                            '    cluster: default' \
-                            '    user: kube-reader' \
-                            'current-context: default' \
-                            'users:' \
-                            '- name: kube-reader' \
-                            '  user:' \
-                            "    token: $KUBE_READER_TOKEN" \
-                            > "$KUBE_READER_TMP"
-                          [ -s "$KUBE_READER_TMP" ] || { echo "error: the kubeconfig render left $KUBE_READER_TMP empty" >&2; exit 1; }
-                          # root:mestruble 0640: k3s.yaml is root:root 0600 behind
-                          # a sudo password, so a root:root file is unreadable by
-                          # the very user it exists for. The group is declared with
-                          # its membership in nix/users/mestruble.nix and named
-                          # here through it — the user's own group is "users",
-                          # which would hand the file to every normal user.
-                          # --write-kubeconfig-mode and --write-kubeconfig-group
-                          # were rejected: they hand out the admin credential, not
-                          # a read-only one.
-                          chown "root:${config.users.groups.mestruble.name}" "$KUBE_READER_TMP" \
-                            && chmod 0640 "$KUBE_READER_TMP" \
-                            && mv -f "$KUBE_READER_TMP" "$KUBE_READER_DEST" \
-                            || { echo "error: $KUBE_READER_DEST was not installed (see above)" >&2; exit 1; }
-                        ); then
-                          echo "kube-reader: /etc/rancher/k3s/k3s-readonly.yaml refreshed from a token minted by this run" >&2
                           KUBE_READER_MINTED=1
-                        else
-                          echo "kube-reader: error: the read-only kubeconfig was not rendered (the reason is above); $KUBE_READER_DEST keeps whatever it held before, and the rest of the activation continues" >&2
-                        fi
+                          # Server and CA are read out of the admin kubeconfig
+                          # instead of written here: both move when the node's
+                          # address or the cluster CA changes, and that file is the
+                          # only thing that follows them. The CA goes in as data
+                          # rather than by path because /var/lib/rancher is not
+                          # readable by the user this file exists for.
+                          #
+                          # The render is a subshell behind an `if`: every fallible
+                          # command in it carries its own `exit 1` guard, and the
+                          # subshell is what keeps those exits from reaching the
+                          # script — an exit that reached the script would cost the
+                          # Secrets, the dashboards and every apply pass behind it
+                          # for a host-local reason (an unreadable k3s.yaml, a group
+                          # this host does not have). The gate then discards the
+                          # subshell's status the way the wiki rotation gate does:
+                          # the reason is in the journal, and the rest of the
+                          # generation lands.
+                          if (
+                            umask 077
+                            KUBE_READER_ADMIN="/etc/rancher/k3s/k3s.yaml"
+                            # `// empty` and not a bare key: yq answers a missing key
+                            # with the four letters "null", which is a non-empty
+                            # string, so the guard below would read it as a CA and
+                            # render `certificate-authority-data: null`.
+                            KUBE_READER_SERVER="$("$YQ" -r '.clusters[0].cluster.server // empty' "$KUBE_READER_ADMIN")"
+                            KUBE_READER_CA="$("$YQ" -r '.clusters[0].cluster."certificate-authority-data" // empty' "$KUBE_READER_ADMIN")"
+                            [ -n "$KUBE_READER_SERVER" ] && [ -n "$KUBE_READER_CA" ] || {
+                              echo "error: $KUBE_READER_ADMIN carries no cluster server or no certificate-authority-data" >&2
+                              exit 1
+                            }
+                            KUBE_READER_TOKEN="$(cat "$T/kube-reader-token")"
+                            [ -n "$KUBE_READER_TOKEN" ] || { echo "error: the kube-reader token mint produced an empty token" >&2; exit 1; }
+                            # printf, a shell builtin, and not `yq --arg`: a value in a
+                            # command's argv is readable from /proc/*/cmdline for the
+                            # length of the activation.
+                            # A temp beside the destination and not in $T: mv across
+                            # filesystems is a copy, and a copy is what leaves the
+                            # destination half-written.
+                            KUBE_READER_TMP="$(mktemp "$KUBE_READER_DEST.XXXXXX")" \
+                              || { echo "error: no temporary kubeconfig could be created beside $KUBE_READER_DEST" >&2; exit 1; }
+                            # Nothing but this trap reaps the temp: it lives beside
+                            # the destination, outside $T, and from here on it holds
+                            # a live token — a render that exits before the mv would
+                            # otherwise leave one behind per activation.
+                            trap 'rm -f "$KUBE_READER_TMP"' EXIT
+                            printf '%s\n' \
+                              'apiVersion: v1' \
+                              'kind: Config' \
+                              'clusters:' \
+                              '- name: default' \
+                              '  cluster:' \
+                              "    server: $KUBE_READER_SERVER" \
+                              "    certificate-authority-data: $KUBE_READER_CA" \
+                              'contexts:' \
+                              '- name: default' \
+                              '  context:' \
+                              '    cluster: default' \
+                              '    user: kube-reader' \
+                              'current-context: default' \
+                              'users:' \
+                              '- name: kube-reader' \
+                              '  user:' \
+                              "    token: $KUBE_READER_TOKEN" \
+                              > "$KUBE_READER_TMP"
+                            [ -s "$KUBE_READER_TMP" ] || { echo "error: the kubeconfig render left $KUBE_READER_TMP empty" >&2; exit 1; }
+                            # root:mestruble 0640: k3s.yaml is root:root 0600 behind
+                            # a sudo password, so a root:root file is unreadable by
+                            # the very user it exists for. The group is declared with
+                            # its membership in nix/users/mestruble.nix and named
+                            # here through it — the user's own group is "users",
+                            # which would hand the file to every normal user.
+                            # --write-kubeconfig-mode and --write-kubeconfig-group
+                            # were rejected: they hand out the admin credential, not
+                            # a read-only one.
+                            chown "root:${config.users.groups.mestruble.name}" "$KUBE_READER_TMP" \
+                              && chmod 0640 "$KUBE_READER_TMP" \
+                              && mv -f "$KUBE_READER_TMP" "$KUBE_READER_DEST" \
+                              || { echo "error: $KUBE_READER_DEST was not installed (see above)" >&2; exit 1; }
+                          ); then
+                            echo "kube-reader: /etc/rancher/k3s/k3s-readonly.yaml refreshed from a token minted by this run" >&2
+                          else
+                            echo "kube-reader: error: the read-only kubeconfig was not rendered (the reason is above); $KUBE_READER_DEST keeps whatever it held before, and the rest of the activation continues" >&2
+                          fi
                         else
                           echo "kube-reader: error: the ServiceAccount apply or the token mint failed (the reason is above); no credential is refreshed, and the rest of the activation continues" >&2
                         fi
